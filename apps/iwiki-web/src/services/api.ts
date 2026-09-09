@@ -216,6 +216,20 @@ export const api = {
     );
   },
 
+  /** 超长文档分块读取（500 行/块，权限语义同详情接口） */
+  getPageContentChunk(pageId: string, chunkIndex: number) {
+    return request<{
+      pageId: string;
+      chunkIndex: number;
+      chunkCount: number;
+      totalLines: number;
+      linesInChunk: number;
+      content: string;
+      updatedAt: string;
+      chunkLines: number;
+    }>(`/pages/${encodeURIComponent(pageId)}/content-chunk?chunkIndex=${chunkIndex}`);
+  },
+
   getHotPages() {
     return request<{ pages: import('@/stores/wiki').WikiPage[] }>('/pages/hot');
   },

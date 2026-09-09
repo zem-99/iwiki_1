@@ -7,3 +7,9 @@ apps/iwiki-api/data/
 apps/iwiki-api/upload/
 apps/iwiki-api/.env
 deploy/split-out/
+
+# Hermes 本地计划文档
+.hermes/
+
+# 本地演示辅助（勿部署）
+apps/iwiki-web/public/demo-login.html

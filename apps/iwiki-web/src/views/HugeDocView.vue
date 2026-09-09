@@ -23,18 +23,7 @@ import { renderMarkdownToHtml } from '@sse/ui';
 import DocNavPanel from '@/components/DocNavPanel.vue';
 import { useWikiStore } from '@/stores/wiki';
 import { tokenizeQuery } from '@/utils/search-highlight';
-import { getToken } from '@/services/api';
-import { apiUrl } from '@/config/api-base';
-
-/** 分块取数：fetch + apiUrl（api.ts 的 request 是模块私有，这里用同款鉴权头） */
-async function fetchChunk<T>(pageId: string, index: number): Promise<T> {
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  const token = getToken();
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(apiUrl(`/pages/${pageId}/content-chunk?chunkIndex=${index}`), { headers });
-  if (!res.ok) throw new Error(`chunk ${index} HTTP ${res.status}`);
-  return (await res.json()) as T;
-}
+import { api } from '@/services/api';
 
 const route = useRoute();
 const router = useRouter();
@@ -89,7 +78,7 @@ async function loadChunk(index: number): Promise<void> {
   if (!c || c.loaded || loadingChunk.value) return;
   loadingChunk.value = true;
   try {
-    const r = await fetchChunk<{ content: string }>(pageId.value, index);
+    const r = await api.getPageContentChunk(pageId.value, index);
     c.html = renderChunk(r.content);
     c.loaded = true;
   } catch {
@@ -162,14 +151,7 @@ async function initChunks(): Promise<void> {
   longDoc.value = false;
   chunks.value = [];
   try {
-    const r = await fetchChunk<{
-      pageId: string;
-      chunkIndex: number;
-      chunkCount: number;
-      totalLines: number;
-      content: string;
-    }>(pageId.value, 0);
-
+    const r = await api.getPageContentChunk(pageId.value, 0);
     chunkCount.value = r.chunkCount;
     totalLines.value = r.totalLines;
     chunks.value = Array.from({ length: r.chunkCount }, (_, i) => ({

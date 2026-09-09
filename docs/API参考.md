@@ -56,13 +56,46 @@
 | POST | `/api/pages` | 新建页面 |
 | PUT | `/api/pages/:id` | 直接更新正式版（兼容 / 管理） |
 | DELETE | `/api/pages/:id` | 删除（创建者） |
-| GET | `/api/pages/search?q=` | 全文搜索 |
+| GET | `/api/pages/search?q=` | 全文搜索（AC 引擎：带行号/片段/命中数，见 §4.1） |
 | GET | `/api/pages/hot` | 热榜 |
 | GET | `/api/pages/recent` | 最近阅读 |
 | POST | `/api/pages/:id/view` | 记录浏览 |
 | POST | `/api/pages/:id/publish-to-space` | 发布到其他空间 |
 
-### 4.1 用户组与团队空间
+### 4.1 全文搜索响应结构（AC 搜索引擎）
+
+`GET /api/pages/search?q=部署 nginx 网关` 返回瘦身结果（**不含全文 content**），
+关键词按「英文词元 + 中文整段」切分，多词为 AND 语义（每词至少命中标题或正文之一）：
+
+```jsonc
+{
+  "pages": [
+    {
+      "pageId": "p_abc123",
+      "spaceId": "s_def456",          // 前端跳转用
+      "title": "网关设计规范",
+      "score": 2000,                  // 标题全等1000/词 +500/词 + 正文5×命中数(≤200)
+      "matchCount": 12,               // 正文命中总次数
+      "matches": [                    // 展示样本（每页≤5，多词轮转配额）
+        {
+          "keyword": "网关",
+          "line": 3,                  // 1-based 行号
+          "col": 10,                  // 1-based 列号（按码点，emoji 不劈开）
+          "snippet": "本文描述 api 网关的超时与重试策略。" // 命中行片段，超长带省略号
+        }
+      ]
+    }
+  ]
+}
+```
+
+实现位于 `apps/iwiki-api/src/services/search/`（Aho–Corasick 自动机一次扫描定位
+全部关键词；正文 LRU 缓存按 `updatedAt` 失效，保存/删除钩子热更新）。
+性能基准：100 万码点 × 20 关键词单次扫描 ≈ 42ms（`bench.ts` 可复现）。
+前端消费：搜索结果 snippet `<mark>` 高亮；阅读页经 `?q=` 参数做文档内高亮
+（`SlMarkdownView` 的 `highlight-terms` props）并滚动定位首个命中。
+
+### 4.2 用户组与团队空间
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
