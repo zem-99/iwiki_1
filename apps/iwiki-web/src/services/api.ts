@@ -210,7 +210,8 @@ export const api = {
   },
 
   searchPages(q: string) {
-    return request<{ pages: import('@/stores/wiki').WikiPage[] }>(
+    // AC 搜索引擎版：返回带 line/col/snippet/matchCount 的瘦身结果（无全文 content）
+    return request<{ pages: import('@/types/search').SearchHit[] }>(
       `/pages/search?q=${encodeURIComponent(q)}`
     );
   },

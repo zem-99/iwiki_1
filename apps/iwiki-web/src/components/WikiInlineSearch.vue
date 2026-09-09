@@ -1,14 +1,24 @@
 <script setup lang="ts">
+/**
+ * 顶栏内嵌搜索（Ctrl+K 面板）—— AC 搜索引擎版。
+ *
+ * 与旧版差异：
+ *  - results 是 SearchHit[]（含 snippet/matchCount），不再是 WikiPage[]；
+ *  - 下拉项展示首个命中片段（<mark> 高亮，不拼 HTML 字符串）与命中数；
+ *  - 点击跳转阅读页携带 ?q=，配合阅读页文档内高亮。
+ */
 import { ref, watch, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { useWikiStore, type WikiPage } from '@/stores/wiki';
+import { useWikiStore } from '@/stores/wiki';
 import { useWikiUiStore } from '@/stores/wiki-ui';
+import type { SearchHit } from '@/types/search';
+import { splitSnippet, tokenizeQuery, type SnippetSeg } from '@/utils/search-highlight';
 
 const router = useRouter();
 const wiki = useWikiStore();
 const ui = useWikiUiStore();
 const inputRef = ref<HTMLInputElement | null>(null);
-const results = ref<WikiPage[]>([]);
+const results = ref<SearchHit[]>([]);
 let timer: ReturnType<typeof setTimeout> | null = null;
 
 watch(
@@ -35,9 +45,19 @@ watch(
   }
 );
 
-function openPage(spaceId: string, pageId: string) {
+function openPage(hit: SearchHit) {
   ui.closeSearch();
-  router.push({ name: 'page', params: { spaceId, pageId } });
+  router.push({
+    name: 'page',
+    params: { spaceId: hit.spaceId, pageId: hit.pageId },
+    query: { q: ui.searchQuery.trim() },
+  });
+}
+
+/** snippet → 高亮片段序列（与 SearchView 共用工具） */
+function kwSegs(snippet: string | undefined): SnippetSeg[] {
+  if (!snippet) return [];
+  return splitSnippet(snippet, tokenizeQuery(ui.searchQuery));
 }
 </script>
 
@@ -65,14 +85,24 @@ function openPage(spaceId: string, pageId: string) {
 
       <div v-if="ui.searchQuery.trim() && results.length" class="wiki-inline-search__results iwiki-surface">
         <button
-          v-for="page in results"
-          :key="page.id"
+          v-for="hit in results"
+          :key="hit.pageId"
           type="button"
           class="wiki-inline-search__hit"
-          @click="openPage(page.spaceId, page.id)"
+          @click="openPage(hit)"
         >
-          <span class="wiki-inline-search__hit-title">{{ page.title }}</span>
-          <span class="wiki-inline-search__hit-meta">{{ wiki.getSpace(page.spaceId)?.name }}</span>
+          <span class="wiki-inline-search__hit-main">
+            <span class="wiki-inline-search__hit-title">{{ hit.title }}</span>
+            <span v-if="hit.matches.length" class="wiki-inline-search__hit-snippet">
+              <template v-for="(seg, i) in kwSegs(hit.matches[0]?.snippet)" :key="i">
+                <mark v-if="seg.hit" class="search-hl">{{ seg.text }}</mark>
+                <template v-else>{{ seg.text }}</template>
+              </template>
+            </span>
+          </span>
+          <span class="wiki-inline-search__hit-meta">
+            {{ wiki.getSpace(hit.spaceId)?.name }}<template v-if="hit.matchCount"> · {{ hit.matchCount }} 处</template>
+          </span>
         </button>
       </div>
       <p v-else-if="ui.searchQuery.trim()" class="wiki-inline-search__hint">未找到匹配文档</p>
@@ -155,10 +185,25 @@ function openPage(spaceId: string, pageId: string) {
 }
 .wiki-inline-search__hit:last-child { border-bottom: none; }
 .wiki-inline-search__hit:hover { background: var(--iwiki-muted); }
+.wiki-inline-search__hit-main {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
 .wiki-inline-search__hit-title {
   font-size: 0.9375rem;
   font-weight: 500;
   color: var(--iwiki-fg);
+}
+.wiki-inline-search__hit-snippet {
+  font-size: 0.75rem;
+  color: var(--iwiki-muted-fg);
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .wiki-inline-search__hit-meta {
   font-size: 0.75rem;
@@ -170,5 +215,13 @@ function openPage(spaceId: string, pageId: string) {
   text-align: center;
   font-size: 0.8125rem;
   color: var(--iwiki-muted-fg);
+}
+
+/* 关键词高亮（与 SearchView 同款视觉） */
+.search-hl {
+  background: #fff1a8;
+  color: inherit;
+  padding: 0.05em 0.1em;
+  border-radius: 0.2rem;
 }
 </style>

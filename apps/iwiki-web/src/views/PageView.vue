@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { computed, nextTick, ref, watch } from 'vue';
+import { useRoute, useRouter } from 'vue-router';
 import DocNavPanel from '@/components/DocNavPanel.vue';
 import EditRequestButton from '@/components/EditRequestButton.vue';
 import PermissionGate from '@/components/PermissionGate.vue';
 import PageStaleBanner from '@/components/PageStaleBanner.vue';
 import { usePageReader } from '@/composables/wiki/usePageReader';
 import { formatPageEditorsSummary } from '@/utils/page-editors';
+import { tokenizeQuery } from '@/utils/search-highlight';
 import { normalizeAppRoute } from '@/config/app-base';
 import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
@@ -26,8 +27,21 @@ const {
 } = usePageReader();
 
 const router = useRouter();
+const route = useRoute();
 const staleDismissed = ref(false);
 const showStaleBanner = computed(() => staleUpdate.value && !staleDismissed.value);
+
+/* ── 搜索跳转高亮（?q=关键词）─────────────────────────────────────
+ * 搜索结果点击跳转时带 ?q=，这里切词后传给 SlMarkdownView，
+ * 正文中的关键词会被 <mark class="sl-md-hl"> 包裹并滚动到首个命中。
+ * 无 q 参数时数组为空，渲染与普通阅读完全一致（零开销）。 */
+
+/** 高亮词：与后端 tokenize 同语义的切词（英文词元 + 中文整段） */
+const highlightTerms = computed<string[]>(() => {
+  const q = route.query.q;
+  if (typeof q !== 'string') return [];
+  return tokenizeQuery(q);
+});
 
 watch(
   () => page.value?.id,
@@ -117,6 +131,23 @@ const displayContent = computed(() => {
   }
   return stripRedundantLeadingH1(p.content, p.title);
 });
+
+/** 高亮/正文就绪后滚动到首个 mark（防抖 400ms，等渲染与图片占位稳定） */
+let scrollTimer: ReturnType<typeof setTimeout> | null = null;
+watch(
+  [displayContent, highlightTerms],
+  async () => {
+    if (highlightTerms.value.length === 0) return;
+    if (scrollTimer) clearTimeout(scrollTimer);
+    scrollTimer = setTimeout(async () => {
+      await nextTick();
+      document
+        .querySelector('.doc-article__body mark.sl-md-hl')
+        ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }, 400);
+  },
+  { immediate: true }
+);
 
 watch(
   () => page.value?.id,
@@ -259,7 +290,12 @@ function formatReadTime(readAt: string): string {
 
         <div class="doc-article__body iwiki-prose">
           <p v-if="resolving && !page.content" class="doc-article__loading">正在加载文档…</p>
-          <SlMarkdownView v-else :content="displayContent" @navigate="onMarkdownNavigate" />
+          <SlMarkdownView
+            v-else
+            :content="displayContent"
+            :highlight-terms="highlightTerms"
+            @navigate="onMarkdownNavigate"
+          />
         </div>
       </article>
     </div>

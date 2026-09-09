@@ -799,7 +799,8 @@ export const useWikiStore = defineStore('wiki', () => {
     return page;
   }
 
-  async function searchPages(query: string) {
+  /** 搜索文档：AC 引擎版，返回带命中位置/片段的 SearchHit[]（不再是完整 WikiPage） */
+  async function searchPages(query: string): Promise<import('@/types/search').SearchHit[]> {
     const q = query.trim();
     if (!q) return [];
     const { pages: results } = await api.searchPages(q);
