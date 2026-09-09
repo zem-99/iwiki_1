@@ -79,6 +79,11 @@ const router = createRouter({
           component: () => import('@/views/PageView.vue'),
         },
         {
+          path: 'space/:spaceId/page/:pageId/stream',
+          name: 'page-stream',
+          component: () => import('@/views/HugeDocView.vue'),
+        },
+        {
           path: 'space/:spaceId/page/:pageId/edit',
           name: 'page-edit',
           component: () => import('@/views/PageEditView.vue'),
