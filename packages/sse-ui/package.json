@@ -19,6 +19,7 @@
   ],
   "scripts": {
     "dev": "vite build --watch",
+    "test": "node --import tsx --test \"src/markdown/*.test.ts\"",
     "build": "vite build && vue-tsc --emitDeclarationOnly"
   },
   "peerDependencies": {
