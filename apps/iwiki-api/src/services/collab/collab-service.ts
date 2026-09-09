@@ -18,6 +18,7 @@ import { ensureInitialRevision, appendRevision } from './revision-writer.js';
 import { getLatestRevNo, getLatestPageText, loadRevisionText } from './revision-loader.js';
 import { enqueueWrite } from './write-queue.js';
 import { MAX_LINES } from './types.js';
+import { searchEngine } from '../search/search-index.js';
 
 function assertEditable(pageId: string, userId: string, userRole?: string) {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
@@ -167,6 +168,12 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       >[0]
     );
     indexPageAsync(updated.id, updated.title, updated.content);
+    // 搜索索引同步：热更新正文缓存，下次搜索立即命中新内容
+    searchEngine.upsertText({
+      id: updated.id,
+      content: updated.content,
+      updatedAt: updated.updatedAt,
+    });
 
     return { code: 0, msg: '保存成功', newRevNo, page: updated };
   });
@@ -208,6 +215,12 @@ export function resolveConflictSave(
       db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as Parameters<typeof mapPage>[0]
     );
     indexPageAsync(updated.id, updated.title, updated.content);
+    // 搜索索引同步：冲突解决保存同样热更新正文缓存
+    searchEngine.upsertText({
+      id: updated.id,
+      content: updated.content,
+      updatedAt: updated.updatedAt,
+    });
     return { code: 0, msg: '冲突处理完成，保存成功', newRevNo, page: updated };
   });
 }

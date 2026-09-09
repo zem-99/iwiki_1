@@ -1,5 +1,6 @@
 import { db } from '../db/init.js';
 import { getSpaceRow, mapPage, mapSpace } from './permission.js';
+import { searchEngine } from './search/search-index.js';
 
 /** 子节点在前、根在后，便于安全删除 */
 export function collectPageSubtreeIds(pageId: string): string[] {
@@ -29,6 +30,8 @@ export function deletePageRecursive(pageId: string) {
     for (const id of pageIds) {
       delDraft.run(id);
       delPage.run(id);
+      // 搜索索引同步：被删文档从正文缓存移除（含级联删除的子文档）
+      searchEngine.invalidate(id);
     }
   });
   tx(ids);

@@ -17,6 +17,7 @@ import {
   getTeamMemberRole,
 } from '../services/permission.js';
 import { isPlatformAdmin } from '../services/platform-admin.js';
+import { searchEngine } from '../services/search/search-index.js';
 import type { Visibility } from '../types.js';
 import { deleteOwnPage, publishPageToSpace } from '../services/page-publish.js';
 import { indexPageAsync } from '../services/rag-index.js';
@@ -54,8 +55,12 @@ router.get('/hot', authMiddleware, (req, res) => {
   res.json({ pages });
 });
 
-/** 搜索打分：标题优先 + 多词 AND 语义 + 词元兜底 */
-function searchScore(title: string, content: string, rawQuery: string): number {
+/**
+ * 搜索打分（旧实现）：标题优先 + 多词 AND 语义 + 词元兜底。
+ * 已由 services/search/ 的 AC 自动机搜索引擎取代，保留仅供回滚参考。
+ */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+function searchScoreLegacy(title: string, content: string, rawQuery: string): number {
   const q = rawQuery.trim().toLowerCase();
   if (!q) return -1;
   const t = title.toLowerCase();
@@ -87,19 +92,40 @@ function searchScore(title: string, content: string, rawQuery: string): number {
   return titleHit || contentHit ? titleHit * 20 + contentHit * 5 : -1;
 }
 
+/**
+ * GET /pages/search —— AC 自动机搜索引擎版（services/search/）。
+ *
+ * 相比旧实现的升级点：
+ *  - 多关键词一次 AC 扫描定位所有命中（含 行号/列/snippet）；
+ *  - 正文 LRU 缓存 + updatedAt 失效（重复查询不重复读表）；
+ *  - 响应瘦身：不再返回全文 content（消费方只用标题/空间名）。
+ */
 router.get('/search', authMiddleware, (req, res) => {
   const q = String(req.query.q ?? '').trim();
   if (!q) {
     res.json({ pages: [] });
     return;
   }
-  const pages = accessiblePages(req.user!)
-    .map((p) => ({ p, score: searchScore(p.title, p.content, q) }))
-    .filter((x) => x.score >= 0)
-    .sort((a, b) => b.score - a.score || a.p.title.localeCompare(b.p.title, 'zh'))
-    .slice(0, 50)
-    .map((x) => x.p);
-  res.json({ pages });
+
+  // 权限过滤后取一次候选（含正文映射表，供引擎 loader 取正文）
+  const accessible = accessiblePages(req.user!);
+  const contentById = new Map(accessible.map((p) => [p.id, p]));
+
+  // 引擎正文加载器：从候选映射取正文（引擎自身不碰 db）
+  searchEngine.setTextLoader((id) => {
+    const p = contentById.get(id);
+    return p ? { content: p.content, updatedAt: p.updatedAt } : null;
+  });
+
+  const candidates = accessible.map((p) => ({
+    id: p.id,
+    title: p.title,
+    spaceId: p.spaceId,
+    updatedAt: p.updatedAt,
+  }));
+
+  const hits = searchEngine.search(q, candidates).slice(0, 50);
+  res.json({ pages: hits });
 });
 
 router.get('/recent', authMiddleware, (req, res) => {
@@ -254,6 +280,71 @@ router.get('/:pageId', authMiddleware, (req, res) => {
     return;
   }
   res.json({ page, space });
+});
+
+/**
+ * GET /pages/:pageId/content-chunk?chunkIndex=N
+ * 超长文本分块读取（题目4「无感加载」的取数层）：
+ *  - 正文按固定行数切块（默认 500 行/块），一次只传一块；
+ *  - 权限语义与 GET /:pageId 完全一致（同一 canViewPage 判断）；
+ *  - 返回分块元信息（总块数/总行数），前端据此做进度与预取调度。
+ *
+ * PoC 边界（生产化前需补）：
+ *  - 块按「行数」切而非按字节，极端长行时单块仍可能偏大；
+ *  - 正文全量在 DB 一行里，读块时仍整体出列一次（SQLite TEXT 上限 1GB，
+ *    100 万字量级可接受；真正的流式要落块表或换存储，见计划文档 Future）。
+ */
+const CHUNK_LINES = 500;
+router.get('/:pageId/content-chunk', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT content, space_id, visibility, editor_id, updated_at FROM pages WHERE id = ?').get(req.params.pageId) as
+    | { content: string; space_id: string; visibility: Visibility; editor_id: string; updated_at: string }
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const spaceRow = getSpaceRow(row.space_id);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  // 与详情接口同一套权限判断；mapPage 不取正文外的重字段，构造轻量 page 过 canViewPage
+  const space = mapSpace(spaceRow);
+  const granted = getGrantedPageIds(req.user!.id);
+  const pageForPerm = {
+    id: req.params.pageId,
+    spaceId: row.space_id,
+    parentId: null,
+    title: '',
+    content: '',
+    editor: '',
+    editorId: row.editor_id,
+    updatedAt: row.updated_at,
+    visibility: row.visibility,
+    allowedUserIds: getAllowedUserIdsByPage().get(req.params.pageId) ?? [],
+  };
+  if (!canViewPage(pageForPerm as never, space, req.user!.id, granted, req.user!.role)) {
+    res.status(403).json({ error: '无权查看' });
+    return;
+  }
+
+  // 分块：按 \n 切行（content 为空时给 1 个空行，保证 chunkIndex=0 恒可读）
+  const lines = row.content.length ? row.content.split('\n') : [''];
+  const totalLines = lines.length;
+  const totalChunks = Math.ceil(totalLines / CHUNK_LINES);
+  const idx = Math.max(0, Math.min(Number(req.query.chunkIndex ?? 0) || 0, totalChunks - 1));
+  const chunkContent = lines.slice(idx * CHUNK_LINES, (idx + 1) * CHUNK_LINES).join('\n');
+
+  res.json({
+    pageId: req.params.pageId,
+    chunkIndex: idx,
+    chunkCount: totalChunks,
+    totalLines,
+    linesInChunk: Math.min(CHUNK_LINES, totalLines - idx * CHUNK_LINES),
+    content: chunkContent,
+    updatedAt: row.updated_at,
+    chunkLines: CHUNK_LINES,
+  });
 });
 
 /** 获取文章读者列表（仅 owner / admin 可见） */
