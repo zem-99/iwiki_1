@@ -3,7 +3,11 @@ import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue';
 import { sanitizeMermaidSource } from '../utils/mermaid-sanitize';
 import { renderMarkdownToHtml } from '../markdown/render-markdown';
 
-const props = defineProps<{ content?: string }>();
+const props = defineProps<{
+  content?: string;
+  /** 高亮词列表：传入时正文中的关键词被 <mark class="sl-md-hl"> 包裹（搜索跳转场景） */
+  highlightTerms?: string[];
+}>();
 const emit = defineEmits<{ navigate: [path: string] }>();
 const root = ref<HTMLElement | null>(null);
 
@@ -20,7 +24,9 @@ function isInternalHref(href: string) {
   return href.startsWith('/');
 }
 
-const html = computed(() => renderMarkdownToHtml(props.content || ''));
+const html = computed(() =>
+  renderMarkdownToHtml(props.content || '', { highlightTerms: props.highlightTerms })
+);
 
 let mermaidReady = false;
 let mermaidTimer: ReturnType<typeof setTimeout> | null = null;
@@ -383,6 +389,12 @@ onBeforeUnmount(() => {
 .sl-markdown :deep(del) {
   text-decoration: line-through;
   color: #64748b;
+}
+.sl-markdown :deep(mark.sl-md-hl) {
+  background: #fff1a8;
+  color: inherit;
+  padding: 0.05em 0.1em;
+  border-radius: 0.2rem;
 }
 .sl-markdown :deep(.sl-md-figure) {
   margin: 0 0 1.15rem;

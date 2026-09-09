@@ -4,6 +4,7 @@
  */
 import MarkdownIt from 'markdown-it';
 import { normalizeMarkdownContent } from './normalize';
+import { applyHighlightPlugin } from './highlight';
 
 type Md = InstanceType<typeof MarkdownIt>;
 
@@ -85,6 +86,7 @@ function createMd(): Md {
   });
 
   applyTaskListPlugin(md);
+  applyHighlightPlugin(md);
 
   md.renderer.rules.heading_open = (tokens, idx) => {
     const token = tokens[idx];
@@ -188,11 +190,20 @@ function getMd(): Md {
   return mdInstance;
 }
 
-/** Markdown → 安全 HTML（已 normalize） */
-export function renderMarkdownToHtml(src: string): string {
+/** Markdown → 安全 HTML（已 normalize）。opts.highlightTerms 传入时对正文关键词做 <mark> 高亮 */
+export function renderMarkdownToHtml(
+  src: string,
+  opts?: { highlightTerms?: string[] }
+): string {
   const normalized = normalizeMarkdownContent(src);
   if (!normalized.trim()) return '';
-  return getMd().render(normalized);
+  // 高亮词经 env 传入 core ruler（见 highlight.ts 的设计说明）：
+  // md 实例是模块级单例，env 随 render 调用传递，无共享状态污染
+  const env: { slHighlightTerms?: string[] } = {};
+  if (opts?.highlightTerms && opts.highlightTerms.length > 0) {
+    env.slHighlightTerms = opts.highlightTerms;
+  }
+  return getMd().render(normalized, env);
 }
 
 export { normalizeMarkdownContent };
