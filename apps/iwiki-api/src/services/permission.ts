@@ -290,6 +290,150 @@ export function getGrantedPageIds(userId: string): string[] {
   ).map((r) => r.page_id);
 }
 
+/** 一次性读取全部文档编辑者，避免列表/搜索逐页 N+1 */
+export function getPageEditorIdsByPage(): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const rows = db.prepare('SELECT page_id, user_id FROM page_editors').all() as {
+    page_id: string;
+    user_id: string;
+  }[];
+  for (const r of rows) {
+    const list = map.get(r.page_id) ?? [];
+    list.push(r.user_id);
+    map.set(r.page_id, list);
+  }
+  return map;
+}
+
+/** 一次性读取全部空间（含授权），避免列表/搜索逐页查空间的 N+1 */
+export function getSpacesMap(): Map<string, Space> {
+  const rows = db.prepare('SELECT * FROM spaces').all() as NonNullable<
+    ReturnType<typeof getSpaceRow>
+  >[];
+  return new Map(rows.map((row) => [row.id, mapSpace(row)]));
+}
+
+/**
+ * 当前用户经由用户组获得的最高文档权限（editor 优先），一次查询覆盖全部文档。
+ * 与 getPageTeamAccess 语义一致，供列表/搜索等批处理场景使用。
+ */
+export function getPageTeamAccessByUser(userId: string): Map<string, SpaceAccessRole> {
+  const rows = db
+    .prepare(
+      `SELECT pat.page_id AS page_id, pat.access_role AS role
+       FROM page_allowed_teams pat
+       JOIN team_members tm ON tm.team_id = pat.team_id
+       WHERE tm.user_id = ?`
+    )
+    .all(userId) as { page_id: string; role: SpaceAccessRole }[];
+
+  const map = new Map<string, SpaceAccessRole>();
+  for (const r of rows) {
+    const prev = map.get(r.page_id);
+    if (prev === 'editor') continue;
+    map.set(r.page_id, r.role === 'editor' ? 'editor' : (prev ?? r.role));
+  }
+  return map;
+}
+
+/** 批量权限上下文：一次加载鉴权所需的全部映射，避免列表/搜索逐页 N+1 */
+export type AccessContext = {
+  userId: string;
+  isAdmin: boolean;
+  granted: Set<string>;
+  spaceMap: Map<string, Space>;
+  visibleSpaceIds: Set<string>;
+  allowedUserIdsByPage: Map<string, string[]>;
+  allowedTeamsByPage: Map<string, { teamId: string; role: SpaceAccessRole }[]>;
+  editorIdsByPage: Map<string, string[]>;
+  teamAccessByPage: Map<string, SpaceAccessRole>;
+  userNames: Map<string, string>;
+};
+
+export function buildAccessContext(user: { id: string }): AccessContext {
+  const spaceMap = getSpacesMap();
+  const visibleSpaceIds = new Set<string>();
+  for (const space of spaceMap.values()) {
+    if (canViewSpace(space, user.id)) visibleSpaceIds.add(space.id);
+  }
+  return {
+    userId: user.id,
+    isAdmin: isPlatformAdmin(user.id),
+    granted: new Set(getGrantedPageIds(user.id)),
+    spaceMap,
+    visibleSpaceIds,
+    allowedUserIdsByPage: getAllowedUserIdsByPage(),
+    allowedTeamsByPage: getAllowedPageTeamsByPage(),
+    editorIdsByPage: getPageEditorIdsByPage(),
+    teamAccessByPage: getPageTeamAccessByUser(user.id),
+    userNames: getUserNameMap(),
+  };
+}
+
+/** 批量场景下的 Page 装配：字段与 mapPage 一致，但复用上下文中的批量映射 */
+export function mapPageForList(
+  row: {
+    id: string;
+    space_id: string;
+    parent_id: string | null;
+    title: string;
+    content: string;
+    visibility: Visibility;
+    editor_id: string;
+    view_count: number;
+    updated_at: string;
+    editor_mode?: string | null;
+    published?: number | null;
+  },
+  ctx: AccessContext
+): Page {
+  const editorUserIds = ctx.editorIdsByPage.get(row.id) ?? [];
+  const editorIds = [...new Set([row.editor_id, ...editorUserIds])].filter(Boolean);
+  return {
+    id: row.id,
+    spaceId: row.space_id,
+    parentId: row.parent_id,
+    title: row.title,
+    content: row.content,
+    visibility: row.visibility,
+    editorId: row.editor_id,
+    editor: sanitizeUserName(ctx.userNames.get(row.editor_id)),
+    viewCount: row.view_count,
+    updatedAt: row.updated_at,
+    allowedUserIds: ctx.allowedUserIdsByPage.get(row.id) ?? [],
+    allowedTeams: ctx.allowedTeamsByPage.get(row.id) ?? [],
+    editorUserIds,
+    editors: editorIds.map((id) => ({ id, name: sanitizeUserName(ctx.userNames.get(id)) })),
+    editorMode: row.editor_mode === 'markdown' ? 'markdown' : 'rich',
+    published:
+      row.published === undefined || row.published === null ? true : Boolean(row.published),
+  };
+}
+
+/**
+ * 批量场景下的轻量 Page 装配：字段与 mapPageForList 完全一致，但不加载正文（content 置空）。
+ * 供搜索/热门等「先鉴权排序、再按需取正文」的链路使用，避免把整库正文搬进内存。
+ */
+export function mapPageMetaForList(
+  row: Omit<Parameters<typeof mapPageForList>[0], 'content'>,
+  ctx: AccessContext
+): Page {
+  return mapPageForList({ ...row, content: '' }, ctx);
+}
+
+/** 批量场景下的可见性判定：逻辑与 canViewPage 完全一致，只是复用预加载数据 */
+export function canViewPageInContext(page: Page, space: Space, ctx: AccessContext): boolean {
+  return canViewPageCore(
+    page,
+    space,
+    ctx.userId,
+    ctx.granted,
+    ctx.teamAccessByPage.get(page.id),
+    ctx.visibleSpaceIds.has(space.id),
+    ctx.isAdmin
+  );
+}
+
 export function canViewSpace(space: Space, userId: string, _userRole?: string): boolean {
   if (space.isPersonal) return space.ownerId === userId;
   if (isPlatformAdmin(userId)) return true;
@@ -350,15 +494,19 @@ export function canDeleteSpace(space: Space, userId: string): boolean {
   return canManageSpace(space, userId);
 }
 
-export function canViewPage(
+/**
+ * 可见性判定的唯一实现：入参把「用户组授权 / 空间是否可见 / 是否平台管理员」
+ * 这些可能触发额外查询的值外置，便于批量场景复用（避免逐页 N+1）。
+ */
+function canViewPageCore(
   page: Page,
   space: Space,
   userId: string,
-  grantedIds: string[],
-  _userRole?: string
+  granted: Set<string>,
+  teamAccess: SpaceAccessRole | undefined,
+  spaceVisible: boolean,
+  isAdmin: boolean
 ): boolean {
-  // 用户组授权（动态）：editor 组视为编辑者，viewer/editor 组均可见
-  const teamAccess = getPageTeamAccess(page.id, userId);
   // 未发布草稿：仅创建者 / 协同编辑者可见（平台管理员也看不到别人的草稿，除非被加为编辑者）
   if (page.published === false) {
     const isDraftOwner =
@@ -369,20 +517,39 @@ export function canViewPage(
   }
   // 文档级授权：访问申请审批通过后写入 access_grants，
   // 被授权用户可越过空间/页面可见性限制查看该文档（不含编辑权）
-  const granted = grantedIds.includes(page.id);
-  if (space.isPersonal && space.ownerId !== userId && !granted) return false;
-  if (!granted && !canViewSpace(space, userId)) return false;
-  if (isPlatformAdmin(userId)) return true;
+  const isGranted = granted.has(page.id);
+  if (space.isPersonal && space.ownerId !== userId && !isGranted) return false;
+  if (!isGranted && !spaceVisible) return false;
+  if (isAdmin) return true;
   if (page.editorId === userId) return true;
   if (page.editorUserIds?.includes(userId)) return true;
   if (teamAccess) return true;
-  if (granted) return true;
+  if (isGranted) return true;
   if (page.visibility === 'public') return true;
   if (page.visibility === 'private') return page.allowedUserIds.includes(userId);
   if (page.visibility === 'restricted') {
-    return page.allowedUserIds.includes(userId) || grantedIds.includes(page.id);
+    return page.allowedUserIds.includes(userId) || isGranted;
   }
   return false;
+}
+
+export function canViewPage(
+  page: Page,
+  space: Space,
+  userId: string,
+  grantedIds: string[],
+  _userRole?: string
+): boolean {
+  return canViewPageCore(
+    page,
+    space,
+    userId,
+    new Set(grantedIds),
+    // 用户组授权（动态）：editor 组视为编辑者，viewer/editor 组均可见
+    getPageTeamAccess(page.id, userId),
+    canViewSpace(space, userId),
+    isPlatformAdmin(userId)
+  );
 }
 
 export function canEditPage(page: Page, space: Space, userId: string, _userRole?: string): boolean {
