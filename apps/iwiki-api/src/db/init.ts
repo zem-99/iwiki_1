@@ -155,9 +155,10 @@ export function initSchema() {
   ensurePlatformAdminsTable();
   ensurePlatformSettingsTable();
   ensureSpacePersonalColumns();
-  ensureSpaceIsRootColumn();
   ensureTeamAccessTables();
+  // parent_id 必须先于 is_root 建立：ensureSpaceIsRootColumn 的回填依赖 parent_id
   ensureSpaceParentColumn();
+  ensureSpaceIsRootColumn();
   backfillPersonalSubSpaces();
   ensurePageEditorsTable();
   ensurePageEditorModeColumn();
