@@ -11,6 +11,14 @@ import {
   plainTextToEditableHtml,
 } from '../markdown/md-html';
 import { handleCodeCopyClick } from '../utils/code-copy';
+import {
+  alignMarkdownToDom,
+  collectDomText,
+  domIndexToMdOffset,
+  mdOffsetToDomIndex,
+  type DomTextMap,
+  type MdDomAlignment,
+} from '../markdown/cursor-map';
 
 const props = defineProps<{
   modelValue?: string;
@@ -74,9 +82,175 @@ function currentMarkdown(): string {
   return editableHtmlToMarkdown(el);
 }
 
+/* ------------------------------------------------------------------ *
+ * 协同光标映射：markdown 偏移 ↔ contenteditable DOM 位置
+ * 见 ../markdown/cursor-map.ts。每次 DOM 变更提升 domRev，惰性重建对齐。
+ * ------------------------------------------------------------------ */
+let domRev = 0;
+interface AlignmentCache {
+  rev: number;
+  md: string;
+  dom: DomTextMap;
+  mdToDom: Int32Array;
+  domToMd: Int32Array;
+  nodeStart: Map<Text, number>;
+  /** 每个可见下标处「最近的在或之后的文本节点下标」，用于元素锚点二分 */
+  textIdxAt: Int32Array;
+}
+let alignCache: AlignmentCache | null = null;
+
+function bumpDomRev() {
+  domRev += 1;
+}
+
+function getAlignment(): AlignmentCache | null {
+  const el = editorEl.value;
+  if (!el) return null;
+  if (alignCache && alignCache.rev === domRev) return alignCache;
+  const md = currentMarkdown();
+  const dom = collectDomText(el);
+  const { mdToDom, domToMd }: MdDomAlignment = alignMarkdownToDom(md, dom.text);
+  const nodeStart = new Map<Text, number>();
+  for (let k = 0; k < dom.nodes.length; k += 1) {
+    const t = dom.nodes[k];
+    if (t && !nodeStart.has(t)) nodeStart.set(t, k);
+  }
+  const textIdxAt = new Int32Array(dom.text.length + 1);
+  textIdxAt[dom.text.length] = -1;
+  for (let k = dom.text.length - 1; k >= 0; k -= 1) {
+    textIdxAt[k] = dom.nodes[k] ? k : textIdxAt[k + 1];
+  }
+  alignCache = { rev: domRev, md, dom, mdToDom, domToMd, nodeStart, textIdxAt };
+  return alignCache;
+}
+
+/** 可见文本下标处对应的 Range（折叠在字符前） */
+function domRangeAt(alignment: AlignmentCache, index: number): Range | null {
+  const { dom } = alignment;
+  if (index < 0 || index > dom.text.length) return null;
+  if (index < dom.text.length) {
+    const textNode = dom.nodes[index];
+    const range = document.createRange();
+    if (textNode) {
+      try {
+        range.setStart(textNode, dom.offsets[index]);
+        range.collapse(true);
+        return range;
+      } catch {
+        return null;
+      }
+    }
+    const marker = dom.markers[index];
+    if (marker) {
+      try {
+        if (marker.nodeType === Node.ELEMENT_NODE && (marker as Element).tagName.toLowerCase() === 'img') {
+          range.selectNode(marker);
+          range.collapse(false);
+        } else {
+          range.setStartBefore(marker);
+          range.collapse(true);
+        }
+        return range;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
+  // 文档末尾：贴到最后一个文本节点之后
+  const last = dom.nodes[dom.text.length - 1];
+  if (!last) return null;
+  const range = document.createRange();
+  range.setStart(last, last.data.length);
+  range.collapse(true);
+  return range;
+}
+
+/** markdown 偏移 → 光标在视口中的像素矩形（供远端光标叠加层定位） */
+function getMarkdownCaretRect(offset: number): DOMRect | null {
+  const alignment = getAlignment();
+  if (!alignment) return null;
+  const index = mdOffsetToDomIndex(alignment.mdToDom, offset);
+  if (index < 0) return null;
+  const range = domRangeAt(alignment, index);
+  return range ? range.getBoundingClientRect() : null;
+}
+
+/** DOM 锚点 → 可见文本下标（元素锚点时按文档序找最近文本字符） */
+function domVisibleIndex(alignment: AlignmentCache, node: Node | null, offset: number): number {
+  if (!node) return -1;
+  if (node.nodeType === Node.TEXT_NODE) {
+    const start = alignment.nodeStart.get(node as Text);
+    if (start === undefined) return -1;
+    return start + offset;
+  }
+  let caret: Range;
+  try {
+    caret = document.createRange();
+    caret.setStart(node, offset);
+    caret.collapse(true);
+  } catch {
+    return -1;
+  }
+  const { dom, textIdxAt } = alignment;
+  const len = dom.text.length;
+  // 可见字符按文档序排列 → 二分找第一个「不早于 caret」的文本字符
+  let lo = 0;
+  let hi = len;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    const ti = textIdxAt[mid];
+    if (ti < 0) {
+      hi = mid;
+      continue;
+    }
+    const t = dom.nodes[ti] as Text;
+    const r = document.createRange();
+    r.setStart(t, dom.offsets[ti]);
+    r.collapse(true);
+    if (caret.compareBoundaryPoints(Range.START_TO_START, r) <= 0) hi = mid;
+    else lo = mid + 1;
+  }
+  const at = textIdxAt[lo] ?? -1;
+  return at < 0 ? len : at;
+}
+
+/** 当前选区换算成 markdown 偏移（供广播本地光标） */
+function getSelectionMarkdownOffsets(): { anchor: number; head: number } | null {
+  const alignment = getAlignment();
+  const sel = window.getSelection();
+  if (!alignment || !sel || sel.rangeCount === 0) return null;
+  if (!selectionInsideEditor(sel)) return null;
+  const a = domVisibleIndex(alignment, sel.anchorNode, sel.anchorOffset);
+  const h = domVisibleIndex(alignment, sel.focusNode, sel.focusOffset);
+  if (a < 0 || h < 0) return null;
+  const anchor = domIndexToMdOffset(alignment.domToMd, a);
+  const head = domIndexToMdOffset(alignment.domToMd, h);
+  if (anchor < 0 || head < 0) return null;
+  return { anchor, head };
+}
+
+function selectionInsideEditor(sel: Selection): boolean {
+  const el = editorEl.value;
+  if (!el) return false;
+  return Boolean(sel.anchorNode && el.contains(sel.anchorNode) && sel.focusNode && el.contains(sel.focusNode));
+}
+
+defineExpose({
+  getEditorElement: () => editorEl.value,
+  isFocused: () => {
+    const el = editorEl.value;
+    if (!el) return false;
+    return document.activeElement === el || el.contains(document.activeElement);
+  },
+  getMarkdownCaretRect,
+  getSelectionMarkdownOffsets,
+});
+
 function emitFromDom(immediate = false) {
   const el = editorEl.value;
   if (!el) return;
+  bumpDomRev();
 
   const run = () => {
     emitTimer = null;
@@ -113,6 +287,7 @@ function setDomFromMarkdown(md: string) {
     if ((md ?? '').trim()) renderedNonEmptyOnce = true;
   } finally {
     syncingDom = false;
+    bumpDomRev();
   }
 }
 

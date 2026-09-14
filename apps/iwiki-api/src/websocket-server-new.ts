@@ -169,8 +169,29 @@ export class WebSocketServerManager {
   
   constructor(server: HttpServer) {
     this.connectionManager = new WebSocketConnectionManager();
-    this.wss = new WebSocketServer({ server, path: '/ws' });
-    
+    // 使用 noServer 自行路由升级请求：/ws 归通知通道，
+    // /ws/collab/:pageId 由 yjs-server 单独接管（见 collab/yjs-server.ts）。
+    this.wss = new WebSocketServer({ noServer: true });
+
+    server.on('upgrade', (req, socket, head) => {
+      let pathname = '';
+      try {
+        pathname = new URL(req.url!, `http://${req.headers.host}`).pathname;
+      } catch {
+        socket.destroy();
+        return;
+      }
+      // 协同编辑通道：交由 yjs-server 的 upgrade 监听器处理
+      if (pathname.startsWith('/ws/collab/')) return;
+      if (pathname !== '/ws') {
+        socket.destroy();
+        return;
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.wss.emit('connection', ws, req);
+      });
+    });
+
     this.setupWebSocketServer();
     this.registerNotificationSender();
     this.setupHeartbeat();

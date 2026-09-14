@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter, onBeforeRouteLeave } from 'vue-router';
 import { usePageEditor } from '@/composables/wiki/usePageEditor';
 import type { DocumentTemplate } from '@/stores/wiki';
@@ -7,6 +7,9 @@ import { api } from '@/services/api';
 import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlSpinner } from '@sse/ui';
 import UserMultiSelect from '@/components/UserMultiSelect.vue';
 import TeamAccessSelect from '@/components/TeamAccessSelect.vue';
+import CollabPresence from '@/components/CollabPresence.vue';
+import CollabCursors from '@/components/CollabCursors.vue';
+import CollabCursorsContentEditable from '@/components/CollabCursorsContentEditable.vue';
 
 const router = useRouter();
 
@@ -38,8 +41,55 @@ const {
   saveDraftNow,
   publish,
   goBack,
-  goToReader
+  goToReader,
+  collabConnected,
+  collabSynced,
+  collabPeers,
+  collabTick,
+  setLocalCursor
 } = usePageEditor();
+
+/** Markdown 分栏编辑器实例：用于把远端光标定位到源码 textarea */
+const splitEditorRef = ref<{ getTextarea?: () => HTMLTextAreaElement | null } | null>(null);
+
+/** 富文本编辑器暴露的协同光标 API（见 SlMarkdownEditor.vue defineExpose） */
+interface RichEditorApi {
+  getEditorElement: () => HTMLElement | null;
+  isFocused: () => boolean;
+  getMarkdownCaretRect: (mdOffset: number) => DOMRect | null;
+  getSelectionMarkdownOffsets: () => { anchor: number; head: number } | null;
+}
+const richEditorRef = ref<RichEditorApi | null>(null);
+
+function getCollabTextarea(): HTMLTextAreaElement | null {
+  const el = splitEditorRef.value?.getTextarea?.();
+  return el instanceof HTMLTextAreaElement ? el : null;
+}
+
+function getRichEditorElement(): HTMLElement | null {
+  return richEditorRef.value?.getEditorElement?.() ?? null;
+}
+
+function getRichCaretRect(offset: number): DOMRect | null {
+  return richEditorRef.value?.getMarkdownCaretRect?.(offset) ?? null;
+}
+
+/** 本地选择变化 → 广播自己的光标位置（Markdown 源码 / 富文本各自换算为 markdown 偏移） */
+function onSelectionChange() {
+  const ta = getCollabTextarea();
+  if (ta && document.activeElement === ta) {
+    setLocalCursor(ta.selectionStart, ta.selectionEnd);
+    return;
+  }
+  const rich = richEditorRef.value;
+  if (rich?.isFocused?.()) {
+    const sel = rich.getSelectionMarkdownOffsets?.();
+    if (sel) setLocalCursor(sel.anchor, sel.head);
+  }
+}
+
+onMounted(() => document.addEventListener('selectionchange', onSelectionChange));
+onBeforeUnmount(() => document.removeEventListener('selectionchange', onSelectionChange));
 
 const showPermModal = ref(false);
 const deleting = ref(false);
@@ -188,6 +238,12 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           本地草稿 {{ formatLocalDraftTime(localDraftSavedAt ?? '') }}
         </span>
         <span v-else-if="isNew" class="doc-edit__tag doc-edit__tag--new">未发布</span>
+        <CollabPresence
+          v-if="canEdit"
+          :connected="collabConnected"
+          :synced="collabSynced"
+          :peers="collabPeers"
+        />
       </div>
       <div class="doc-edit__actions">
         <span
@@ -266,6 +322,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <template v-if="ready">
           <SlMarkdownSplitEditor
             v-if="editorMode === 'markdown'"
+            ref="splitEditorRef"
             v-model="content"
             :upload-image="uploadImage"
             :upload-file="uploadFile"
@@ -273,10 +330,24 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           />
           <SlMarkdownEditor
             v-else
+            ref="richEditorRef"
             v-model="content"
             :upload-image="uploadImage"
             :upload-file="uploadFile"
             placeholder="开始输入，或粘贴 Markdown…"
+          />
+          <CollabCursors
+            v-if="collabConnected && editorMode === 'markdown'"
+            :peers="collabPeers"
+            :tick="collabTick"
+            :get-textarea="getCollabTextarea"
+          />
+          <CollabCursorsContentEditable
+            v-else-if="collabConnected"
+            :peers="collabPeers"
+            :tick="collabTick"
+            :get-editor-element="getRichEditorElement"
+            :get-caret-rect="getRichCaretRect"
           />
         </template>
         <div v-else class="doc-edit__editor-loading" aria-live="polite">
@@ -541,6 +612,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
    这里不要再加 grid 分列，否则单个子组件只会占左半栏。 */
 .doc-edit__editor {
   flex: 1;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
