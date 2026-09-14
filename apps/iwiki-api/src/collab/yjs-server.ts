@@ -1,0 +1,352 @@
+/**
+ * 实时协同编辑（Yjs over WebSocket）
+ *
+ * 协议：y-websocket 的 sync/awareness 二进制协议，挂载在 /ws/collab/:pageId。
+ * 认证：复用 REST 的 resolveUser（Bearer token = 用户 ID 或 iwk_ API Token），
+ *       前端通过 ?token= 传入。
+ * 持久化：每个文档一个 Y.Doc 房间；更新去抖后写入 SQLite yjs_docs，
+ *         并将正文快照写回 pages.content / wiki_revision，保证阅读页与版本历史一致。
+ *
+ * 设计取舍：
+ * - Yjs 的 CRDT 合并天然无冲突，替代「保存时三路合并」的实时场景；
+ *   原三路合并（POST /api/wiki/page/:pageId/save）保留为离线/falback 路径，不受影响。
+ * - 单个 Node 进程内内存房间 + SQLite 落盘，无需额外服务（与项目 SQLite-only 约束一致）。
+ */
+import type { IncomingMessage, Server as HttpServer } from 'http';
+import type { Duplex } from 'stream';
+import { WebSocketServer, WebSocket } from 'ws';
+import * as Y from 'yjs';
+import * as syncProtocol from 'y-protocols/sync';
+import * as awarenessProtocol from 'y-protocols/awareness';
+import * as encoding from 'lib0/encoding';
+import * as decoding from 'lib0/decoding';
+import { db } from '../db/init.js';
+import { resolveUser } from '../middleware/auth.js';
+import { canEditPage, getSpaceRow, mapPage, mapSpace } from '../services/permission.js';
+import { enqueueWrite } from '../services/collab/write-queue.js';
+import { appendRevision } from '../services/collab/revision-writer.js';
+import { getLatestPageText } from '../services/collab/revision-loader.js';
+
+/** y-websocket 消息类型 */
+const messageSync = 0;
+const messageAwareness = 1;
+const messageQueryAwareness = 3;
+
+const COLLAB_PATH_PREFIX = '/ws/collab/';
+/** 编辑停止后多久落盘（毫秒） */
+const SAVE_DEBOUNCE_MS = 2000;
+
+type CollabUser = { id: string; name: string };
+
+/** 与 REST 保存一致的编辑权限校验（文档存在 + 空间可见 + 可编辑） */
+function canUserEditPage(pageId: string, user: { id: string; role?: string }): boolean {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) return false;
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) return false;
+  return canEditPage(page, mapSpace(spaceRow), user.id, user.role);
+}
+
+interface CollabRoom {
+  pageId: string;
+  doc: Y.Doc;
+  awareness: awarenessProtocol.Awareness;
+  /** 连接 → 该连接所控制的 awareness clientId 集合 */
+  conns: Map<WebSocket, Set<number>>;
+  lastEditorUid: string;
+  saveTimer: ReturnType<typeof setTimeout> | null;
+}
+
+const rooms = new Map<string, CollabRoom>();
+
+function loadState(pageId: string): Uint8Array | null {
+  const row = db.prepare('SELECT ydoc_state FROM yjs_docs WHERE page_id = ?').get(pageId) as
+    | { ydoc_state: Buffer }
+    | undefined;
+  if (!row?.ydoc_state) return null;
+  return new Uint8Array(row.ydoc_state);
+}
+
+/** Y.Doc 二进制状态 + 正文快照落盘（版本历史与阅读页保持一致） */
+function persistRoom(room: CollabRoom): void {
+  const update = Y.encodeStateAsUpdate(room.doc);
+  const now = Date.now();
+  db.prepare(
+    `INSERT INTO yjs_docs (page_id, ydoc_state, updated_at)
+     VALUES (?, ?, ?)
+     ON CONFLICT(page_id) DO UPDATE SET ydoc_state = excluded.ydoc_state, updated_at = excluded.updated_at`
+  ).run(room.pageId, Buffer.from(update), now);
+
+  const text = room.doc.getText('content').toString();
+  const page = db.prepare('SELECT content FROM pages WHERE id = ?').get(room.pageId) as
+    | { content: string }
+    | undefined;
+  if (!page) return;
+  const prev = page.content ?? '';
+  if (text === prev) return;
+  // 双向皆空不必产生新版本
+  if (!text.trim() && !prev.trim()) return;
+
+  const editorUid = room.lastEditorUid || 'system';
+  void enqueueWrite(() => {
+    try {
+      appendRevision(room.pageId, editorUid, text);
+    } catch (e) {
+      console.warn('[collab] 快照写入版本失败:', e instanceof Error ? e.message : e);
+    }
+  });
+}
+
+function schedulePersist(room: CollabRoom): void {
+  if (room.saveTimer) clearTimeout(room.saveTimer);
+  room.saveTimer = setTimeout(() => {
+    room.saveTimer = null;
+    try {
+      persistRoom(room);
+    } catch (e) {
+      console.warn('[collab] 持久化失败:', e instanceof Error ? e.message : e);
+    }
+  }, SAVE_DEBOUNCE_MS);
+}
+
+function send(conn: WebSocket, message: Uint8Array): void {
+  if (conn.readyState !== WebSocket.OPEN) return;
+  try {
+    conn.send(message);
+  } catch (e) {
+    console.warn('[collab] 发送失败:', e instanceof Error ? e.message : e);
+  }
+}
+
+function createRoom(pageId: string, user: CollabUser): CollabRoom {
+  const doc = new Y.Doc();
+  const state = loadState(pageId);
+  if (state) {
+    Y.applyUpdate(doc, state);
+  } else {
+    // 首次连接：用「最新版本正文」初始化 CRDT，避免空文档覆盖已有内容
+    let seed = '';
+    try {
+      seed = getLatestPageText(pageId);
+    } catch {
+      seed = '';
+    }
+    if (seed) doc.getText('content').insert(0, seed);
+  }
+
+  const awareness = new awarenessProtocol.Awareness(doc);
+  awareness.setLocalState(null);
+
+  const room: CollabRoom = {
+    pageId,
+    doc,
+    awareness,
+    conns: new Map(),
+    lastEditorUid: user.id || 'system',
+    saveTimer: null,
+  };
+
+  // 文档更新 → 广播给所有连接 + 去抖落盘
+  doc.on('update', (update: Uint8Array) => {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageSync);
+    syncProtocol.writeUpdate(encoder, update);
+    const message = encoding.toUint8Array(encoder);
+    room.conns.forEach((_ids, conn) => send(conn, message));
+    schedulePersist(room);
+  });
+
+  // 感知（光标/在线状态）更新 → 广播
+  awareness.on(
+    'update',
+    (
+      { added, updated, removed }: { added: number[]; updated: number[]; removed: number[] },
+      origin: unknown
+    ) => {
+      if (origin instanceof WebSocket && room.conns.has(origin)) {
+        const controlled = room.conns.get(origin)!;
+        added.forEach((id) => controlled.add(id));
+        removed.forEach((id) => controlled.delete(id));
+      }
+      const changed = added.concat(updated, removed);
+      const encoder = encoding.createEncoder();
+      encoding.writeVarUint(encoder, messageAwareness);
+      encoding.writeVarUint8Array(
+        encoder,
+        awarenessProtocol.encodeAwarenessUpdate(awareness, changed)
+      );
+      const buff = encoding.toUint8Array(encoder);
+      room.conns.forEach((_ids, conn) => send(conn, buff));
+    }
+  );
+
+  rooms.set(pageId, room);
+  return room;
+}
+
+function getRoom(pageId: string, user: CollabUser): CollabRoom {
+  const existing = rooms.get(pageId);
+  if (existing) {
+    if (user.id) existing.lastEditorUid = user.id;
+    return existing;
+  }
+  return createRoom(pageId, user);
+}
+
+function handleMessage(conn: WebSocket, room: CollabRoom, message: Uint8Array): void {
+  const encoder = encoding.createEncoder();
+  const decoder = decoding.createDecoder(message);
+  const messageType = decoding.readVarUint(decoder);
+
+  switch (messageType) {
+    case messageSync: {
+      encoding.writeVarUint(encoder, messageSync);
+      const syncMessageType = syncProtocol.readSyncMessage(decoder, encoder, room.doc, conn);
+      // 收到 SyncStep2（对方回全量）后，回一个 SyncStep1 让双方状态对齐
+      if (
+        syncMessageType === syncProtocol.messageYjsSyncStep2 &&
+        !(room.doc.store as unknown as { pendingStructs?: unknown }).pendingStructs
+      ) {
+        syncProtocol.writeSyncStep1(encoder, room.doc);
+      }
+      if (encoding.length(encoder) > 1) send(conn, encoding.toUint8Array(encoder));
+      break;
+    }
+    case messageQueryAwareness: {
+      encoding.writeVarUint(encoder, messageAwareness);
+      encoding.writeVarUint8Array(
+        encoder,
+        awarenessProtocol.encodeAwarenessUpdate(
+          room.awareness,
+          Array.from(room.awareness.getStates().keys())
+        )
+      );
+      send(conn, encoding.toUint8Array(encoder));
+      break;
+    }
+    case messageAwareness: {
+      awarenessProtocol.applyAwarenessUpdate(
+        room.awareness,
+        decoding.readVarUint8Array(decoder),
+        conn
+      );
+      break;
+    }
+    default:
+      break;
+  }
+}
+
+function closeConnection(room: CollabRoom, conn: WebSocket): void {
+  const controlled = room.conns.get(conn);
+  if (!controlled) return;
+  room.conns.delete(conn);
+  awarenessProtocol.removeAwarenessStates(room.awareness, Array.from(controlled), null);
+  if (room.conns.size === 0) {
+    // 最后一个连接断开：立即落盘
+    if (room.saveTimer) {
+      clearTimeout(room.saveTimer);
+      room.saveTimer = null;
+    }
+    try {
+      persistRoom(room);
+    } catch (e) {
+      console.warn('[collab] 退出落盘失败:', e instanceof Error ? e.message : e);
+    }
+    rooms.delete(room.pageId);
+    room.doc.destroy();
+  }
+}
+
+function setupConnection(conn: WebSocket, pageId: string, user: CollabUser): void {
+  const room = getRoom(pageId, user);
+  room.conns.set(conn, new Set());
+
+  // 发送 SyncStep1：请对方回全量状态
+  {
+    const encoder = encoding.createEncoder();
+    encoding.writeVarUint(encoder, messageSync);
+    syncProtocol.writeSyncStep1(encoder, room.doc);
+    send(conn, encoding.toUint8Array(encoder));
+
+    // 已有感知状态一并下发
+    const states = room.awareness.getStates();
+    if (states.size > 0) {
+      const enc = encoding.createEncoder();
+      encoding.writeVarUint(enc, messageAwareness);
+      encoding.writeVarUint8Array(
+        enc,
+        awarenessProtocol.encodeAwarenessUpdate(room.awareness, Array.from(states.keys()))
+      );
+      send(conn, encoding.toUint8Array(enc));
+    }
+  }
+
+  conn.on('message', (data: WebSocket.RawData) => {
+    try {
+      const raw = Array.isArray(data)
+        ? Buffer.concat(data as Buffer[])
+        : data instanceof ArrayBuffer
+          ? Buffer.from(data)
+          : Buffer.from(data as Buffer);
+      if (user.id) room.lastEditorUid = user.id;
+      handleMessage(conn, room, new Uint8Array(raw));
+    } catch (e) {
+      console.warn('[collab] 处理消息失败:', e instanceof Error ? e.message : e);
+    }
+  });
+  conn.on('close', () => closeConnection(room, conn));
+  conn.on('error', () => closeConnection(room, conn));
+}
+
+/** 升级阶段拒绝：回一个最小 HTTP 响应再断开，便于排查（而非直接 RST） */
+function rejectUpgrade(socket: Duplex, status = 401, message = 'Unauthorized'): void {
+  try {
+    socket.write(
+      `HTTP/1.1 ${status} ${message}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`
+    );
+  } catch {
+    /* ignore */
+  }
+  socket.destroy();
+}
+
+/**
+ * 处理 HTTP Upgrade：仅接管 /ws/collab/:pageId，其余返回 false 交由其它处理器，
+ * 避免与通知通道 /ws 抢占同一 socket。
+ */
+export function setupCollabServer(server: HttpServer): WebSocketServer {
+  const wss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+
+  server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+    let url: URL;
+    try {
+      url = new URL(req.url || '', `http://${req.headers.host}`);
+    } catch {
+      return;
+    }
+    if (!url.pathname.startsWith(COLLAB_PATH_PREFIX)) return;
+
+    const pageId = decodeURIComponent(url.pathname.slice(COLLAB_PATH_PREFIX.length));
+    const token = url.searchParams.get('token') || '';
+    const user = resolveUser(token);
+
+    if (!user) {
+      rejectUpgrade(socket, 401, 'Unauthorized');
+      return;
+    }
+    if (!pageId || !canUserEditPage(pageId, user)) {
+      rejectUpgrade(socket, 403, 'Forbidden');
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      setupConnection(ws, pageId, { id: user.id, name: user.name });
+    });
+  });
+
+  return wss;
+}

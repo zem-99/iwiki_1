@@ -476,6 +476,13 @@ function ensureWikiCollabTables() {
       UNIQUE(page_id, user_id)
     );
     CREATE INDEX IF NOT EXISTS idx_draft_expire ON wiki_temp_draft(expire_ts);
+
+    /* 实时协同编辑：Yjs 文档二进制状态（CRDT），随文档存废 */
+    CREATE TABLE IF NOT EXISTS yjs_docs (
+      page_id TEXT PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+      ydoc_state BLOB NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
   `);
 
   const cols = db.prepare('PRAGMA table_info(pages)').all() as { name: string }[];
@@ -635,6 +642,7 @@ export function resetDatabase() {
     'access_grants',
     'access_requests',
     'page_drafts',
+    'yjs_docs',
     'wiki_temp_draft',
     'wiki_edit_lock',
     'wiki_revision',

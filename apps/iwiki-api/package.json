@@ -23,7 +23,9 @@
     "nodemailer": "^9.0.3",
     "sm-crypto": "^0.5.7",
     "sqlite-vec": "^0.1.9",
-    "ws": "^8.21.3"
+    "ws": "^8.21.3",
+    "y-websocket": "^3.1.0",
+    "yjs": "^13.6.32"
   },
   "devDependencies": {
     "@types/adm-zip": "^0.5.8",
