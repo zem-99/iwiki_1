@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import SlMarkdownView from './SlMarkdownView.vue';
 
 const props = defineProps<{
   modelValue?: string;
   placeholder?: string;
+  uploadImage?: (file: File, onProgress?: (percent: number) => void) => Promise<{ url: string; alt?: string }>;
+  uploadFile?: (file: File, onProgress?: (percent: number) => void) => Promise<{ url: string; filename: string; name: string; type: string }>;
 }>();
 
 const emit = defineEmits<{
@@ -13,7 +15,87 @@ const emit = defineEmits<{
 
 const source = ref(props.modelValue ?? '');
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
+const fileInputRef = ref<HTMLInputElement | null>(null);
+const panesRef = ref<HTMLElement | null>(null);
+const fullscreen = ref(false);
+/** 源码栏宽度占比（0.15 ~ 0.85），预览栏为剩余空间 */
+const splitRatio = ref(0.5);
+const uploading = ref(false);
+const uploadError = ref('');
+const uploadPercent = ref(0);
+/** 最近一次失败的上传任务，供「重试」按钮使用 */
+let failedUploadTask: { file: File; kind: 'image' | 'file' } | null = null;
 let applying = false;
+
+/**
+ * 窄屏（≤860px）时改为上下堆叠。
+ * 必须由 JS 判定：分栏比例是内联 grid-template-columns，内联样式优先级高于样式表的
+ * @media 规则，只靠 CSS 覆盖不了，窄屏会被强行压成左右两栏。
+ */
+const narrow = ref(false);
+let mql: MediaQueryList | null = null;
+function onNarrowChange(e: MediaQueryListEvent) {
+  narrow.value = e.matches;
+}
+/** 宽屏按拖拽比例分栏（中间 6px 分隔条）；窄屏单列堆叠，由 CSS 决定行高 */
+const panesStyle = computed(() =>
+  narrow.value
+    ? {}
+    : { gridTemplateColumns: `${splitRatio.value}fr 6px ${1 - splitRatio.value}fr` }
+);
+
+function toggleFullscreen() {
+  fullscreen.value = !fullscreen.value;
+}
+
+function onWindowKeydown(e: KeyboardEvent) {
+  if (fullscreen.value && e.key === 'Escape') {
+    e.preventDefault();
+    fullscreen.value = false;
+  }
+}
+
+/** 初始化分隔比例：优先读取本地记忆，兜底 50/50 */
+function initRatio() {
+  const saved = localStorage.getItem('iwiki-md-split-ratio');
+  const v = saved ? Number(saved) : 0.5;
+  splitRatio.value = Number.isFinite(v) && v >= 0.15 && v <= 0.85 ? v : 0.5;
+}
+
+/** 拖拽分隔条调整源码/预览栏宽，结束时持久化（与侧边栏拖拽同一模式：Pointer Events） */
+function onSplitterDown(e: PointerEvent) {
+  e.preventDefault();
+  const container = panesRef.value;
+  if (!container) return;
+  const rect = container.getBoundingClientRect();
+  const onMove = (ev: PointerEvent) => {
+    const ratio = (ev.clientX - rect.left) / rect.width;
+    splitRatio.value = Math.min(0.85, Math.max(0.15, ratio));
+  };
+  const onUp = () => {
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+    document.body.style.cursor = '';
+    document.body.style.userSelect = '';
+    localStorage.setItem('iwiki-md-split-ratio', String(splitRatio.value));
+  };
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp);
+  document.body.style.cursor = 'col-resize';
+  document.body.style.userSelect = 'none';
+}
+
+onMounted(() => {
+  initRatio();
+  window.addEventListener('keydown', onWindowKeydown);
+  mql = window.matchMedia('(max-width: 860px)');
+  narrow.value = mql.matches;
+  mql.addEventListener('change', onNarrowChange);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown);
+  mql?.removeEventListener('change', onNarrowChange);
+});
 
 watch(
   () => props.modelValue,
@@ -77,35 +159,202 @@ function wrapSelection(prefix: string, suffix = prefix) {
   });
 }
 
+/** 插入行首标题标记：与富文本模式的「标题」按钮/快捷键语义对齐 */
+function heading(level: number) {
+  insertAtCursor(`${'#'.repeat(level)} `);
+}
+
+/** 清除行首标题标记（正文）：Ctrl/Cmd+Alt+0 */
+function clearHeading() {
+  const el = textareaRef.value;
+  if (!el) return;
+  const start = el.selectionStart;
+  const lineStart = source.value.lastIndexOf('\n', start - 1) + 1;
+  const m = source.value.slice(lineStart).match(/^(#{1,6})\s+/);
+  if (!m) return;
+  const cut = m[0].length;
+  source.value = source.value.slice(0, lineStart) + source.value.slice(lineStart + cut);
+  el.setSelectionRange(Math.max(lineStart, start - cut), Math.max(lineStart, el.selectionEnd - cut));
+  onInput();
+}
+
+/** 图片上传成功后插入 Markdown 图片语法 */
+async function uploadImages(files: File[]) {
+  if (!props.uploadImage || !files.length) return;
+  uploadError.value = '';
+  uploadPercent.value = 0;
+  failedUploadTask = null;
+  uploading.value = true;
+  try {
+    // 每张图独立处理失败：单个失败不中断后续文件
+    for (const file of files) {
+      await uploadOne(file, 'image');
+    }
+  } finally {
+    uploading.value = false;
+  }
+}
+
+/** 文件上传成功后插入 Markdown 链接 */
+async function uploadOtherFiles(files: File[]) {
+  if (!props.uploadFile || !files.length) return;
+  uploadError.value = '';
+  uploadPercent.value = 0;
+  failedUploadTask = null;
+  uploading.value = true;
+  try {
+    for (const file of files) {
+      await uploadOne(file, 'file');
+    }
+  } finally {
+    uploading.value = false;
+  }
+}
+
+/** 上传单个文件：带进度回调；失败记录到 failedUploadTask 供重试 */
+async function uploadOne(file: File, kind: 'image' | 'file') {
+  uploadPercent.value = 0;
+  try {
+    if (kind === 'image') {
+      if (!props.uploadImage) return;
+      const res = await props.uploadImage(file, (p) => {
+        uploadPercent.value = p;
+      });
+      uploadPercent.value = 100;
+      // alt 兜底用文件名时必须清洗 Markdown 特殊字符，否则 ]/() 会破坏图片语法
+      const alt =
+        res.alt ||
+        file.name
+          .replace(/[\[\]\(\)\n\r]/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim();
+      insertAtCursor(`![${alt}](${res.url})`);
+    } else {
+      if (!props.uploadFile) return;
+      const res = await props.uploadFile(file, (p) => {
+        uploadPercent.value = p;
+      });
+      uploadPercent.value = 100;
+      insertAtCursor(`[${res.name}](${res.url})`);
+    }
+  } catch (e) {
+    // 只保留首个失败：多文件中后续文件的成败不应覆盖最早的错误提示与重试入口
+    if (!failedUploadTask) {
+      failedUploadTask = { file, kind };
+      uploadError.value = e instanceof Error ? e.message : kind === 'image' ? '图片上传失败' : '文件上传失败';
+    }
+  }
+}
+
+/** 重试最近一次失败的上传 */
+async function retryFailedUpload() {
+  const task = failedUploadTask;
+  if (!task) return;
+  failedUploadTask = null;
+  uploadError.value = '';
+  uploading.value = true;
+  try {
+    await uploadOne(task.file, task.kind);
+  } finally {
+    uploading.value = false;
+  }
+}
+
+/** 拖拽文件到编辑器区域上传（图片/其他文件串行处理，避免并发覆盖进度与错误状态） */
+function onDrop(e: DragEvent) {
+  const files = e.dataTransfer?.files;
+  if (!files?.length) return;
+  if (!props.uploadImage && !props.uploadFile) return;
+  const imgs = Array.from(files).filter((f) => f.type.startsWith('image/'));
+  const others = Array.from(files).filter((f) => !f.type.startsWith('image/'));
+  void (async () => {
+    await uploadImages(imgs);
+    await uploadOtherFiles(others);
+  })();
+}
+
+function onFilePicked(e: Event) {
+  const input = e.target as HTMLInputElement;
+  if (!input.files?.length) return;
+  const imgs = Array.from(input.files).filter((f) => f.type.startsWith('image/'));
+  const others = Array.from(input.files).filter((f) => !f.type.startsWith('image/'));
+  void (async () => {
+    await uploadImages(imgs);
+    await uploadOtherFiles(others);
+  })();
+  input.value = '';
+}
+
+/** 粘贴图片：与富文本模式一致，拦截剪贴板图片走上传 */
+function onPaste(e: ClipboardEvent) {
+  if (!props.uploadImage) return;
+  const items = e.clipboardData?.items;
+  if (!items) return;
+  const images: File[] = [];
+  for (const item of items) {
+    if (item.type.startsWith('image/')) {
+      const f = item.getAsFile();
+      if (f) images.push(f);
+    }
+  }
+  if (images.length) {
+    e.preventDefault();
+    void uploadImages(images);
+  }
+}
+
 function onKeydown(e: KeyboardEvent) {
-  if ((e.ctrlKey || e.metaKey) && e.key === 'b') {
+  const mod = e.ctrlKey || e.metaKey;
+  if (mod && e.key === 'b') {
     e.preventDefault();
     wrapSelection('**');
-  } else if ((e.ctrlKey || e.metaKey) && e.key === 'i') {
+  } else if (mod && e.key === 'i') {
     e.preventDefault();
     wrapSelection('*');
-  } else if ((e.ctrlKey || e.metaKey) && e.key === 'e') {
+  } else if (mod && e.key === 'e') {
     e.preventDefault();
     wrapSelection('`');
+  } else if (mod && e.altKey && /^[0-6]$/.test(e.key)) {
+    // 标题：Ctrl/Cmd+Alt+0-6（0 为正文），与富文本模式对齐
+    e.preventDefault();
+    if (e.key === '0') clearHeading();
+    else heading(Number(e.key));
+  } else if (mod && e.shiftKey && (e.key === 'k' || e.key === 'K')) {
+    // 代码块：Ctrl/Cmd+Shift+K，与富文本模式对齐
+    e.preventDefault();
+    insertAtCursor('```\n\n```\n', true);
+  } else if (e.key === 'Tab' && !mod && !e.altKey && !e.shiftKey) {
+    // 行首缩进：textarea 默认 Tab 会跳焦，改为插入两空格
+    e.preventDefault();
+    insertAtCursor('  ');
   }
 }
 </script>
 
 <template>
-  <div class="sl-md-split">
+  <div class="sl-md-split" :class="{ 'sl-md-split--fullscreen': fullscreen }" @dragover.prevent @drop.prevent="onDrop">
     <div class="sl-md-split__toolbar">
-      <button type="button" class="sl-md-split__btn" title="标题" @click="insertAtCursor('#### ')">H4</button>
-      <button type="button" class="sl-md-split__btn" title="加粗" @click="wrapSelection('**')">B</button>
-      <button type="button" class="sl-md-split__btn" title="斜体" @click="wrapSelection('*')">I</button>
-      <button type="button" class="sl-md-split__btn" title="代码" @click="wrapSelection('`')">``</button>
+      <button type="button" class="sl-md-split__btn" title="标题1 · Ctrl+Alt+1" @click="heading(1)">H1</button>
+      <button type="button" class="sl-md-split__btn" title="标题2 · Ctrl+Alt+2" @click="heading(2)">H2</button>
+      <button type="button" class="sl-md-split__btn" title="标题3 · Ctrl+Alt+3" @click="heading(3)">H3</button>
+      <button type="button" class="sl-md-split__btn" title="标题4 · Ctrl+Alt+4" @click="heading(4)">H4</button>
+      <button type="button" class="sl-md-split__btn" title="标题5 · Ctrl+Alt+5" @click="heading(5)">H5</button>
+      <button type="button" class="sl-md-split__btn" title="标题6 · Ctrl+Alt+6" @click="heading(6)">H6</button>
+      <button type="button" class="sl-md-split__btn" title="正文 · Ctrl+Alt+0" @click="clearHeading">正文</button>
+      <button type="button" class="sl-md-split__btn" title="加粗 · Ctrl+B" @click="wrapSelection('**')">B</button>
+      <button type="button" class="sl-md-split__btn" title="斜体 · Ctrl+I" @click="wrapSelection('*')">I</button>
+      <button type="button" class="sl-md-split__btn" title="行内代码 · Ctrl+E" @click="wrapSelection('`')">``</button>
       <button
         type="button"
         class="sl-md-split__btn"
-        title="代码块"
+        title="代码块 · Ctrl+Shift+K"
         @click="insertAtCursor('```\n\n```\n', true)"
       >
         代码
       </button>
+      <button type="button" class="sl-md-split__btn" title="引用" @click="insertAtCursor('> ')">引用</button>
+      <button type="button" class="sl-md-split__btn" title="无序列表" @click="insertAtCursor('- ')">列表</button>
+      <button type="button" class="sl-md-split__btn" title="有序列表" @click="insertAtCursor('1. ')">编号</button>
       <button
         type="button"
         class="sl-md-split__btn"
@@ -122,9 +371,51 @@ function onKeydown(e: KeyboardEvent) {
       >
         表格
       </button>
+      <button
+        v-if="uploadImage"
+        type="button"
+        class="sl-md-split__btn"
+        title="插图"
+        :disabled="uploading"
+        @click="fileInputRef?.click()"
+      >
+        {{ uploading ? '上传中…' : '插图' }}
+      </button>
+      <button
+        v-if="uploadFile"
+        type="button"
+        class="sl-md-split__btn"
+        title="附件"
+        :disabled="uploading"
+        @click="fileInputRef?.click()"
+      >
+        附件
+      </button>
       <span class="sl-md-split__hint">左侧写 Markdown，右侧实时预览</span>
+      <button
+        type="button"
+        class="sl-md-split__btn sl-md-split__btn--fullscreen"
+        :title="fullscreen ? '退出全屏 · Esc' : '全屏编辑'"
+        @click="toggleFullscreen"
+      >
+        <svg v-if="!fullscreen" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/>
+        </svg>
+        <svg v-else width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5"/>
+        </svg>
+      </button>
     </div>
-    <div class="sl-md-split__panes">
+    <p v-if="uploading" class="sl-md-split__uploading" role="progressbar" aria-live="polite" :aria-valuenow="uploadPercent" aria-valuemin="0" aria-valuemax="100">
+      <span class="sl-md-split__upload-bar"><i :style="{ width: uploadPercent + '%' }"></i></span>
+      <span class="sl-md-split__upload-pct">{{ uploadPercent }}%</span>
+    </p>
+    <p v-if="uploadError" class="sl-md-split__error">
+      {{ uploadError }}
+      <button v-if="failedUploadTask" type="button" class="sl-md-split__retry" @click="retryFailedUpload">重试</button>
+    </p>
+    <input ref="fileInputRef" type="file" multiple class="sl-md-split__file" @change="onFilePicked" />
+    <div class="sl-md-split__panes" ref="panesRef" :style="panesStyle">
       <div class="sl-md-split__pane sl-md-split__pane--src">
         <textarea
           ref="textareaRef"
@@ -134,8 +425,16 @@ function onKeydown(e: KeyboardEvent) {
           spellcheck="false"
           @input="onInput"
           @keydown="onKeydown"
+          @paste="onPaste"
         />
       </div>
+      <div
+        class="sl-md-split__splitter"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="调整源码/预览宽度"
+        @pointerdown="onSplitterDown"
+      ></div>
       <div class="sl-md-split__pane sl-md-split__pane--preview">
         <SlMarkdownView :content="preview" />
       </div>
@@ -147,6 +446,9 @@ function onKeydown(e: KeyboardEvent) {
 .sl-md-split {
   display: flex;
   flex-direction: column;
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
   min-height: 28rem;
   height: 100%;
   border: 1px solid var(--sl-border-subtle, #e8eef5);
@@ -184,14 +486,91 @@ function onKeydown(e: KeyboardEvent) {
   font-size: 0.72rem;
   color: #94a3b8;
 }
+.sl-md-split__error {
+  margin: 0;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.75rem;
+  color: #dc2626;
+  background: #fef2f2;
+  border-bottom: 1px solid var(--sl-border-subtle, #eef2f7);
+}
+.sl-md-split__uploading {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0.3rem 0.65rem;
+  font-size: 0.75rem;
+  color: #475569;
+  background: #f8fafc;
+  border-bottom: 1px solid var(--sl-border-subtle, #eef2f7);
+}
+.sl-md-split__upload-bar {
+  flex: 1;
+  height: 0.3rem;
+  max-width: 12rem;
+  border-radius: 999px;
+  background: #e2e8f0;
+  overflow: hidden;
+}
+.sl-md-split__upload-bar i {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: #3b82f6;
+  transition: width 0.15s ease;
+}
+.sl-md-split__upload-pct {
+  min-width: 2.6rem;
+  font-variant-numeric: tabular-nums;
+}
+.sl-md-split__retry {
+  margin-left: 0.5rem;
+  border: 1px solid #fca5a5;
+  background: #fff;
+  color: #b91c1c;
+  font-size: 0.72rem;
+  padding: 0.1rem 0.5rem;
+  border-radius: 0.35rem;
+  cursor: pointer;
+}
+.sl-md-split__retry:hover {
+  background: #fef2f2;
+}
+.sl-md-split__file {
+  display: none;
+}
 .sl-md-split__panes {
   display: grid;
-  grid-template-columns: 1fr 1fr;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
   flex: 1;
   min-height: 0;
+  min-width: 0;
+}
+.sl-md-split__splitter {
+  cursor: col-resize;
+  background: transparent;
+  touch-action: none;
+}
+.sl-md-split__splitter::before {
+  content: '';
+  display: block;
+  height: 100%;
+  width: 1px;
+  margin: 0 auto;
+  background: var(--sl-border-subtle, #eef2f7);
+}
+.sl-md-split__splitter:hover,
+.sl-md-split__splitter:active {
+  background: rgba(59, 130, 246, 0.1);
+}
+.sl-md-split__splitter:hover::before,
+.sl-md-split__splitter:active::before {
+  background: #93c5fd;
 }
 .sl-md-split__pane {
   min-height: 24rem;
+  min-width: 0;
   overflow: auto;
 }
 .sl-md-split__pane--src {
@@ -216,9 +595,32 @@ function onKeydown(e: KeyboardEvent) {
   background: transparent;
   outline: none;
 }
+.sl-md-split__btn--fullscreen {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0.25rem 0.4rem;
+}
+.sl-md-split--fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  border-radius: 0;
+  border: 0;
+  background: #fff;
+}
+.sl-md-split--fullscreen .sl-md-split__panes {
+  flex: 1;
+  min-height: 0;
+}
 @media (max-width: 860px) {
   .sl-md-split__panes {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  /* 单列堆叠时不需要竖向分隔条（宽屏才由 JS 注入内联分栏比例） */
+  .sl-md-split__splitter {
+    display: none;
   }
   .sl-md-split__pane--src {
     border-right: 0;

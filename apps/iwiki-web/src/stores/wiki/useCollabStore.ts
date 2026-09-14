@@ -22,14 +22,19 @@ export const useCollabStore = defineStore('collab', () => {
     title: string,
     content: string,
     visibility: PageVisibility,
-    allowedUserIds: string[]
+    allowedUserIds: string[],
+    allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[]
   ) {
-    return api.saveDraft(pageId, { title, content, visibility, allowedUserIds });
+    return api.saveDraft(pageId, { title, content, visibility, allowedUserIds, allowedTeams });
   }
 
   async function loadDraft(pageId: string) {
     const { draft } = await api.getDraft(pageId);
     return draft;
+  }
+
+  async function deleteDraft(pageId: string) {
+    return api.deleteDraft(pageId);
   }
 
   async function publishPage(
@@ -65,6 +70,7 @@ export const useCollabStore = defineStore('collab', () => {
       title?: string;
       visibility?: PageVisibility;
       allowedUserIds?: string[];
+      allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
       editorUserIds?: string[];
       editorMode?: EditorMode;
     }
@@ -75,6 +81,7 @@ export const useCollabStore = defineStore('collab', () => {
       title: meta?.title,
       visibility: meta?.visibility,
       allowedUserIds: meta?.allowedUserIds,
+      allowedTeams: meta?.allowedTeams,
       editorUserIds: meta?.editorUserIds,
       editorMode: meta?.editorMode,
     });
@@ -91,13 +98,19 @@ export const useCollabStore = defineStore('collab', () => {
   async function resolveWikiConflict(
     pageId: string,
     finalContent: string,
-    meta?: { title?: string; visibility?: PageVisibility; allowedUserIds?: string[] }
+    meta?: {
+      title?: string;
+      visibility?: PageVisibility;
+      allowedUserIds?: string[];
+      allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
+    }
   ) {
     const { page, newRevNo } = await api.resolveWikiConflict(pageId, {
       finalContent,
       title: meta?.title,
       visibility: meta?.visibility,
       allowedUserIds: meta?.allowedUserIds,
+      allowedTeams: meta?.allowedTeams,
     });
     return { page, newRevNo };
   }
@@ -107,6 +120,7 @@ export const useCollabStore = defineStore('collab', () => {
     getWikiConflictDraft,
     saveDraft,
     loadDraft,
+    deleteDraft,
     publishPage,
     saveWikiPageCollab,
     resolveWikiConflict,

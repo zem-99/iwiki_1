@@ -18,6 +18,87 @@ const router = Router();
 
 type AskScope = 'global' | 'document' | 'space' | 'pages';
 
+/** 文档文本任务：总结 / 续写 / 翻译 */
+type TextTaskKind = 'summarize' | 'continue' | 'translate';
+
+const TEXT_TASK_KINDS = new Set<TextTaskKind>(['summarize', 'continue', 'translate']);
+/** 单次文本任务的最大字符数（防止超长文本打爆模型上下文） */
+const TEXT_TASK_MAX_CHARS = 30000;
+/** 翻译目标语言默认值 */
+const TEXT_TASK_DEFAULT_LANG = '英语';
+/** 常见目标语言（可自由填写，此处仅做下拉选项） */
+const TEXT_TASK_LANGS = [
+  '英语',
+  '日语',
+  '韩语',
+  '法语',
+  '德语',
+  '俄语',
+  '西班牙语',
+  '繁体中文',
+];
+
+/** 解析并校验用户可用的模型，供 ask / text-task 共用 */
+function resolveModelForRequest(
+  bodyModel: string | undefined,
+  isAdmin: boolean
+): { error: string; status: number } | { model: string } {
+  const modelPayload = listModelsPayload(isAdmin);
+  if (!modelPayload.configured) {
+    return {
+      error: 'AI 服务未配置，请管理员在「平台管理 → AI 问答」配置模型 API Key',
+      status: 503,
+    };
+  }
+  const resolvedModel = bodyModel?.trim() || modelPayload.default;
+  if (!resolvedModel || !isKnownModel(resolvedModel)) {
+    return { error: '不支持的模型', status: 400 };
+  }
+  if (!isModelConfigured(resolvedModel)) {
+    const definition = getModelDefinition(resolvedModel);
+    return {
+      error: `${definition?.label ?? resolvedModel} 未配置 API Key`,
+      status: 503,
+    };
+  }
+  if (!isModelAvailableToUser(resolvedModel, isAdmin)) {
+    const definition = getModelDefinition(resolvedModel);
+    return {
+      error: `${definition?.label ?? resolvedModel} 未对普通用户开放，请联系管理员`,
+      status: 403,
+    };
+  }
+  return { model: resolvedModel };
+}
+
+/** 组装文本任务的 system + user 消息（不检索文档，直接基于传入文本） */
+function buildTextTaskMessages(
+  task: TextTaskKind,
+  text: string,
+  options: { title?: string; targetLang?: string }
+): { role: 'system' | 'user'; content: string }[] {
+  const titleNote = options.title ? `\n（文档标题：${options.title}）` : '';
+  const system =
+    task === 'summarize'
+      ? `你是 sse-iwiki 的写作助手。下面是一篇文档${titleNote}。请用简体中文输出 Markdown 结构化的内容摘要：
+1. 开头先用一句话概括全文主旨；
+2. 再用列表分点概括关键内容与结论；
+3. 只依据给定原文，不要编造原文没有的信息；若原文没有实质内容，请如实说明。`
+      : task === 'continue'
+        ? `你是 sse-iwiki 的写作助手。下面是一篇文档的现有内容${titleNote}。请用与原文相同的语言与 Markdown 风格自然续写：
+- 顺着末尾内容的逻辑继续展开，补充合理、具体的细节与示例；
+- 不要重复已写内容，不要编造与原文冲突的设定；
+- 直接输出续写出的内容本身，不要额外解释。`
+        : `你是专业的文档翻译助手。请把下面这篇文档${titleNote}完整翻译成${options.targetLang || TEXT_TASK_DEFAULT_LANG}：
+- 保留 Markdown 结构（标题层级、列表、表格、代码块、引用）；
+- 忠实原文，不增删内容，不添加额外说明；
+- 直接输出译文本身。`;
+  return [
+    { role: 'system', content: system },
+    { role: 'user', content: `## 原文\n\n${text}` },
+  ];
+}
+
 type AskBody = {
   question?: string;
   model?: string;
@@ -77,32 +158,11 @@ function validateAskBody(body: AskBody, isAdmin: boolean) {
     return { error: 'pages 范围需要非空 pageIds' as const };
   }
 
-  const modelPayload = listModelsPayload(isAdmin);
-  if (!modelPayload.configured) {
-    return {
-      error: 'AI 服务未配置，请在平台管理或 .env 中设置 DeepSeek / MiMo API Key',
-      status: 503 as const,
-    };
+  const modelRes = resolveModelForRequest(model, isAdmin);
+  if ('error' in modelRes) {
+    return { error: modelRes.error, status: modelRes.status };
   }
-
-  const resolvedModel = model?.trim() || modelPayload.default;
-  if (!resolvedModel || !isKnownModel(resolvedModel)) {
-    return { error: '不支持的模型' as const };
-  }
-  if (!isModelConfigured(resolvedModel)) {
-    const definition = getModelDefinition(resolvedModel);
-    return {
-      error: `${definition?.label ?? resolvedModel} 未配置 API Key`,
-      status: 503 as const,
-    };
-  }
-  if (!isModelAvailableToUser(resolvedModel, isAdmin)) {
-    const definition = getModelDefinition(resolvedModel);
-    return {
-      error: `${definition?.label ?? resolvedModel} 未对普通用户开放，请联系管理员`,
-      status: 403 as const,
-    };
-  }
+  const resolvedModel = modelRes.model;
 
   const cleanedPageIds = Array.isArray(pageIds)
     ? [...new Set(pageIds.map((id) => String(id).trim()).filter(Boolean))].slice(0, 200)
@@ -279,6 +339,67 @@ router.post('/ask/stream', authMiddleware, async (req, res) => {
     if (!res.writableEnded) {
       res.end();
     }
+  }
+});
+
+type TextTaskBody = {
+  task?: string;
+  text?: string;
+  title?: string;
+  targetLang?: string;
+  model?: string;
+};
+
+router.post('/text-task', authMiddleware, async (req, res) => {
+  const body = (req.body ?? {}) as TextTaskBody;
+  const task = String(body.task ?? '').trim() as TextTaskKind;
+  const text = String(body.text ?? '').trim();
+  const title = String(body.title ?? '').trim().slice(0, 200) || undefined;
+  const targetLang = String(body.targetLang ?? '').trim().slice(0, 20) || undefined;
+
+  if (!TEXT_TASK_KINDS.has(task)) {
+    res.status(400).json({ error: '不支持的 task，可选：summarize / continue / translate' });
+    return;
+  }
+  if (!text) {
+    res.status(400).json({ error: '缺少 text' });
+    return;
+  }
+  if (text.length > TEXT_TASK_MAX_CHARS) {
+    res.status(400).json({
+      error: `文本过长（${text.length} 字符），单次最多 ${TEXT_TASK_MAX_CHARS} 字符`,
+    });
+    return;
+  }
+  if (task === 'translate' && !targetLang) {
+    res.status(400).json({ error: '翻译任务缺少 targetLang' });
+    return;
+  }
+
+  const modelRes = resolveModelForRequest(body.model, isPlatformAdmin(req.user!.id));
+  if ('error' in modelRes) {
+    res.status(modelRes.status).json({ error: modelRes.error });
+    return;
+  }
+
+  const messages = buildTextTaskMessages(task, text, { title, targetLang });
+  try {
+    let answer = '';
+    await streamChatCompletion(
+      messages,
+      {
+        onContent: (delta) => {
+          answer += delta;
+        },
+        onThinking: () => {},
+      },
+      modelRes.model
+    );
+    res.json({ answer, model: modelRes.model, task });
+  } catch (e) {
+    res.status(502).json({
+      error: e instanceof Error ? e.message : 'AI 服务暂时不可用',
+    });
   }
 });
 

@@ -7,7 +7,26 @@ export interface PermissionContext {
   grantedPageIds: ReadonlyArray<string>;
   /** 当前用户可见的空间 id 集合 */
   spaceIds: ReadonlySet<string>;
+  /** 当前用户所在的用户组 id（用于文档级用户组授权判定） */
+  myTeamIds?: ReadonlyArray<string>;
   getSpace: (id: string) => WikiSpace | undefined;
+}
+
+/** 文档级用户组授权：当前用户经由用户组获得的最高权限 */
+export function pageTeamAccess(
+  page: WikiPage,
+  ctx: PermissionContext,
+  userId = ctx.currentUserId
+): 'viewer' | 'editor' | undefined {
+  const mine = ctx.myTeamIds ?? [];
+  if (!mine.length || !page.allowedTeams?.length) return undefined;
+  let best: 'viewer' | 'editor' | undefined;
+  for (const grant of page.allowedTeams) {
+    if (!mine.includes(grant.teamId)) continue;
+    if (grant.role === 'editor') return 'editor';
+    best = 'viewer';
+  }
+  return best;
 }
 
 export function isPersonalSpace(space: WikiSpace): boolean {
@@ -42,6 +61,7 @@ export function canViewPage(
   if (!space || !canViewSpace(space, ctx, userId)) return false;
   if (ctx.isPlatformAdmin && space && !isPersonalSpace(space)) return true;
   if (page.editorId === userId) return true;
+  if (pageTeamAccess(page, ctx, userId)) return true;
   if (page.visibility === 'public') return true;
   if (page.visibility === 'private') return page.allowedUserIds.includes(userId);
   if (page.visibility === 'restricted') {
@@ -59,6 +79,7 @@ export function canEditPage(
   if (!space || !canViewSpace(space, ctx, userId)) return false;
   if (page.editorId === userId) return true;
   if (page.editorUserIds?.includes(userId)) return true;
+  if (pageTeamAccess(page, ctx, userId) === 'editor') return true;
   if (ctx.isPlatformAdmin) return true;
   if (space.canEdit) return true;
   return false;

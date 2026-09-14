@@ -17,7 +17,7 @@ const res = await fetch('http://localhost:3001/api/ai/ask/stream', {
     Authorization: `Bearer ${user.id}`,
     Accept: 'text/event-stream',
   },
-  body: JSON.stringify({ question: '你好', model: 'mimo-v2.5-pro', history: [] }),
+  body: JSON.stringify({ question: '你好', model: 'deepseek-v4-flash', history: [] }),
 });
 
 console.log('status', res.status, res.headers.get('content-type'));

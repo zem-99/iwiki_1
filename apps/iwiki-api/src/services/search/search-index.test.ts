@@ -92,6 +92,9 @@ test('matches：多关键词配额分配（每词优先保留样本，总数不�
   assert.equal(kwCount('网关'), 4);
   assert.equal(kwCount('超时'), 1);
   assert.equal(hits[0]!.matchCount, 7);
+  // 轮转配额决定「取哪些」，但输出必须按文档位置（行号）升序，否则结果列表顺序是乱的
+  const lines = ms.map((m) => m.line);
+  assert.deepEqual(lines, [...lines].sort((a, b) => a - b));
 });
 
 test('标题独中：正文为空也能命中，matches 为空', () => {
@@ -146,4 +149,25 @@ test('字节预算：超长正文计入统计（预算接口为后续演进预�
   engine.setTextLoader(() => ({ content: 'x'.repeat(1000), updatedAt: 't0' }));
   engine.search('x', [meta('big', '大文档')]);
   assert.ok(engine.stats().bytes >= 2000);
+});
+
+test('snippet 保留原文大小写：英文与标识符不被小写化', () => {
+  const engine = makeEngine({
+    doc: 'The Gateway uses RetryPolicy=ExponentialBackoff for HTTP 504 errors.',
+  });
+  const hits = engine.search('gateway', [meta('doc', '运维手册')]);
+  assert.equal(hits.length, 1);
+  const snip = hits[0]!.matches[0]!.snippet;
+  assert.ok(snip.includes('Gateway'), '应保留 Gateway 的原始大小写');
+  assert.ok(snip.includes('RetryPolicy=ExponentialBackoff'));
+  assert.ok(!snip.includes('gateway uses'));
+});
+
+test('大小写不敏感仍然成立：小写查询命中混排正文并保留各自大小写', () => {
+  const engine = makeEngine({ a: '使用 Nginx 与 API 网关，Nginx 超时重试。' });
+  const hits = engine.search('nginx api', [meta('a', '网关设计')]);
+  assert.equal(hits.length, 1);
+  const snip = hits[0]!.matches[0]!.snippet;
+  assert.ok(snip.includes('Nginx'));
+  assert.ok(snip.includes('API'));
 });

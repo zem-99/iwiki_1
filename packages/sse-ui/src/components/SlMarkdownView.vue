@@ -2,6 +2,7 @@
 import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue';
 import { sanitizeMermaidSource } from '../utils/mermaid-sanitize';
 import { renderMarkdownToHtml } from '../markdown/render-markdown';
+import { handleCodeCopyClick } from '../utils/code-copy';
 
 const props = defineProps<{
   content?: string;
@@ -21,7 +22,7 @@ function isInternalHref(href: string) {
       return false;
     }
   }
-  return href.startsWith('/');
+  return href.startsWith('/') || href.startsWith('./') || href.startsWith('../');
 }
 
 const html = computed(() =>
@@ -109,13 +110,26 @@ async function renderMermaid() {
 
 function onClick(e: MouseEvent) {
   const t = e.target as HTMLElement | null;
+
+  // 代码块「一键复制」优先于链接处理（按钮位于 <article> 内部，避免被 wiki-link 分支吞掉）
+  if (t?.closest?.('.sl-md-copy[data-copy-code]')) {
+    e.preventDefault();
+    e.stopPropagation();
+    void handleCodeCopyClick(t);
+    return;
+  }
+
   const a = t?.closest?.('a[data-wiki-link]') as HTMLAnchorElement | null;
   if (!a) return;
   const href = a.getAttribute('href');
   if (!href || !isInternalHref(href)) return;
   e.preventDefault();
   try {
-    const path = href.startsWith('http') ? new URL(href).pathname + new URL(href).search : href;
+    // 相对路径 (./ ../) 基于当前页面 URL 解析为绝对路径
+    const resolved = href.startsWith('./') || href.startsWith('../')
+      ? new URL(href, window.location.href).pathname
+      : href;
+    const path = resolved.startsWith('http') ? new URL(resolved).pathname + new URL(resolved).search : resolved;
     emit('navigate', path);
   } catch {
     emit('navigate', href);
@@ -320,16 +334,68 @@ onBeforeUnmount(() => {
   border: 1px solid #1e293b;
   background: #0f172a;
 }
+/* 语言标签 + 复制按钮同处一条工具条：标签靠左，复制靠右 */
+.sl-markdown :deep(.sl-md-codeblock__bar) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0.4rem 0.25rem 0.85rem;
+  background: #111827;
+  border-bottom: 1px solid #1e293b;
+}
 .sl-markdown :deep(.sl-md-code-lang) {
-  display: block;
-  padding: 0.35rem 0.85rem;
   font-size: 0.65rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #94a3b8;
-  background: #111827;
-  border-bottom: 1px solid #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sl-markdown :deep(.sl-md-copy) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 0.4rem;
+  background: rgba(148, 163, 184, 0.1);
+  font-family: inherit;
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: #cbd5e1;
+  cursor: pointer;
+  /* 触摸设备没有 hover，默认保持可见；桌面端仅降低存在感 */
+  opacity: 0.78;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease;
+}
+.sl-markdown :deep(.sl-md-copy:hover) {
+  opacity: 1;
+  background: rgba(148, 163, 184, 0.22);
+  color: #f1f5f9;
+}
+.sl-markdown :deep(.sl-md-copy:active) {
+  transform: translateY(0.5px);
+}
+.sl-markdown :deep(.sl-md-copy.is-copied) {
+  opacity: 1;
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.45);
+  background: rgba(34, 197, 94, 0.14);
+}
+.sl-markdown :deep(.sl-md-copy.is-failed) {
+  opacity: 1;
+  color: #fca5a5;
+  border-color: rgba(252, 165, 165, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+}
+.sl-markdown :deep(.sl-md-copy__icon) {
+  display: inline-flex;
+  align-items: center;
 }
 .sl-markdown :deep(code) {
   font-family: var(--sl-font-mono, ui-monospace, monospace);
@@ -390,12 +456,6 @@ onBeforeUnmount(() => {
   text-decoration: line-through;
   color: #64748b;
 }
-.sl-markdown :deep(mark.sl-md-hl) {
-  background: #fff1a8;
-  color: inherit;
-  padding: 0.05em 0.1em;
-  border-radius: 0.2rem;
-}
 .sl-markdown :deep(.sl-md-figure) {
   margin: 0 0 1.15rem;
   padding: 0;
@@ -422,5 +482,44 @@ onBeforeUnmount(() => {
   vertical-align: middle;
   border-radius: 0.35rem;
   border: 1px solid #e8eef5;
+}
+
+/* ---------------------------------------------------------------- 移动端
+ * 对标飞书文档手机版：正文放大到 16px、行距放宽、留白收紧；
+ * 宽表格/代码块由自身容器横向滚动，不把整篇文档变成横向滚动区域。 */
+@media (max-width: 900px) {
+  .sl-markdown {
+    font-size: 16px;
+    line-height: 1.8;
+    letter-spacing: 0;
+  }
+  .sl-markdown :deep(h1.sl-md-h) { font-size: 1.5rem; margin-bottom: 0.875rem; }
+  .sl-markdown :deep(h2.sl-md-h) { font-size: 1.25rem; margin: 1.75rem 0 0.625rem; }
+  .sl-markdown :deep(h3.sl-md-h) { font-size: 1.0625rem; margin: 1.35rem 0 0.5rem; }
+  .sl-markdown :deep(h4.sl-md-h) { font-size: 1rem; }
+  .sl-markdown :deep(p) { margin-bottom: 0.9rem; }
+  .sl-markdown :deep(ul),
+  .sl-markdown :deep(ol) { padding-left: 1.15rem; }
+  .sl-markdown :deep(blockquote) { padding: 0.625rem 0.75rem; }
+
+  /* 触摸惯性滚动，并保证容器不会撑宽父级 */
+  .sl-markdown :deep(.sl-md-table-wrap),
+  .sl-markdown :deep(pre),
+  .sl-markdown :deep(.sl-mermaid) {
+    max-width: 100%;
+    -webkit-overflow-scrolling: touch;
+  }
+  .sl-markdown :deep(.sl-md-table) { font-size: 0.8125rem; }
+  .sl-markdown :deep(.sl-md-table th),
+  .sl-markdown :deep(.sl-md-table td) { padding: 0.5rem 0.625rem; }
+
+  /* 长链接 / 长英文串不撑破屏幕（中文本身可换行，无需处理） */
+  .sl-markdown :deep(p),
+  .sl-markdown :deep(li),
+  .sl-markdown :deep(td),
+  .sl-markdown :deep(a),
+  .sl-markdown :deep(code) {
+    overflow-wrap: anywhere;
+  }
 }
 </style>

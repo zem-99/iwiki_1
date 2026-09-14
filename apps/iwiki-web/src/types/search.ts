@@ -23,8 +23,10 @@ export type SearchHit = {
   title: string;
   /** 相关性得分（标题全等 > 标题含词 > 正文命中） */
   score: number;
-  /** 正文命中总次数 */
+  /** 正文命中总次数（0 = 仅标题命中，或空关键词的浏览列表） */
   matchCount: number;
   /** 展示样本（每页最多 5 条，多关键词轮转配额） */
   matches: SearchMatch[];
+  /** 更新时间（结果行展示 / 空关键词浏览排序） */
+  updatedAt: string;
 };

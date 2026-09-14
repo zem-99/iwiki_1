@@ -75,3 +75,26 @@ test('全模式互不重叠时输出按 start 升序', () => {
     ['beta:0', 'alpha:5', 'beta:11']
   );
 });
+
+test('折叠后码点数不变：命中偏移可直接索引原文（U+0130 场景）', () => {
+  // 'İ'(U+0130) 的 toLowerCase() 是 "i"+组合点（1 码点变 2 码点），
+  // 若不做「长度不变」的折叠，它后面所有命中的偏移都会整体错位
+  const text = 'İİ Gateway 网关';
+  const hits = AhoCorasick.build(['gateway']).search(text);
+  assert.equal(hits.length, 1);
+  const h = hits[0]!;
+  assert.equal([...text].slice(h.start, h.end).join(''), 'Gateway'); // 偏移落在原文上且大小写原样
+  assert.equal(
+    AhoCorasick.build(['网关']).search(text)[0]!.start,
+    11 // 网的实际码点下标（原始 13 码点坐标）
+  );
+});
+
+test('命中偏移可直接索引原文：emoji + 大小写混排', () => {
+  const text = '😀 API 网关 😀 Nginx';
+  const ac = AhoCorasick.build(['api', 'nginx', '网关']);
+  for (const h of ac.search(text)) {
+    const slice = [...text].slice(h.start, h.end).join('');
+    assert.equal(slice.toLowerCase(), h.keyword);
+  }
+});

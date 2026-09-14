@@ -1,5 +1,3 @@
-@import url('https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700&family=JetBrains+Mono:wght@400;500&display=swap');
-
 :root {
   --sl-bg-base: #F8FAFC;
   --sl-bg-surface: #FFFFFF;
@@ -23,8 +21,8 @@
   --sl-warning: #F59E0B;
   --sl-error: #EF4444;
   --sl-info: #3B82F6;
-  --sl-font-sans: "DM Sans", "PingFang SC", "Microsoft YaHei", sans-serif;
-  --sl-font-mono: "JetBrains Mono", Consolas, monospace;
+  --sl-font-sans: var(--iwiki-font, "Inter", "PingFang SC", "Microsoft YaHei", sans-serif);
+  --sl-font-mono: var(--iwiki-mono, "JetBrains Mono", Consolas, monospace);
   --sl-radius-sm: 6px;
   --sl-radius-md: 8px;
   --sl-radius-lg: 12px;

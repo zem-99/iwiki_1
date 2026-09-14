@@ -429,16 +429,16 @@ onBeforeUnmount(() => {
 <style scoped>
 .cw-page {
   --cw-rail: 2.25rem;
-  --cw-line: #dbe3ee;
-  --cw-line-on: #93c5fd;
-  --cw-ink: var(--iwiki-fg, #18181b);
-  --cw-muted: var(--iwiki-fg-secondary, #52525b);
+  --cw-line: var(--iwiki-border);
+  --cw-line-on: var(--iwiki-primary-border);
+  --cw-ink: var(--iwiki-fg);
+  --cw-muted: var(--iwiki-fg-secondary);
   min-height: calc(100vh - var(--iwiki-header-h, 3.25rem));
   padding: 1.25rem 1rem 2.75rem;
   background:
     radial-gradient(ellipse 70% 45% at 0% 0%, rgba(59, 130, 246, 0.07), transparent 55%),
     radial-gradient(ellipse 50% 35% at 100% 5%, rgba(16, 185, 129, 0.05), transparent 50%),
-    var(--iwiki-bg, #f8f9fb);
+    var(--iwiki-bg);
 }
 .cw-page__inner {
   max-width: 46rem;
@@ -461,7 +461,7 @@ onBeforeUnmount(() => {
   flex-shrink: 0;
 }
 .cw-head__back:hover {
-  color: var(--iwiki-primary, #3b82f6);
+  color: var(--iwiki-primary);
 }
 .cw-head__title {
   margin: 0;
@@ -472,16 +472,16 @@ onBeforeUnmount(() => {
 .cw-head__hint {
   margin: 0.25rem 0 0;
   font-size: 0.75rem;
-  color: var(--iwiki-muted-fg, #a1a1aa);
+  color: var(--iwiki-muted-fg);
 }
 .cw-error {
-  color: #b91c1c;
+  color: var(--iwiki-danger);
   font-size: 0.875rem;
 }
 
 .cw-panel {
-  background: var(--iwiki-card, #fff);
-  border: 1px solid var(--iwiki-border, #e4e4e7);
+  background: var(--iwiki-card);
+  border: 1px solid var(--iwiki-border);
   border-radius: 1.05rem;
   box-shadow: var(--iwiki-shadow-md);
   padding: 1.35rem 1.4rem 1.55rem;
@@ -515,12 +515,12 @@ onBeforeUnmount(() => {
   font-size: 0.6875rem;
   padding: 0.15rem 0.5rem;
   border-radius: 999px;
-  background: var(--iwiki-primary-soft, #eff6ff);
-  color: #1d4ed8;
+  background: var(--iwiki-primary-soft);
+  color: var(--iwiki-primary-hover);
   font-weight: 500;
 }
 .cw-tag--muted {
-  background: var(--iwiki-muted, #f4f4f5);
+  background: var(--iwiki-muted);
   color: var(--cw-muted);
 }
 .cw-badge {
@@ -530,24 +530,24 @@ onBeforeUnmount(() => {
   font-size: 0.75rem;
   font-weight: 600;
   background: var(--iwiki-primary-soft);
-  color: #1d4ed8;
+  color: var(--iwiki-primary-hover);
   white-space: nowrap;
 }
 .cw-badge[data-status='ready'] {
-  background: #ecfdf5;
-  color: #047857;
+  background: var(--iwiki-primary-soft);
+  color: var(--iwiki-success);
 }
 .cw-badge[data-status='failed'] {
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--iwiki-muted);
+  color: var(--iwiki-danger);
 }
 
 .cw-meter {
   margin-bottom: 1.5rem;
   padding: 0.9rem 1rem;
   border-radius: 0.8rem;
-  background: linear-gradient(180deg, #f8fafc, #f1f5f9);
-  border: 1px solid #e8eef5;
+  background: linear-gradient(180deg, var(--iwiki-muted), var(--iwiki-muted));
+  border: 1px solid var(--iwiki-border-subtle);
 }
 .cw-meter__row {
   display: flex;
@@ -573,13 +573,13 @@ onBeforeUnmount(() => {
 .cw-meter__track {
   height: 0.5rem;
   border-radius: 999px;
-  background: #e2e8f0;
+  background: var(--iwiki-border);
   overflow: hidden;
 }
 .cw-meter__fill {
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, #38bdf8, #3b82f6 55%, #2563eb);
+  background: linear-gradient(90deg, var(--iwiki-primary), var(--iwiki-primary) 55%, var(--iwiki-primary-hover));
   transition: width 0.7s var(--iwiki-ease, cubic-bezier(0.4, 0, 0.2, 1));
   position: relative;
 }
@@ -643,20 +643,20 @@ onBeforeUnmount(() => {
   height: 0.7rem;
   border-radius: 50%;
   background: #fff;
-  border: 2px solid #cbd5e1;
+  border: 2px solid var(--iwiki-border-strong);
   flex-shrink: 0;
   z-index: 1;
   box-shadow: 0 0 0 4px #fff;
 }
 .cw-phase--active .cw-phase__beacon {
-  border-color: #3b82f6;
-  background: #3b82f6;
-  box-shadow: 0 0 0 4px #fff, 0 0 0 7px rgba(59, 130, 246, 0.18);
+  border-color: var(--iwiki-primary);
+  background: var(--iwiki-primary);
+  box-shadow: 0 0 0 4px #fff, 0 0 0 7px var(--iwiki-ring);
   animation: cw-beacon 1.8s ease-in-out infinite;
 }
 .cw-phase--done .cw-phase__beacon {
-  border-color: #10b981;
-  background: #10b981;
+  border-color: var(--iwiki-success);
+  background: var(--iwiki-success);
 }
 .cw-phase--failed .cw-phase__beacon {
   border-color: #ef4444;
@@ -688,11 +688,11 @@ onBeforeUnmount(() => {
   font-size: 0.6875rem;
   font-weight: 700;
   letter-spacing: 0.08em;
-  color: #94a3b8;
+  color: var(--iwiki-muted-fg);
   font-variant-numeric: tabular-nums;
 }
 .cw-phase--active .cw-phase__index {
-  color: #2563eb;
+  color: var(--iwiki-primary-hover);
 }
 .cw-phase--done .cw-phase__index {
   color: #059669;
@@ -707,7 +707,7 @@ onBeforeUnmount(() => {
 .cw-phase__sub {
   margin: 0.2rem 0 0;
   font-size: 0.72rem;
-  color: var(--iwiki-muted-fg, #a1a1aa);
+  color: var(--iwiki-muted-fg);
 }
 
 .cw-steps {
@@ -736,7 +736,7 @@ onBeforeUnmount(() => {
   padding: 0.7rem 0.8rem;
   border-radius: 0.7rem;
   background: #fff;
-  border: 1px solid #e8eef5;
+  border: 1px solid var(--iwiki-border-subtle);
   transition:
     border-color 0.2s ease,
     background 0.2s ease,
@@ -790,8 +790,8 @@ onBeforeUnmount(() => {
   place-items: center;
   margin-top: 0.05rem;
   background: #fff;
-  border: 2px solid #cbd5e1;
-  color: #94a3b8;
+  border: 2px solid var(--iwiki-border-strong);
+  color: var(--iwiki-muted-fg);
 }
 .cw-mark--sm {
   width: 1rem;
@@ -805,19 +805,19 @@ onBeforeUnmount(() => {
   color: #fff;
 }
 .cw-mark[data-status='running'] {
-  border-color: #3b82f6;
+  border-color: var(--iwiki-primary);
   background: #eff6ff;
-  color: #2563eb;
+  color: var(--iwiki-primary-hover);
   box-shadow: 0 0 0 3px rgba(59, 130, 246, 0.12);
 }
 .cw-mark[data-status='failed'] {
-  background: #fef2f2;
+  background: var(--iwiki-muted);
   border-color: #ef4444;
   color: #dc2626;
 }
 .cw-mark[data-status='skipped'] {
-  background: #f8fafc;
-  border-color: #94a3b8;
+  background: var(--iwiki-muted);
+  border-color: var(--iwiki-muted-fg);
 }
 .cw-mark[data-status='pending'] {
   border-style: dashed;
@@ -827,7 +827,7 @@ onBeforeUnmount(() => {
   width: 0.65rem;
   height: 0.65rem;
   border: 2px solid rgba(37, 99, 235, 0.22);
-  border-top-color: #2563eb;
+  border-top-color: var(--iwiki-primary-hover);
   border-radius: 50%;
   animation: cw-rotate 0.75s linear infinite;
 }
@@ -866,7 +866,7 @@ onBeforeUnmount(() => {
   list-style: none;
   margin: 0.45rem 0 0 0.55rem;
   padding: 0 0 0 0.95rem;
-  border-left: 2px solid #e2e8f0;
+  border-left: 2px solid var(--iwiki-border);
   display: flex;
   flex-direction: column;
   gap: 0.4rem;
@@ -888,7 +888,7 @@ onBeforeUnmount(() => {
   height: 0.55rem;
   margin-top: 0.45rem;
   margin-left: -0.95rem;
-  border-bottom: 2px solid #e2e8f0;
+  border-bottom: 2px solid var(--iwiki-border);
   border-left: 0;
   width: 0.85rem;
   border-radius: 0 0 0 0;
@@ -910,10 +910,10 @@ onBeforeUnmount(() => {
   line-height: 1.45;
 }
 .cw-kid[data-status='running'] .cw-kid__label {
-  color: #1d4ed8;
+  color: var(--iwiki-primary-hover);
 }
 .cw-kid[data-status='done'] .cw-kid__label {
-  color: #047857;
+  color: var(--iwiki-success);
 }
 .cw-kid[data-status='pending'] {
   opacity: 0.7;
@@ -923,8 +923,8 @@ onBeforeUnmount(() => {
   margin: 1.1rem 0 0;
   padding: 0.75rem 0.9rem;
   border-radius: 0.65rem;
-  background: #fef2f2;
-  color: #b91c1c;
+  background: var(--iwiki-muted);
+  color: var(--iwiki-danger);
   font-size: 0.8125rem;
   line-height: 1.5;
 }

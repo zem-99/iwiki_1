@@ -725,7 +725,7 @@ ${draft 截断至约 12000 字}
 
 ## 10. 如何验证
 
-1. 配置 DeepSeek（或 MiMo）API Key；本机安装 `git`  
+1. 配置 DeepSeek API Key（平台管理 → AI 问答）；本机安装 `git`  
 2. `npm run dev:api` + `npm run dev:web`  
 3. 个人主页 → 新建 → 粘贴公开 HTTPS 仓 → 观察进度清单逐步变为 done，并出现项目类型与「功能/架构/API」结论  
 4. 完成后打开 Wiki：应有「项目功能」「技术架构」，有 API 时另有「API 文档」含入参出参  

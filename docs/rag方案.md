@@ -1,6 +1,6 @@
 # sse-iwiki RAG 方案
 
-AI 问答使用 **检索增强生成（RAG）**：先从用户有权限的文档中召回相关片段，再交给 DeepSeek / MiMo 生成回答。
+AI 问答使用 **检索增强生成（RAG）**：先从用户有权限的文档中召回相关片段，再交给 DeepSeek 生成回答。
 
 ## 检索链路
 
@@ -44,13 +44,13 @@ AI 问答使用 **检索增强生成（RAG）**：先从用户有权限的文档
 
 ### 配置方式
 
-| 项 | 环境变量 | 管理后台 |
-|----|----------|----------|
-| API Key | `SILICONFLOW_API_KEY` | 平台管理 → RAG 知识库检索 |
-| Embedding 模型 | `RAG_EMBEDDING_MODEL` | 同上（可改） |
-| Rerank 模型 | `RAG_RERANK_MODEL` | 同上（可改） |
+| 项 | 配置位置 |
+|----|----------|
+| API Key | 平台管理 → RAG 配置（**不再走环境变量**） |
+| Embedding 模型 | 同上（也可用 `RAG_EMBEDDING_MODEL` 改默认值） |
+| Rerank 模型 | 同上（也可用 `RAG_RERANK_MODEL` 改默认值） |
 
-`.env` 中已设置 Key 时，后台不可覆盖（与 DeepSeek / MiMo 一致）。
+密钥统一在「平台管理 → RAG 配置」保存：前端 SM2 加密传输，后端 SM4 密文入库（与 DeepSeek 一致）。
 
 ## 索引
 
@@ -77,9 +77,8 @@ AI 问答使用 **检索增强生成（RAG）**：先从用户有权限的文档
 
 ```powershell
 # apps/iwiki-api/.env
-SILICONFLOW_API_KEY=sk-xxx
 RAG_EMBEDDING_MODEL=BAAI/bge-m3
 RAG_RERANK_MODEL=BAAI/bge-reranker-v2-m3
 ```
 
-配置完成后重启 API，并在管理后台执行一次「重建全部索引」。
+API Key 不写进 `.env`：启动后在「平台管理 → RAG 配置」填写（密文入库），再执行一次「重建全部索引」。

@@ -24,6 +24,44 @@ export class ApiError extends Error {
   }
 }
 
+/**
+ * 二进制上传（POST + 进度回调）。
+ * fetch 标准不支持上传进度事件（只有下载流），进度条场景需用 XHR 的 upload.onprogress。
+ */
+function uploadWithProgress(
+  path: string,
+  payload: Blob,
+  headers: Record<string, string>,
+  onProgress?: (percent: number) => void
+): Promise<{ status: number; data: Record<string, unknown> }> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', apiUrl(path));
+    for (const [k, v] of Object.entries(headers)) {
+      xhr.setRequestHeader(k, v);
+    }
+    if (onProgress) {
+      xhr.upload.onprogress = (e) => {
+        if (e.lengthComputable) {
+          onProgress(Math.min(99, Math.round((e.loaded / e.total) * 100)));
+        }
+      };
+    }
+    xhr.onload = () => {
+      let data: Record<string, unknown> = {};
+      try {
+        data = JSON.parse(xhr.responseText);
+      } catch {
+        /* 非 JSON 响应忽略 */
+      }
+      resolve({ status: xhr.status, data });
+    };
+    xhr.onerror = () => reject(new Error('network'));
+    xhr.onabort = () => reject(new Error('aborted'));
+    xhr.send(payload);
+  });
+}
+
 async function request<T>(path: string, options: RequestInit = {}): Promise<T> {
   const token = getToken();
   const headers: Record<string, string> = {
@@ -60,13 +98,44 @@ export type WikiConflictItem = {
 };
 
 export type TeamRole = 'owner' | 'admin' | 'member';
+/** open=免审批直接加入；approval=需管理员审批；closed=仅管理员添加 */
+export type TeamJoinMode = 'open' | 'approval' | 'closed';
 export type WikiTeam = {
   id: string; name: string; description: string; myRole?: TeamRole;
   memberCount: number; spaceCount: number;
+  /** 加入模式 */
+  joinMode?: TeamJoinMode;
+  /** 管理端：待审批入组申请数 */
+  pendingCount?: number;
+};
+/** 可自助加入的用户组（发现列表） */
+export type JoinableTeam = {
+  id: string; name: string; description: string;
+  joinMode: TeamJoinMode; memberCount: number;
+  requestStatus: 'pending' | null;
 };
 export type TeamMember = {
   id: string; name: string; email?: string; avatarUrl?: string;
   role: TeamRole; joinedAt: string;
+};
+/** 入组申请 */
+export type TeamJoinRequest = {
+  id: string; teamId: string; teamName?: string;
+  userId: string; userName?: string; userEmail?: string; userAvatarUrl?: string;
+  message: string; status: 'pending' | 'approved' | 'rejected';
+  createdAt: string; decidedAt?: string | null; decidedBy?: string | null;
+};
+/** 邀请码 */
+export type TeamInvite = {
+  code: string; teamId: string; teamName?: string;
+  role: TeamRole; createdBy: string; createdByName?: string; createdAt: string;
+  expiresAt?: string | null; maxUses?: number | null; usedCount: number;
+  revoked: boolean; expired?: boolean;
+};
+/** 邀请码预览 */
+export type TeamInvitePreview = {
+  code: string; teamId: string; teamName?: string;
+  role: TeamRole; roleLabel: string; expired: boolean; alreadyMember: boolean;
 };
 
 async function wikiCollabFetch<T>(path: string, options: RequestInit = {}): Promise<{
@@ -171,6 +240,8 @@ export const api = {
       pages: import('@/stores/wiki').WikiPage[];
       grantedPageIds: string[];
       pendingRequestPageIds?: string[];
+      /** 我所在的用户组 id */
+      myTeamIds?: string[];
     }>('/bootstrap');
   },
 
@@ -187,6 +258,27 @@ export const api = {
     );
   },
 
+  /** 文档选择器搜索（服务端过滤，避免前端拉全站目录） */
+  searchPickerPages(params?: { q?: string; spaceId?: string; limit?: number }) {
+    const qs = new URLSearchParams();
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.spaceId) qs.set('spaceId', params.spaceId);
+    if (params?.limit != null) qs.set('limit', String(params.limit));
+    const s = qs.toString();
+    return request<{
+      pages: { id: string; spaceId: string; title: string; updatedAt: string; spaceName: string }[];
+    }>(`/pages/picker${s ? `?${s}` : ''}`);
+  },
+
+  /** 文档面包屑路径（根 → 当前），避免整树加载 */
+  getPagePath(pageId: string) {
+    return request<{
+      space: import('@/stores/wiki').WikiSpace | null;
+      ancestors: { id: string; title: string; spaceId: string }[];
+      spaceAncestors?: import('@/stores/wiki').WikiSpace[];
+    }>(`/pages/${encodeURIComponent(pageId)}/path`);
+  },
+
   getPageMeta(pageId: string) {
     return request<{
       page: {
@@ -195,6 +287,12 @@ export const api = {
         title: string;
         updatedAt: string;
         visibility: import('@/stores/wiki').PageVisibility;
+        editorId?: string;
+        editor?: string;
+        editors?: { id: string; name: string }[];
+        editorUserIds?: string[];
+        allowedUserIds?: string[];
+        allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
       };
     }>(`/pages/${pageId}/meta`);
   },
@@ -209,11 +307,25 @@ export const api = {
     );
   },
 
-  searchPages(q: string) {
-    // AC 搜索引擎版：返回带 line/col/snippet/matchCount 的瘦身结果（无全文 content）
-    return request<{ pages: import('@/types/search').SearchHit[] }>(
-      `/pages/search?q=${encodeURIComponent(q)}`
-    );
+  /**
+   * 全文搜索：关键词 + 空间/作者/时间筛选。
+   * 返回命中样本（含行号/片段，供结果行高亮）与作者下拉候选（服务端按权限+空间算，保证下拉稳定）。
+   */
+  searchPages(
+    q: string,
+    filters?: { spaceId?: string; authorId?: string; from?: string; to?: string }
+  ) {
+    const params = new URLSearchParams();
+    if (q) params.set('q', q);
+    if (filters?.spaceId) params.set('spaceId', filters.spaceId);
+    if (filters?.authorId) params.set('authorId', filters.authorId);
+    if (filters?.from) params.set('from', filters.from);
+    if (filters?.to) params.set('to', filters.to);
+    const qs = params.toString();
+    return request<{
+      pages: import('@/types/search').SearchHit[];
+      authors: { id: string; name: string }[];
+    }>(`/pages/search${qs ? `?${qs}` : ''}`);
   },
 
   /** 超长文档分块读取（500 行/块，权限语义同详情接口） */
@@ -256,7 +368,7 @@ export const api = {
     return request<{ team: WikiTeam }>(`/teams/${encodeURIComponent(teamId)}`);
   },
 
-  updateTeam(teamId: string, body: { name?: string; description?: string }) {
+  updateTeam(teamId: string, body: { name?: string; description?: string; joinMode?: TeamJoinMode }) {
     return request<{ team: WikiTeam }>(`/teams/${encodeURIComponent(teamId)}`, { method: 'PUT', body: JSON.stringify(body) });
   },
 
@@ -282,6 +394,83 @@ export const api = {
 
   removeTeamMember(teamId: string, userId: string) {
     return request<{ ok: boolean }>(`/teams/${encodeURIComponent(teamId)}/members/${encodeURIComponent(userId)}`, { method: 'DELETE' });
+  },
+
+  // ---- 团队加入机制 ----
+
+  /** 可自助加入的用户组 */
+  discoverTeams(q = '') {
+    const qs = q ? `?q=${encodeURIComponent(q)}` : '';
+    return request<{ teams: JoinableTeam[] }>(`/teams/discover${qs}`);
+  },
+
+  /** 我所在的用户组 id（轻量，入组/退组后即时刷新） */
+  getMyTeamIds() {
+    return request<{ teamIds: string[] }>(`/teams/me/ids`);
+  },
+
+  /** 我发起的入组申请 */
+  listMyTeamJoinRequests() {
+    return request<{ requests: TeamJoinRequest[] }>(`/teams/me/join-requests`);
+  },
+
+  /** 自助加入：open 直接入组，approval 生成待审批申请 */
+  joinTeam(teamId: string, message = '') {
+    return request<{ status: 'joined' | 'pending'; teamId: string; joinMode: TeamJoinMode; request?: TeamJoinRequest }>(
+      `/teams/${encodeURIComponent(teamId)}/join`,
+      { method: 'POST', body: JSON.stringify({ message }) }
+    );
+  },
+
+  /** 管理端：入组申请列表（默认仅待审批） */
+  listTeamJoinRequests(teamId: string, status: 'pending' | 'all' = 'pending') {
+    return request<{ requests: TeamJoinRequest[] }>(
+      `/teams/${encodeURIComponent(teamId)}/join-requests?status=${status}`
+    );
+  },
+
+  decideTeamJoinRequest(teamId: string, requestId: string, action: 'approve' | 'reject') {
+    return request<{ request: TeamJoinRequest }>(
+      `/teams/${encodeURIComponent(teamId)}/join-requests/${encodeURIComponent(requestId)}/${action}`,
+      { method: 'POST' }
+    );
+  },
+
+  listTeamInvites(teamId: string) {
+    return request<{ invites: TeamInvite[] }>(`/teams/${encodeURIComponent(teamId)}/invites`);
+  },
+
+  createTeamInvite(teamId: string, body: { role?: TeamRole; expiresInDays?: number | null; maxUses?: number | null }) {
+    return request<{ invite: TeamInvite }>(`/teams/${encodeURIComponent(teamId)}/invites`, {
+      method: 'POST', body: JSON.stringify(body),
+    });
+  },
+
+  revokeTeamInvite(teamId: string, code: string) {
+    return request<{ ok: boolean }>(
+      `/teams/${encodeURIComponent(teamId)}/invites/${encodeURIComponent(code)}`,
+      { method: 'DELETE' }
+    );
+  },
+
+  /** 邀请码预览（登录后） */
+  getTeamInvite(code: string) {
+    return request<{ invite: TeamInvitePreview }>(`/teams/invites/${encodeURIComponent(code)}`);
+  },
+
+  /** 接受邀请码加入 */
+  acceptTeamInvite(code: string) {
+    return request<{ outcome: 'joined' | 'already-member'; teamId: string; teamName: string }>(
+      `/teams/invites/${encodeURIComponent(code)}/accept`,
+      { method: 'POST' }
+    );
+  },
+
+  /** 团队空间列表 */
+  listTeamSpaces(teamId: string) {
+    return request<{ spaces: import('@/stores/wiki').WikiSpace[] }>(
+      `/teams/${encodeURIComponent(teamId)}/spaces`
+    );
   },
 
   getTeamTemplates(teamId: string) {
@@ -327,6 +516,8 @@ export const api = {
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     teamId?: string;
     parentId?: string | null;
+    isRoot?: boolean;
+    memberAccess?: 'viewer' | 'editor';
   }) {
     return request<{ space: import('@/stores/wiki').WikiSpace }>('/spaces', {
       method: 'POST',
@@ -365,7 +556,7 @@ export const api = {
 
   updateSpace(
     spaceId: string,
-    data: { name?: string; description?: string; visibility?: string; allowedUserIds?: string[]; allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[] }
+    data: { name?: string; description?: string; visibility?: string; allowedUserIds?: string[]; allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[]; isRoot?: boolean; memberAccess?: 'viewer' | 'editor' }
   ) {
     return request<{ space: import('@/stores/wiki').WikiSpace }>(
       `/spaces/${encodeURIComponent(spaceId)}`,
@@ -377,9 +568,25 @@ export const api = {
   },
 
   deleteSpace(spaceId: string) {
-    return request<{ ok: boolean }>(`/spaces/${encodeURIComponent(spaceId)}`, {
+    return request<{ ok: boolean; deletedSpaces?: number; deletedPages?: number }>(`/spaces/${encodeURIComponent(spaceId)}`, {
       method: 'DELETE',
     });
+  },
+
+  /** 迁移成根空间：空间脱离父级，成为独立根知识库（子树随迁） */
+  makeSpaceRoot(spaceId: string) {
+    return request<{ space: import('@/stores/wiki').WikiSpace; detachedFrom?: string | null }>(
+      `/spaces/${encodeURIComponent(spaceId)}/make-root`,
+      { method: 'POST', body: JSON.stringify({}) }
+    );
+  },
+
+  /** 迁移至空间：整棵子树（子空间+文档）移动到目标空间之下；targetSpaceId 为空表示提为顶级 */
+  moveSpace(spaceId: string, targetSpaceId: string | null) {
+    return request<{ space: import('@/stores/wiki').WikiSpace; wasRoot?: boolean }>(
+      `/spaces/${encodeURIComponent(spaceId)}/move`,
+      { method: 'POST', body: JSON.stringify({ targetSpaceId }) }
+    );
   },
 
   createPage(body: {
@@ -410,6 +617,14 @@ export const api = {
   ) {
     return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}`, {
       method: 'PUT',
+      body: JSON.stringify(body),
+    });
+  },
+
+  /** 移动文档（目录树拖拽）：改父文档 / 跨空间移动 */
+  movePage(pageId: string, body: { targetSpaceId?: string | null; targetParentPageId?: string | null }) {
+    return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}/move`, {
+      method: 'PATCH',
       body: JSON.stringify(body),
     });
   },
@@ -449,12 +664,17 @@ export const api = {
       content: string;
       visibility: string;
       allowedUserIds: string[];
+      allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     }
   ) {
     return request<{ ok: boolean; updatedAt: string }>(`/pages/${pageId}/draft`, {
       method: 'PUT',
       body: JSON.stringify(body),
     });
+  },
+
+  deleteDraft(pageId: string) {
+    return request<{ ok: boolean }>(`/pages/${pageId}/draft`, { method: 'DELETE' });
   },
 
   publishDraft(
@@ -464,6 +684,7 @@ export const api = {
       content: string;
       visibility: string;
       allowedUserIds: string[];
+      allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     }
   ) {
     return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}/draft/publish`, {
@@ -493,6 +714,7 @@ export const api = {
     title?: string;
     visibility?: string;
     allowedUserIds?: string[];
+    allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     editorUserIds?: string[];
     editorMode?: 'rich' | 'markdown';
   }) {
@@ -532,6 +754,7 @@ export const api = {
       title?: string;
       visibility?: string;
       allowedUserIds?: string[];
+      allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     }
   ) {
     return request<{
@@ -592,7 +815,10 @@ export const api = {
   },
 
   /** 经后端上传图片，返回可写入 Markdown 的本地或图床 URL */
-  async uploadImage(file: File): Promise<{ url: string; filename: string; alt: string }> {
+  async uploadImage(
+    file: File,
+    onProgress?: (percent: number) => void
+  ): Promise<{ url: string; filename: string; alt: string }> {
     const { prepareImageUpload } = await import('@/utils/compress-image');
     const payload = await prepareImageUpload(file);
     const token = getToken();
@@ -602,13 +828,17 @@ export const api = {
     };
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    let res: Response;
+    let status: number;
+    let data: {
+      error?: string;
+      url?: string;
+      filename?: string;
+      alt?: string;
+    };
     try {
-      res = await fetch(apiUrl('/uploads/image'), {
-        method: 'POST',
-        headers,
-        body: payload,
-      });
+      const res = await uploadWithProgress('/uploads/image', payload, headers, onProgress);
+      status = res.status;
+      data = res.data;
     } catch {
       throw new Error(
         import.meta.env.DEV
@@ -616,16 +846,10 @@ export const api = {
           : '无法连接后端 API'
       );
     }
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      url?: string;
-      filename?: string;
-      alt?: string;
-    };
-    if (!res.ok || !data.url) {
+    if (status < 200 || status >= 300 || !data.url) {
       throw new Error(
         data.error ??
-          (res.status === 413 ? '图片过大，请换一张更小的图或截图后再试' : `上传失败 (${res.status})`)
+          (status === 413 ? '图片过大，请换一张更小的图或截图后再试' : `上传失败 (${status})`)
       );
     }
     // 图床返回完整 URL；本地存储返回 /api/...，后者再按当前 API 根地址补全。
@@ -647,7 +871,10 @@ export const api = {
   },
 
   /** 上传任意文件到后端 upload 目录，返回下载链接 */
-  async uploadFile(file: File): Promise<{ url: string; filename: string; name: string; type: string }> {
+  async uploadFile(
+    file: File,
+    onProgress?: (percent: number) => void
+  ): Promise<{ url: string; filename: string; name: string; type: string }> {
     const token = getToken();
     const headers: Record<string, string> = {
       'Content-Type': 'application/octet-stream',
@@ -655,13 +882,18 @@ export const api = {
     };
     if (token) headers.Authorization = `Bearer ${token}`;
 
-    let res: Response;
+    let status: number;
+    let data: {
+      error?: string;
+      url?: string;
+      filename?: string;
+      name?: string;
+      type?: string;
+    };
     try {
-      res = await fetch(apiUrl('/uploads/file'), {
-        method: 'POST',
-        headers,
-        body: file,
-      });
+      const res = await uploadWithProgress('/uploads/file', file, headers, onProgress);
+      status = res.status;
+      data = res.data;
     } catch {
       throw new Error(
         import.meta.env.DEV
@@ -669,16 +901,10 @@ export const api = {
           : '无法连接后端 API'
       );
     }
-    const data = (await res.json().catch(() => ({}))) as {
-      error?: string;
-      url?: string;
-      filename?: string;
-      name?: string;
-      type?: string;
-    };
-    if (!res.ok || !data.url) {
+    if (status < 200 || status >= 300 || !data.url) {
       throw new Error(
-        data.error ?? (res.status === 413 ? '文件过大，请换一个更小的文件或压缩后再试' : `上传失败 (${res.status})`)
+        data.error ??
+          (status === 413 ? '文件过大，请换一个更小的文件或压缩后再试' : `上传失败 (${status})`)
       );
     }
     // 开发代理 / 生产 VITE_API_BASE 统一成可访问地址
@@ -732,6 +958,19 @@ export const api = {
       default: string | null;
       configured: boolean;
     }>('/ai/models');
+  },
+
+  textTask(input: {
+    task: 'summarize' | 'continue' | 'translate';
+    text: string;
+    title?: string;
+    targetLang?: string;
+    model?: string;
+  }) {
+    return request<{ answer: string; model?: string; task: string }>('/ai/text-task', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
   },
 
   listAdminUsers(params?: { q?: string; limit?: number; offset?: number }) {
@@ -834,6 +1073,12 @@ export const api = {
 
   getAdminAiSettings() {
     return request<AiSettingsStatus>('/admin/settings/ai');
+  },
+
+  getAdminCryptoPublicKey() {
+    return request<{ algorithm: string; cipherMode: number; publicKey: string; configured: boolean }>(
+      '/admin/crypto/public-key'
+    );
   },
 
   saveAdminAiSettings(apiKey: string, provider: AiProviderId = 'deepseek') {
@@ -1239,16 +1484,15 @@ export async function askAiStream(
   }
 }
 
-export type AiProviderId = 'deepseek' | 'mimo';
+export type AiProviderId = 'deepseek';
 export type AiModelProviderId = AiProviderId | 'custom';
 export type AiApiFormat = 'openai' | 'vllm';
 
 export type AiProviderSettings = {
   configured: boolean;
-  source: 'env' | 'database' | null;
+  source: 'database' | null;
   maskedKey: string | null;
-  envLocked: boolean;
-  baseUrl?: string;
+  encrypted: boolean;
 };
 
 export type AiCustomEndpointStatus = {
@@ -1260,6 +1504,7 @@ export type AiCustomEndpointStatus = {
   configured: boolean;
   hasApiKey: boolean;
   maskedKey: string | null;
+  encrypted: boolean;
 };
 
 export type AiCustomEndpointInput = {
@@ -1287,9 +1532,9 @@ export type AiSettingsStatus = {
 
 export type RagSettingsStatus = {
   configured: boolean;
-  source: 'env' | 'database' | null;
+  source: 'database' | null;
   maskedKey: string | null;
-  envLocked: boolean;
+  encrypted: boolean;
   embeddingModel: string;
   rerankModel: string;
   apiBaseUrl: string;
@@ -1313,10 +1558,10 @@ export type CodeWikiProgressStep = {
 export type CodeWikiGitCredentialStatus = {
   host: 'gitee';
   configured: boolean;
-  source: 'env' | 'database' | null;
+  source: 'database' | null;
   username: string | null;
   maskedSecret: string | null;
-  envLocked: boolean;
+  encrypted: boolean;
 };
 
 export type CodeWikiUserQuota = {

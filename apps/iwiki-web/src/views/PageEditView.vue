@@ -1,19 +1,26 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRouter, onBeforeRouteLeave } from 'vue-router';
 import { usePageEditor } from '@/composables/wiki/usePageEditor';
 import type { DocumentTemplate } from '@/stores/wiki';
 import { api } from '@/services/api';
-import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor } from '@sse/ui';
+import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlSpinner } from '@sse/ui';
 import UserMultiSelect from '@/components/UserMultiSelect.vue';
+import TeamAccessSelect from '@/components/TeamAccessSelect.vue';
 
 const router = useRouter();
 
 const {
   page,
   space,
+  spaceId,
+  pageId,
   isNew,
+  ready,
   hasDraft,
+  hasLocalDraft,
+  localDraftSavedAt,
+  formatLocalDraftTime,
   draftSavedAt,
   formatDraftTime,
   published,
@@ -26,6 +33,7 @@ const {
   visibility,
   viewerMembers,
   editorMembers,
+  pageTeams,
   visibilityOptions,
   saveDraftNow,
   publish,
@@ -34,6 +42,76 @@ const {
 } = usePageEditor();
 
 const showPermModal = ref(false);
+const deleting = ref(false);
+const savingDraft = ref(false);
+
+async function saveDraft() {
+  savingDraft.value = true;
+  try {
+    // 「暂存」= 云草稿：写服务端，跨设备可恢复（自动保存走的是本地草稿）
+    await wiki.saveDraft(
+      page.value?.id || pageId.value,
+      title.value,
+      content.value,
+      visibility.value,
+      viewerMembers.value.map((u) => u.id),
+      pageTeams.value.map((t) => ({ teamId: t.teamId, role: t.role }))
+    );
+    draftSavedAt.value = new Date().toISOString();
+    hasDraft.value = true;
+    // 已暂存到云端，本地草稿使命完成
+    hasLocalDraft.value = false;
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '暂存失败');
+  } finally {
+    savingDraft.value = false;
+  }
+}
+
+async function deletePage() {
+  if (!page.value) return;
+  const name = page.value.title || '未命名文档';
+  if (!window.confirm(`确认删除「${name}」？删除后不可恢复。`)) return;
+  deleting.value = true;
+  try {
+    const spId = spaceId.value || page.value.spaceId;
+    await wiki.deletePage(page.value.id);
+    router.push({ name: 'space', params: { spaceId: spId } });
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '删除失败');
+  } finally {
+    deleting.value = false;
+  }
+}
+
+/** 新建文档但未输入实质内容就离开时，自动删除空文档 */
+async function discardEmptyPage() {
+  if (!isNew.value || !page.value) return false;
+  const hasContent = (content.value || '').trim() !== '';
+  const titleChanged = (title.value || '').trim() !== '' &&
+    title.value.trim() !== '未命名文档' &&
+    title.value.trim() !== '未命名页面';
+  // 本地草稿也算「有内容」：有本地草稿说明用户真的输入过，不能静默删除
+  if (!hasContent && !titleChanged && !hasDraft.value && !hasLocalDraft.value && !published.value) {
+    try {
+      await wiki.deletePage(page.value.id);
+      return true;
+    } catch { /* ignore */ }
+  }
+  return false;
+}
+
+async function goBackOrDeleteEmpty() {
+  await discardEmptyPage();
+  goBack();
+}
+
+// 浏览器回退/路由离开时也自动清理空文档
+onBeforeRouteLeave(async (_to, _from, next) => {
+  await discardEmptyPage();
+  next();
+});
+
 const teamTemplates = ref<DocumentTemplate[]>([]);
 const teamTemplatesLoading = ref(false);
 const teamTemplatesEnabled = ref(false);
@@ -89,12 +167,12 @@ watch(
   { immediate: true }
 );
 
-async function uploadImage(file: File) {
-  return api.uploadImage(file);
+async function uploadImage(file: File, onProgress?: (percent: number) => void) {
+  return api.uploadImage(file, onProgress);
 }
 
-async function uploadFile(file: File) {
-  return api.uploadFile(file);
+async function uploadFile(file: File, onProgress?: (percent: number) => void) {
+  return api.uploadFile(file, onProgress);
 }
 </script>
 
@@ -102,11 +180,14 @@ async function uploadFile(file: File) {
   <div v-if="page && canEdit" class="doc-edit iwiki-animate-in">
     <header class="doc-edit__top">
       <div class="doc-edit__top-left">
-        <button type="button" class="doc-edit__back" @click="goBack">← 返回</button>
+        <button type="button" class="doc-edit__back" @click="goBackOrDeleteEmpty">← 返回</button>
         <span v-if="space" class="doc-edit__space">{{ space.name }}</span>
         <span v-if="published" class="doc-edit__tag doc-edit__tag--ok">已发布</span>
-        <span v-else-if="hasDraft" class="doc-edit__tag">暂存 {{ formatDraftTime(draftSavedAt) }}</span>
-        <span v-else-if="isNew" class="doc-edit__tag doc-edit__tag--new">新建</span>
+        <span v-else-if="hasDraft" class="doc-edit__tag">已暂存 {{ formatDraftTime(draftSavedAt) }}</span>
+        <span v-else-if="hasLocalDraft" class="doc-edit__tag" title="自动保存在本浏览器，点「暂存」可同步到云端">
+          本地草稿 {{ formatLocalDraftTime(localDraftSavedAt ?? '') }}
+        </span>
+        <span v-else-if="isNew" class="doc-edit__tag doc-edit__tag--new">未发布</span>
       </div>
       <div class="doc-edit__actions">
         <span
@@ -119,8 +200,9 @@ async function uploadFile(file: File) {
         <SlButton variant="secondary" size="sm" @click="showPermModal = true">
           权限 · {{ wiki.visibilityLabel(visibility) }}
         </SlButton>
-        <SlButton variant="secondary" size="sm" @click="saveDraftNow">暂存</SlButton>
+        <SlButton variant="secondary" size="sm" :loading="savingDraft" @click="saveDraft">暂存</SlButton>
         <SlButton size="sm" @click="publish">发布</SlButton>
+        <SlButton v-if="!isNew" variant="danger" size="sm" :loading="deleting" @click="deletePage">删除</SlButton>
       </div>
     </header>
 
@@ -143,7 +225,6 @@ async function uploadFile(file: File) {
               class="doc-edit__templates-item"
               @click="content = t.content"
             >
-              <div class="doc-edit__templates-icon">{{ t.icon }}</div>
               <div class="doc-edit__templates-info">
                 <div class="doc-edit__templates-name">{{ t.name }}</div>
                 <div class="doc-edit__templates-desc">{{ t.desc }}</div>
@@ -167,7 +248,6 @@ async function uploadFile(file: File) {
                 class="doc-edit__templates-item doc-edit__templates-item--team"
                 @click="applyTeamTemplate(t)"
               >
-                <div class="doc-edit__templates-icon">▧</div>
                 <div class="doc-edit__templates-info">
                   <div class="doc-edit__templates-name">{{ t.name }}</div>
                   <div class="doc-edit__templates-desc">{{ t.description || '团队自定义模板' }}</div>
@@ -182,21 +262,27 @@ async function uploadFile(file: File) {
         </section>
       </div>
 
-      <div class="doc-edit__editor" :class="{ 'doc-edit__editor--split': editorMode === 'markdown' }">
-        <SlMarkdownSplitEditor
-          v-if="editorMode === 'markdown'"
-          v-model="content"
-          :upload-image="uploadImage"
-          :upload-file="uploadFile"
-          placeholder="输入 Markdown… 支持 # 标题、表格、```mermaid 流程图"
-        />
-        <SlMarkdownEditor
-          v-else
-          v-model="content"
-          :upload-image="uploadImage"
-          :upload-file="uploadFile"
-          placeholder="开始输入，或粘贴 Markdown…"
-        />
+      <div class="doc-edit__editor">
+        <template v-if="ready">
+          <SlMarkdownSplitEditor
+            v-if="editorMode === 'markdown'"
+            v-model="content"
+            :upload-image="uploadImage"
+            :upload-file="uploadFile"
+            placeholder="输入 Markdown… 支持 # 标题、表格、```mermaid 流程图"
+          />
+          <SlMarkdownEditor
+            v-else
+            v-model="content"
+            :upload-image="uploadImage"
+            :upload-file="uploadFile"
+            placeholder="开始输入，或粘贴 Markdown…"
+          />
+        </template>
+        <div v-else class="doc-edit__editor-loading" aria-live="polite">
+          <SlSpinner size="sm" />
+          <span>正在载入正文…</span>
+        </div>
       </div>
     </div>
 
@@ -226,6 +312,13 @@ async function uploadFile(file: File) {
             placeholder="搜索用户名，添加可编辑的成员…"
           />
         </div>
+        <div class="doc-edit__perm-group">
+          <h3 class="doc-edit__perm-label">用户组批量授权</h3>
+          <p class="doc-edit__perm-hint">
+            整组授权：组成员动态生效，后续新入组成员也会自动获得对应权限
+          </p>
+          <TeamAccessSelect v-model="pageTeams" />
+        </div>
       </div>
       <template #footer>
         <SlButton size="sm" @click="showPermModal = false">完成</SlButton>
@@ -252,7 +345,10 @@ async function uploadFile(file: File) {
 .doc-edit {
   display: flex;
   flex-direction: column;
-  height: 100vh;
+  /* 顶栏与编辑器同处一列，需扣掉顶栏高度，否则页面比视口高一个 header，
+     手机上会出现「外层页面滚动 + 内层编辑区滚动」的双滚动 */
+  height: calc(100vh - var(--iwiki-header-h, 3.25rem));
+  height: calc(100dvh - var(--iwiki-header-h, 3.25rem));
 }
 
 .doc-edit__top {
@@ -347,8 +443,11 @@ async function uploadFile(file: File) {
   padding: 8px 12px;
   border: 1px solid var(--sl-color-gray-300);
   border-radius: 4px;
+  font-family: var(--iwiki-font-display);
+  font-style: italic;
+  font-synthesis: style;
   font-size: 18px;
-  font-weight: 500;
+  font-weight: 700;
   background: var(--sl-color-bg);
   color: var(--sl-color-text);
 }
@@ -422,16 +521,6 @@ async function uploadFile(file: File) {
   border-style: dashed;
 }
 
-.doc-edit__templates-icon {
-  width: 32px;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  font-size: 18px;
-  margin-right: 12px;
-}
-
 .doc-edit__templates-info {
   flex: 1;
 }
@@ -447,16 +536,32 @@ async function uploadFile(file: File) {
   color: var(--sl-color-text-secondary);
 }
 
+/* 编辑器区域：自身即 flex 列容器，子组件（富文本 / Markdown 分栏）撑满可用空间。
+   注意：Markdown 的左右分栏由 SlMarkdownSplitEditor 内部实现，
+   这里不要再加 grid 分列，否则单个子组件只会占左半栏。 */
 .doc-edit__editor {
   flex: 1;
   display: flex;
   flex-direction: column;
+  min-height: 0;
+  min-width: 0;
   overflow: hidden;
 }
 
-.doc-edit__editor--split {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
+.doc-edit__editor > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.doc-edit__editor-loading {
+  flex: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  font-size: 0.875rem;
+  color: var(--sl-color-text-secondary);
 }
 
 .doc-edit__denied,
@@ -464,7 +569,10 @@ async function uploadFile(file: File) {
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 100vh;
+  /* 顶栏与编辑器同处一列，需扣掉顶栏高度，否则页面比视口高一个 header，
+     手机上会出现「外层页面滚动 + 内层编辑区滚动」的双滚动 */
+  height: calc(100vh - var(--iwiki-header-h, 3.25rem));
+  height: calc(100dvh - var(--iwiki-header-h, 3.25rem));
   background: var(--sl-color-bg);
 }
 
@@ -535,5 +643,22 @@ async function uploadFile(file: File) {
 .doc-edit__perm-hint {
   font-size: 12px;
   color: var(--sl-color-text-secondary);
+}
+
+@media (max-width: 640px) {
+  .doc-edit__top {
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    padding: 10px 12px;
+  }
+  .doc-edit__space {
+    display: none;
+  }
+  .doc-edit__paper-head {
+    padding: 12px;
+  }
+  .doc-edit__title {
+    font-size: 16px;
+  }
 }
 </style>

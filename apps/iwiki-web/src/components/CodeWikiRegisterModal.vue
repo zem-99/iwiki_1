@@ -144,7 +144,7 @@ function close() {
     </select>
     <p v-if="proHint" class="cw-modal__hint">{{ proHint }}</p>
     <p v-if="!availableModels.length" class="cw-modal__hint">
-      暂无可用模型，请先在平台管理配置 DeepSeek / MiMo API Key。
+      暂无可用模型，请先在平台管理配置 DeepSeek API Key。
     </p>
     <p v-if="error" class="cw-modal__error">{{ error }}</p>
     <p v-else-if="hint" class="cw-modal__hint">{{ hint }}</p>

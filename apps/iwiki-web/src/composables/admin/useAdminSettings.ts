@@ -13,6 +13,7 @@ import {
   type RagSettingsStatus,
 } from '@/services/api';
 import { useWikiStore, type WikiSpace } from '@/stores/wiki';
+import { encryptSecret } from '@/config/crypto';
 
 export type AdminSpaceTreeNode = WikiSpace & { children: AdminSpaceTreeNode[] };
 
@@ -62,7 +63,6 @@ export function useAdminSettings() {
   const aiSettings = ref<AiSettingsStatus | null>(null);
   const ragSettings = ref<RagSettingsStatus | null>(null);
   const deepseekApiKey = ref('');
-  const mimoApiKey = ref('');
   const siliconflowApiKey = ref('');
   const embeddingModel = ref('');
   const rerankModel = ref('');
@@ -96,7 +96,7 @@ export function useAdminSettings() {
   const concurrencySaving = ref(false);
 
   const userPage = ref(1);
-  const userPageSize = ref(30);
+  const userPageSize = ref(20);
   const userTotal = ref(0);
   const userQuery = ref('');
   const usersLoading = ref(false);
@@ -318,14 +318,15 @@ export function useAdminSettings() {
   }
 
   async function saveAiKey(provider: AiProviderId) {
-    const key = (provider === 'deepseek' ? deepseekApiKey.value : mimoApiKey.value).trim();
+    const key = deepseekApiKey.value.trim();
     if (!key) return;
     aiSavingProvider.value = provider;
     error.value = null;
     try {
-      aiSettings.value = await api.saveAdminAiSettings(key, provider);
-      if (provider === 'deepseek') deepseekApiKey.value = '';
-      else mimoApiKey.value = '';
+      // 公钥加密后传输，明文不落到请求体里
+      const encrypted = await encryptSecret(key);
+      aiSettings.value = await api.saveAdminAiSettings(encrypted, provider);
+      deepseekApiKey.value = '';
     } catch (e) {
       error.value = e instanceof Error ? e.message : '保存 API Key 失败';
     } finally {
@@ -334,14 +335,13 @@ export function useAdminSettings() {
   }
 
   async function clearAiKey(provider: AiProviderId) {
-    const label = provider === 'deepseek' ? 'DeepSeek' : 'MiMo';
+    const label = 'DeepSeek';
     if (!confirm(`确定清除已保存的 ${label} API Key？`)) return;
     aiSavingProvider.value = provider;
     error.value = null;
     try {
       aiSettings.value = await api.clearAdminAiSettings(provider);
-      if (provider === 'deepseek') deepseekApiKey.value = '';
-      else mimoApiKey.value = '';
+      deepseekApiKey.value = '';
     } catch (e) {
       error.value = e instanceof Error ? e.message : '清除失败';
     } finally {
@@ -409,7 +409,7 @@ export function useAdminSettings() {
         baseUrl: form.baseUrl.trim(),
         model: form.model.trim(),
         format: form.format,
-        apiKey: form.apiKey.trim() || undefined,
+        apiKey: form.apiKey.trim() ? await encryptSecret(form.apiKey) : undefined,
       };
       if (editingCustomEndpointId.value) {
         aiSettings.value = await api.updateAdminAiCustomEndpoint(
@@ -448,7 +448,9 @@ export function useAdminSettings() {
     error.value = null;
     try {
       ragSettings.value = await api.saveAdminRagSettings({
-        apiKey: siliconflowApiKey.value.trim() || undefined,
+        apiKey: siliconflowApiKey.value.trim()
+          ? await encryptSecret(siliconflowApiKey.value)
+          : undefined,
         embeddingModel: embeddingModel.value.trim() || undefined,
         rerankModel: rerankModel.value.trim() || undefined,
       });
@@ -598,7 +600,10 @@ export function useAdminSettings() {
     codeWikiGitCredSaving.value = true;
     error.value = null;
     try {
-      const res = await api.saveAdminCodeWikiGitCredentials(username, secret);
+      const res = await api.saveAdminCodeWikiGitCredentials(
+        username,
+        await encryptSecret(secret)
+      );
       codeWikiGitCred.value = res.gitCredentials.gitee;
       codeWikiGiteeSecret.value = '';
       if (res.users) applyCodeWikiUsers(res.users);
@@ -666,6 +671,9 @@ export function useAdminSettings() {
   }
 
   onMounted(async () => {
+    // 深链直接打开 /admin 时，App 启动的 bootstrap 可能还没跑完，
+    // 先等它就绪再判断权限，否则会误判为「非管理员」被弹回首页
+    await wiki.ensureInitialized().catch(() => undefined);
     if (!wiki.isPlatformAdmin) {
       router.replace({ name: 'spaces' });
       return;
@@ -687,7 +695,6 @@ export function useAdminSettings() {
     aiSettings,
     ragSettings,
     deepseekApiKey,
-    mimoApiKey,
     siliconflowApiKey,
     embeddingModel,
     rerankModel,

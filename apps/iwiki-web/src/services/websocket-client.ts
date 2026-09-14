@@ -20,7 +20,9 @@ function getWebSocketUrl(): string {
   const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
   const host = window.location.host;
   const token = localStorage.getItem('iwiki-token');
-  
+
+  // 浏览器 WebSocket API 在 wss 时会降级到 HTTP/1.1 握手，
+  // 因此走 443（nginx 已配置 /ws 反代,带 Upgrade 头）即可。
   return `${protocol}//${host}/ws?token=${token}`;
 }
 

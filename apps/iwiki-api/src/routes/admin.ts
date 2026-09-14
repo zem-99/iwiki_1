@@ -21,6 +21,7 @@ import {
   setProviderApiKey,
   setUserModelEnabled,
 } from '../services/platform-settings.js';
+import { decryptFromClient, getSm2PublicKey, isSm2KeyConfigured } from '../services/client-crypto.js';
 import {
   getApiConcurrencyStatus,
   setApiMaxConcurrent,
@@ -61,8 +62,13 @@ const router = Router();
 
 router.use(authMiddleware, requirePlatformAdmin);
 
+/** 密钥传输加密公钥（SM2，C1C3C2）：前端也硬编码一份，此接口用于自检/兜底 */
+router.get('/crypto/public-key', (_req, res) => {
+  res.json({ algorithm: 'sm2', cipherMode: 1, publicKey: getSm2PublicKey(), configured: isSm2KeyConfigured() });
+});
+
 function parseProvider(value: unknown): BuiltinAiProviderId | null {
-  if (value === 'deepseek' || value === 'mimo') return value;
+  if (value === 'deepseek') return value;
   return null;
 }
 
@@ -116,12 +122,15 @@ router.put('/settings/ai', (req, res) => {
   }
 
   const provider = parseProvider(providerRaw) ?? 'deepseek';
+
   if (!apiKey?.trim()) {
     res.status(400).json({ error: '缺少 apiKey' });
     return;
   }
   try {
-    setProviderApiKey(provider, apiKey, req.user!.id);
+    // 前端用 SM2 公钥加密传输，这里私钥解密（兼容历史明文）
+    const plainKey = decryptFromClient(apiKey);
+    setProviderApiKey(provider, plainKey, req.user!.id);
     res.json(getAiSettingsForAdmin());
   } catch (e) {
     res.status(400).json({ error: e instanceof Error ? e.message : '保存失败' });
@@ -142,7 +151,11 @@ router.delete('/settings/ai', (req, res) => {
 router.post('/settings/ai/custom-endpoints', (req, res) => {
   const body = req.body as AiCustomEndpointInput;
   try {
-    createCustomEndpoint(body, req.user!.id);
+    const payload: AiCustomEndpointInput = {
+      ...body,
+      apiKey: body.apiKey?.trim() ? decryptFromClient(body.apiKey) : body.apiKey,
+    };
+    createCustomEndpoint(payload, req.user!.id);
     res.status(201).json(getAiSettingsForAdmin());
   } catch (e) {
     res.status(400).json({ error: e instanceof Error ? e.message : '添加失败' });
@@ -152,7 +165,11 @@ router.post('/settings/ai/custom-endpoints', (req, res) => {
 router.put('/settings/ai/custom-endpoints/:id', (req, res) => {
   const body = req.body as AiCustomEndpointInput;
   try {
-    updateCustomEndpoint(req.params.id, body, req.user!.id);
+    const payload: AiCustomEndpointInput = {
+      ...body,
+      apiKey: body.apiKey?.trim() ? decryptFromClient(body.apiKey) : body.apiKey,
+    };
+    updateCustomEndpoint(req.params.id, payload, req.user!.id);
     res.json(getAiSettingsForAdmin());
   } catch (e) {
     const message = e instanceof Error ? e.message : '保存失败';
@@ -182,7 +199,7 @@ router.put('/settings/rag', (req, res) => {
   };
   try {
     if (apiKey?.trim()) {
-      setSiliconFlowApiKey(apiKey, req.user!.id);
+      setSiliconFlowApiKey(decryptFromClient(apiKey), req.user!.id);
     }
     if (embeddingModel !== undefined || rerankModel !== undefined) {
       setRagModels({ embeddingModel, rerankModel }, req.user!.id);
@@ -327,7 +344,7 @@ router.put('/settings/code-wiki/git-credentials', (req, res) => {
   }
   try {
     const gitee = setGiteeGitCredential(
-      { username: username.trim(), secret: secretValue },
+      { username: username.trim(), secret: decryptFromClient(secretValue) },
       req.user!.id
     );
     res.json({ ...getCodeWikiSettingsForAdmin(), gitCredentials: { gitee } });

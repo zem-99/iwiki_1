@@ -78,6 +78,7 @@ export function usePageConflict() {
         title: session.value.title,
         visibility: session.value.visibility as import('@/stores/wiki').PageVisibility,
         allowedUserIds: session.value.allowedUserIds,
+        allowedTeams: session.value.allowedTeams,
       });
       clearConflictSession(pageId.value);
       await router.replace({

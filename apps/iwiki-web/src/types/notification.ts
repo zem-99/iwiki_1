@@ -48,6 +48,8 @@ export const NOTIFICATION_TYPES = {
   PAGE_EDIT: 'page_edit',
   SPACE_INVITE: 'space_invite',
   TEAM_INVITE: 'team_invite',
+  TEAM_JOIN_REQUEST: 'team_join_request',
+  TEAM_JOIN_RESULT: 'team_join_result',
   ACCESS_REQUEST: 'access_request',
   ACCESS_GRANTED: 'access_granted'
 } as const;

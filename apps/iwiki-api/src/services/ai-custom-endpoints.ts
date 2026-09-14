@@ -1,6 +1,7 @@
 import { nanoid } from 'nanoid';
 import { db } from '../db/init.js';
 import type { AiApiFormat } from './ai-models.js';
+import { decryptSecret, encryptSecret, isStoredEncrypted } from './secret-crypto.js';
 
 const SETTINGS_KEY = 'ai_custom_endpoints';
 
@@ -8,9 +9,15 @@ export type AiCustomEndpoint = {
   id: string;
   label: string;
   baseUrl: string;
+  /** 运行时明文 Key（内存中，用于发起请求） */
   apiKey: string;
   model: string;
   format: AiApiFormat;
+};
+
+type StoredAiCustomEndpoint = Omit<AiCustomEndpoint, 'apiKey'> & {
+  /** 库中存的 SM4 密文（或历史明文） */
+  apiKey: string;
 };
 
 export type AiCustomEndpointInput = {
@@ -25,6 +32,7 @@ export type AiCustomEndpointAdminView = Omit<AiCustomEndpoint, 'apiKey'> & {
   configured: boolean;
   maskedKey: string | null;
   hasApiKey: boolean;
+  encrypted: boolean;
 };
 
 function maskApiKey(key: string): string {
@@ -51,7 +59,8 @@ function upsertSetting(value: string, updatedBy: string | null) {
   ).run(SETTINGS_KEY, value, now, updatedBy);
 }
 
-function readRaw(): AiCustomEndpoint[] {
+/** 读取库中原始（密文）配置 */
+function readStored(): StoredAiCustomEndpoint[] {
   const row = db.prepare('SELECT value FROM platform_settings WHERE key = ?').get(SETTINGS_KEY) as
     | { value: string }
     | undefined;
@@ -59,7 +68,7 @@ function readRaw(): AiCustomEndpoint[] {
   try {
     const parsed = JSON.parse(row.value) as unknown;
     if (!Array.isArray(parsed)) return [];
-    const out: AiCustomEndpoint[] = [];
+    const out: StoredAiCustomEndpoint[] = [];
     for (const item of parsed) {
       if (!item || typeof item !== 'object') continue;
       const raw = item as Record<string, unknown>;
@@ -78,7 +87,7 @@ function readRaw(): AiCustomEndpoint[] {
   }
 }
 
-function writeAll(list: AiCustomEndpoint[], updatedBy: string | null) {
+function writeAll(list: StoredAiCustomEndpoint[], updatedBy: string | null) {
   upsertSetting(JSON.stringify(list), updatedBy);
 }
 
@@ -95,30 +104,36 @@ export function isCustomEndpointConfigured(endpoint: AiCustomEndpoint): boolean 
   return true;
 }
 
+/** 运行时读取：解密 Key，供发起模型请求 */
 export function listCustomEndpoints(): AiCustomEndpoint[] {
-  return readRaw();
+  return readStored().map((item) => ({
+    ...item,
+    apiKey: decryptSecret(item.apiKey) ?? '',
+  }));
 }
 
 export function getCustomEndpoint(id: string): AiCustomEndpoint | undefined {
-  return readRaw().find((item) => item.id === id);
+  return listCustomEndpoints().find((item) => item.id === id);
 }
 
-export function toAdminView(endpoint: AiCustomEndpoint): AiCustomEndpointAdminView {
-  const key = endpoint.apiKey.trim();
+export function toAdminView(endpoint: StoredAiCustomEndpoint): AiCustomEndpointAdminView {
+  const plain = decryptSecret(endpoint.apiKey) ?? '';
+  const key = plain.trim();
   return {
     id: endpoint.id,
     label: endpoint.label,
     baseUrl: endpoint.baseUrl,
     model: endpoint.model,
     format: endpoint.format,
-    configured: isCustomEndpointConfigured(endpoint),
+    configured: isCustomEndpointConfigured({ ...endpoint, apiKey: plain }),
     hasApiKey: Boolean(key),
     maskedKey: key ? maskApiKey(key) : null,
+    encrypted: isStoredEncrypted(endpoint.apiKey),
   };
 }
 
 export function listCustomEndpointsForAdmin(): AiCustomEndpointAdminView[] {
-  return readRaw().map(toAdminView);
+  return readStored().map(toAdminView);
 }
 
 function normalizeInput(input: AiCustomEndpointInput, existingKey?: string): AiCustomEndpointInput {
@@ -150,15 +165,15 @@ export function createCustomEndpoint(
   updatedBy: string | null
 ): AiCustomEndpointAdminView {
   const normalized = normalizeInput(input);
-  const endpoint: AiCustomEndpoint = {
+  const endpoint: StoredAiCustomEndpoint = {
     id: `custom-${nanoid(8)}`,
     label: normalized.label,
     baseUrl: normalized.baseUrl,
-    apiKey: normalized.apiKey ?? '',
+    apiKey: encryptSecret(normalized.apiKey ?? ''),
     model: normalized.model,
     format: normalized.format,
   };
-  const list = readRaw();
+  const list = readStored();
   list.push(endpoint);
   writeAll(list, updatedBy);
   return toAdminView(endpoint);
@@ -169,18 +184,20 @@ export function updateCustomEndpoint(
   input: AiCustomEndpointInput,
   updatedBy: string | null
 ): AiCustomEndpointAdminView {
-  const list = readRaw();
+  const list = readStored();
   const index = list.findIndex((item) => item.id === id);
   if (index < 0) {
     throw new Error('自定义 AI 配置不存在');
   }
   const existing = list[index]!;
-  const normalized = normalizeInput(input, existing.apiKey);
-  const next: AiCustomEndpoint = {
+  // 未提交新 Key 时沿用原明文（不能把库中密文当明文再加密一次）
+  const existingPlainKey = decryptSecret(existing.apiKey) ?? '';
+  const normalized = normalizeInput(input, existingPlainKey);
+  const next: StoredAiCustomEndpoint = {
     id: existing.id,
     label: normalized.label,
     baseUrl: normalized.baseUrl,
-    apiKey: normalized.apiKey ?? '',
+    apiKey: encryptSecret(normalized.apiKey ?? ''),
     model: normalized.model,
     format: normalized.format,
   };
@@ -190,7 +207,7 @@ export function updateCustomEndpoint(
 }
 
 export function deleteCustomEndpoint(id: string, updatedBy: string | null): void {
-  const list = readRaw();
+  const list = readStored();
   const next = list.filter((item) => item.id !== id);
   if (next.length === list.length) {
     throw new Error('自定义 AI 配置不存在');

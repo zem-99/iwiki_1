@@ -1,4 +1,5 @@
 /** Markdown ↔ HTML（编辑器所见即所得用，覆盖常用块/行内语法 + GFM 表格） */
+import { codeCopyButtonHtml } from '../utils/code-copy';
 
 function escapeHtml(text: string) {
   return text
@@ -142,6 +143,7 @@ function renderCodeBlockHtml(lang: string, body: string): string {
     `<div class="sl-md-codeblock"${safeLang ? ` data-lang="${safeLang}"` : ''}>` +
     `<div class="sl-md-codeblock__bar" contenteditable="false">` +
     `<span class="sl-md-code-lang">${label}</span>` +
+    `${codeCopyButtonHtml()}` +
     `</div>` +
     `<div class="sl-md-codeblock__body">` +
     `<div class="sl-md-codeblock__gutter" contenteditable="false" aria-hidden="true">${gutter}</div>` +

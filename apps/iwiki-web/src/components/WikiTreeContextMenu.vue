@@ -1,8 +1,8 @@
 <script setup lang="ts">
-import { onMounted, onUnmounted } from 'vue';
+import { onMounted, onUnmounted, ref } from 'vue';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
-defineProps<{
+const props = defineProps<{
   x: number;
   y: number;
   items: TreeContextMenuItem[];
@@ -12,6 +12,26 @@ const emit = defineEmits<{
   select: [id: string];
   close: [];
 }>();
+
+/** 落点先按鼠标位置，挂载后按菜单实际尺寸夹取到视口内（贴底/贴右自动翻转） */
+const menuEl = ref<HTMLElement | null>(null);
+const pos = ref({ left: props.x, top: props.y });
+const VIEWPORT_PAD = 8;
+
+function clampToViewport() {
+  const el = menuEl.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  let left = props.x;
+  let top = props.y;
+  if (left + rect.width > window.innerWidth - VIEWPORT_PAD) {
+    left = Math.max(VIEWPORT_PAD, props.x - rect.width);
+  }
+  if (top + rect.height > window.innerHeight - VIEWPORT_PAD) {
+    top = Math.max(VIEWPORT_PAD, props.y - rect.height);
+  }
+  pos.value = { left, top };
+}
 
 function onSelect(id: string) {
   emit('select', id);
@@ -29,6 +49,7 @@ function onScroll() {
 }
 
 onMounted(() => {
+  clampToViewport();
   window.addEventListener('mousedown', onDocPointerDown, true);
   window.addEventListener('scroll', onScroll, true);
   window.addEventListener('keydown', onEscape);
@@ -48,24 +69,26 @@ function onEscape(e: KeyboardEvent) {
 <template>
   <Teleport to="body">
     <div
+      ref="menuEl"
       class="tree-ctx"
-      :style="{ left: `${x}px`, top: `${y}px` }"
+      :style="{ left: `${pos.left}px`, top: `${pos.top}px` }"
       role="menu"
       @mousedown.stop
       @contextmenu.prevent
     >
-      <button
-        v-for="item in items"
-        :key="item.id"
-        type="button"
-        class="tree-ctx__item"
-        :class="{ 'tree-ctx__item--danger': item.danger }"
-        :disabled="item.disabled"
-        role="menuitem"
-        @click="onSelect(item.id)"
-      >
-        {{ item.label }}
-      </button>
+      <template v-for="item in items" :key="item.id">
+        <div v-if="item.dividerBefore" class="tree-ctx__divider" role="separator" />
+        <button
+          type="button"
+          class="tree-ctx__item"
+          :class="{ 'tree-ctx__item--danger': item.danger }"
+          :disabled="item.disabled"
+          role="menuitem"
+          @click="onSelect(item.id)"
+        >
+          {{ item.label }}
+        </button>
+      </template>
     </div>
   </Teleport>
 </template>
@@ -93,6 +116,11 @@ function onEscape(e: KeyboardEvent) {
   color: var(--iwiki-fg);
   border-radius: calc(var(--iwiki-radius) - 2px);
   cursor: pointer;
+}
+.tree-ctx__divider {
+  height: 1px;
+  margin: 0.25rem 0.375rem;
+  background: var(--iwiki-border-subtle);
 }
 .tree-ctx__item:hover:not(:disabled) {
   background: var(--iwiki-muted);

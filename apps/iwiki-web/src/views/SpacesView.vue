@@ -1,148 +1,224 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
+import { useWikiStore } from '@/stores/wiki';
 import { useWikiUiStore } from '@/stores/wiki-ui';
 import AiChatPanel from '@/components/AiChatPanel.vue';
-import SpacesHomeDiscovery from '@/components/SpacesHomeDiscovery.vue';
 import { useSpacesHome } from '@/composables/wiki/useSpacesHome';
 import { useCreateSpace } from '@/composables/wiki/useCreateSpace';
+import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 
-const PROMPTS = [
-  'OAuth 登录流程是怎么配置的？',
-  '部署指南里有哪些环境变量？',
-  'Markdown 支持哪些扩展语法？',
-  '如何申请无权限文档的访问？',
-] as const;
+type TabKey = 'recent' | 'owned' | 'shared';
 
 const ui = useWikiUiStore();
 const router = useRouter();
 const { wiki, recentRead, formatReadTime, openPage } = useSpacesHome();
-const {
-  showModal: showCreate,
-  name: newName,
-  openModal,
-  closeModal,
-  submit: createSpace,
-} = useCreateSpace();
+const { showModal: showCreate, name: newName, openModal, closeModal, submit: createSpace } =
+  useCreateSpace();
+const { startNewDocument, starting } = useStartNewDocument();
 
-const spaces = computed(() =>
-  wiki.getRootSharedSpaces().map((s) => ({
-    ...s,
-    pageCount: wiki.countViewablePagesBySpaceRecursive(s.id),
-  }))
+const tab = ref<TabKey>('recent');
+const RECENT_PAGE_SIZE = 8;
+const recentPage = ref(1);
+
+const tabs: { key: TabKey; label: string }[] = [
+  { key: 'recent', label: '最近访问' },
+  { key: 'owned', label: '归我所有' },
+  { key: 'shared', label: '与我共享' },
+];
+
+/** 归我所有：我是创建者的可见文档 */
+const ownedDocs = computed(() =>
+  wiki
+    .getAccessiblePages()
+    .filter((p) => p.editorId === wiki.currentUser.id)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 );
 
-const showPrompts = computed(() => !ui.aiInlineFocused);
+/** 与我共享：非我创建、但当前可见的文档 */
+const sharedDocs = computed(() =>
+  wiki
+    .getAccessiblePages()
+    .filter((p) => p.editorId !== wiki.currentUser.id)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+);
 
-function openSpace(spaceId: string) {
-  router.push({ name: 'space', params: { spaceId } });
+interface DocRow {
+  key: string;
+  pageId: string;
+  spaceId: string;
+  title: string;
+  location: string;
+  editor: string;
+  updatedAt: string;
+  readAt?: string;
+  viewCount: number;
 }
 
-function suggestPrompt(text: string) {
-  ui.suggestAiPrompt(text);
+function locationOf(spaceId: string) {
+  const space = wiki.getSpace(spaceId);
+  if (!space) return '—';
+  if (space.isPersonal) return '我的文档';
+  let cur = space;
+  let guard = 0;
+  while (cur.parentId && guard++ < 50) {
+    const parent = wiki.getSpace(cur.parentId);
+    if (!parent) break;
+    cur = parent;
+  }
+  return cur.name;
 }
+
+const rows = computed<DocRow[]>(() => {
+  if (tab.value === 'recent') {
+    return recentRead.value
+      .filter((r) => r.page && r.space)
+      .map((r) => ({
+        key: r.record.pageId,
+        pageId: r.record.pageId,
+        spaceId: r.page!.spaceId,
+        title: r.page!.title,
+        location: locationOf(r.page!.spaceId),
+        editor: r.page!.editor,
+        updatedAt: r.page!.updatedAt,
+        readAt: r.record.readAt,
+        viewCount: r.page!.viewCount,
+      }));
+  }
+  const list = tab.value === 'owned' ? ownedDocs.value : sharedDocs.value;
+  return list.map((p) => ({
+    key: p.id,
+    pageId: p.id,
+    spaceId: p.spaceId,
+    title: p.title,
+    location: locationOf(p.spaceId),
+    editor: p.editor,
+    updatedAt: p.updatedAt,
+    viewCount: p.viewCount,
+  }));
+});
+
+const pagedRows = computed(() =>
+  tab.value === 'recent'
+    ? rows.value.slice((recentPage.value - 1) * RECENT_PAGE_SIZE, recentPage.value * RECENT_PAGE_SIZE)
+    : rows.value
+);
+
+const showPager = computed(() => tab.value === 'recent' && rows.value.length > RECENT_PAGE_SIZE);
+
+function switchTab(key: TabKey) {
+  tab.value = key;
+  recentPage.value = 1;
+}
+
+function openRow(row: DocRow) {
+  openPage(row.spaceId, row.pageId);
+}
+
+async function newDocument() {
+  const personal = wiki.getPersonalSpace();
+  await startNewDocument(personal?.id, null, 'rich');
+}
+
+const greetingHint = computed(() => {
+  const n = wiki.getAccessiblePages().length;
+  return n ? `共 ${n} 篇可访问文档，继续上次的阅读或开始新的协作` : '从一个知识库开始，或新建你的第一篇文档';
+});
 </script>
 
 <template>
-  <div class="spaces-page iwiki-animate-in">
-    <div class="spaces-page__inner">
-      <header class="spaces-page__head">
-        <div class="spaces-page__welcome">
-          <h1 class="spaces-page__title">你好，{{ wiki.currentUser.name }}</h1>
-          <p class="spaces-page__subtitle">检索知识库，或从下方继续阅读</p>
+  <div class="home iwiki-animate-in">
+    <div class="home__inner">
+      <header class="home__head">
+        <div class="home__head-main">
+          <h1 class="home__title">你好，{{ wiki.currentUser.name }}</h1>
+          <p class="home__subtitle">{{ greetingHint }}</p>
         </div>
-        <SlButton v-if="wiki.isPlatformAdmin" variant="secondary" size="sm" @click="openModal">新建空间</SlButton>
+        <div class="home__head-actions">
+          <SlButton variant="secondary" size="sm" @click="router.push({ name: 'my-documents' })">
+            我的文档
+          </SlButton>
+          <SlButton variant="secondary" size="sm" @click="openModal">
+            {{ wiki.isPlatformAdmin ? '新建知识库' : '新建我的知识库' }}
+          </SlButton>
+          <SlButton size="sm" :disabled="starting" @click="newDocument">新建文档</SlButton>
+        </div>
       </header>
 
-      <section v-if="!ui.aiFloating" class="spaces-page__ai iwiki-surface">
+      <!-- AI 助手：整页唯一入口 -->
+      <section v-if="!ui.aiFloating" class="home__ai">
         <AiChatPanel size="hero" />
-        <div v-if="showPrompts" class="spaces-page__prompts">
-          <button
-            v-for="q in PROMPTS"
-            :key="q"
-            type="button"
-            class="spaces-page__prompt"
-            @click="suggestPrompt(q)"
+      </section>
+
+      <!-- 文档列表：主体区域，横向铺满 -->
+      <section class="home__list iwiki-surface">
+        <header class="home__list-head">
+          <nav class="home__tabs" aria-label="文档分类">
+            <button
+              v-for="t in tabs"
+              :key="t.key"
+              type="button"
+              class="home__tab"
+              :class="{ 'home__tab--active': tab === t.key }"
+              @click="switchTab(t.key)"
+            >
+              {{ t.label }}
+            </button>
+          </nav>
+          <span class="home__list-count">{{ rows.length }} 篇</span>
+        </header>
+
+        <div class="home__table-head" aria-hidden="true">
+          <span>标题</span>
+          <span>位置</span>
+          <span>所有者</span>
+          <span>{{ tab === 'recent' ? '最近访问' : '更新时间' }}</span>
+        </div>
+
+        <ul v-if="pagedRows.length" class="home__rows">
+          <li
+            v-for="row in pagedRows"
+            :key="row.key"
+            class="home__row"
+            @click="openRow(row)"
           >
-            {{ q }}
-          </button>
-        </div>
-      </section>
-
-      <section class="spaces-page__recent">
-        <h2 class="iwiki-section-label">最近阅读</h2>
-        <div v-if="recentRead.length" class="spaces-page__doc-list iwiki-surface">
-          <div class="spaces-page__doc-head" aria-hidden="true">
-            <span class="spaces-page__doc-head-title">文档</span>
-            <span class="spaces-page__doc-head-space">空间</span>
-            <span class="spaces-page__doc-head-editor">编辑者</span>
-            <span class="spaces-page__doc-head-vis">可见性</span>
-            <span class="spaces-page__doc-head-stat">阅读</span>
-            <span class="spaces-page__doc-head-time">最近打开</span>
-          </div>
-          <ul class="spaces-page__doc-rows">
-            <li
-              v-for="{ page, space, record, excerpt } in recentRead"
-              :key="record.pageId"
-              class="spaces-page__doc-row"
-              @click="openPage(page!.spaceId, page!.id)"
-            >
-              <div class="spaces-page__doc-main">
-                <span class="spaces-page__doc-title">{{ page!.title }}</span>
-                <span v-if="excerpt" class="spaces-page__doc-excerpt">{{ excerpt }}</span>
-                <div class="spaces-page__doc-mobile-meta">
-                  <span>{{ space!.name }}</span>
-                  <span> · {{ formatReadTime(record.readAt) }}</span>
-                </div>
-              </div>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--space">{{ space!.name }}</span>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--editor">{{ page!.editor }}</span>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--vis">
-                <SlTag>{{ wiki.visibilityLabel(page!.visibility) }}</SlTag>
+            <span class="home__cell home__cell--title">
+              <span class="home__doc-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                  <path d="M14 2v6h6" />
+                </svg>
               </span>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--stat">{{ page!.viewCount }} 次</span>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--time">{{ formatReadTime(record.readAt) }}</span>
-            </li>
-          </ul>
-        </div>
-        <p v-else class="spaces-page__empty">从左侧目录打开文档后，记录会显示在这里</p>
-      </section>
+              <span class="home__title-text">{{ row.title }}</span>
+            </span>
+            <span class="home__cell home__cell--loc">{{ row.location }}</span>
+            <span class="home__cell home__cell--editor">{{ row.editor }}</span>
+            <span class="home__cell home__cell--time">
+              {{ row.readAt ? formatReadTime(row.readAt) : row.updatedAt }}
+            </span>
+          </li>
+        </ul>
 
-      <section v-if="spaces.length" class="spaces-page__workspaces">
-        <h2 class="iwiki-section-label">工作空间</h2>
-        <div class="spaces-page__doc-list iwiki-surface">
-          <div class="spaces-page__doc-head spaces-page__doc-head--space" aria-hidden="true">
-            <span class="spaces-page__doc-head-title">空间</span>
-            <span class="spaces-page__doc-head-stat">文档数</span>
-            <span class="spaces-page__doc-head-vis">可见性</span>
-            <span class="spaces-page__doc-head-time">更新</span>
-          </div>
-          <ul class="spaces-page__doc-rows">
-            <li
-              v-for="s in spaces"
-              :key="s.id"
-              class="spaces-page__doc-row spaces-page__doc-row--space"
-              @click="openSpace(s.id)"
-            >
-              <div class="spaces-page__doc-main">
-                <span class="spaces-page__doc-title">{{ s.name }}</span>
-                <span v-if="s.description" class="spaces-page__doc-excerpt">{{ s.description }}</span>
-              </div>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--stat">{{ s.pageCount }} 篇</span>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--vis">
-                <SlTag>{{ wiki.visibilityLabel(s.visibility) }}</SlTag>
-              </span>
-              <span class="spaces-page__doc-cell spaces-page__doc-cell--time">{{ s.updatedAt }}</span>
-            </li>
-          </ul>
+        <p v-else class="home__empty">
+          {{ tab === 'recent' ? '还没有访问记录，从左侧知识库进入后即可看到' : '暂无文档' }}
+        </p>
+
+        <div v-if="showPager" class="home__pager">
+          <SlPagination
+            :page="recentPage"
+            :page-size="RECENT_PAGE_SIZE"
+            :total="rows.length"
+            @update:page="(p: number) => (recentPage = p)"
+          />
         </div>
       </section>
-
-      <SpacesHomeDiscovery v-if="!ui.aiFloating" />
     </div>
 
-    <SlModal v-model="showCreate" title="新建 Wiki 空间" width="440px">
-      <SlInput v-model="newName" label="空间名称" placeholder="2024 软工实训" />
+    <SlModal v-model="showCreate" :title="wiki.isPlatformAdmin ? '新建知识库' : '新建我的知识库'" width="440px">
+      <p v-if="!wiki.isPlatformAdmin" class="home__create-hint">
+        个人知识库默认仅自己可见，可在创建后添加协作者。
+      </p>
+      <SlInput v-model="newName" label="知识库名称" placeholder="例如：研发知识库" />
       <template #footer>
         <SlButton variant="secondary" @click="closeModal">取消</SlButton>
         <SlButton @click="createSpace">创建</SlButton>
@@ -152,230 +228,163 @@ function suggestPrompt(text: string) {
 </template>
 
 <style scoped>
-.spaces-page {
+/* 首页：列表型页面，横向铺满（对标飞书的宽表格） */
+.home {
   flex: 1;
   min-height: calc(100vh - var(--iwiki-header-h));
-  border-left: 1px solid var(--iwiki-border-subtle);
-  background: var(--iwiki-bg);
+  background: var(--iwiki-card);
 }
-.spaces-page__inner {
-  max-width: 68rem;
+.home__inner {
+  width: 100%;
+  max-width: var(--iwiki-content-wide);
   margin: 0 auto;
-  padding: 1.25rem 1.5rem 2rem;
+  padding: 1.5rem 1.75rem 3rem;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;
 }
-.spaces-page__head {
+.home__head {
   display: flex;
-  align-items: flex-start;
+  align-items: flex-end;
   justify-content: space-between;
   gap: 1rem;
+  flex-wrap: wrap;
 }
-.spaces-page__title {
-  margin: 0 0 0.2rem;
-  font-size: 1.25rem;
+.home__head-main { min-width: 0; }
+.home__title {
+  font-family: var(--iwiki-font-display);
+  font-size: 1.375rem;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  font-style: italic;
+  font-synthesis: style;
+  letter-spacing: -0.025em;
   color: var(--iwiki-fg);
+  margin: 0 0 0.25rem;
 }
-.spaces-page__subtitle {
+.home__subtitle {
   margin: 0;
   font-size: 0.8125rem;
   color: var(--iwiki-muted-fg);
 }
-.spaces-page__ai {
-  padding: 1rem 1.125rem 0.875rem;
+.home__head-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-shrink: 0;
 }
-.spaces-page__ai :deep(.ai-panel--inline-compact) {
+
+/* AI 助手：压缩纵向占位，把空间让给列表 */
+.home__ai { padding: 0; }
+.home__ai :deep(.ai-panel--inline-compact) {
   background: transparent;
   border: none;
   box-shadow: none;
 }
-.spaces-page__ai :deep(.ai-panel__compact) {
+.home__ai :deep(.ai-panel__compact) {
   border-color: var(--iwiki-border-subtle);
   background: var(--iwiki-muted);
 }
-.spaces-page__prompts {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin-top: 0.75rem;
-  padding-top: 0.75rem;
-  border-top: 1px solid var(--iwiki-border-subtle);
+.home__create-hint {
+  margin: 0 0 0.875rem;
+  font-size: 0.8125rem;
+  line-height: 1.6;
+  color: var(--iwiki-muted-fg);
 }
-.spaces-page__prompt {
-  padding: 0.375rem 0.625rem;
-  border: 1px solid var(--iwiki-border-subtle);
-  border-radius: 999px;
-  background: var(--iwiki-muted);
+
+/* 文档列表：页面主体 */
+.home__list { overflow: hidden; }
+.home__list-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.5rem 1rem;
+  border-bottom: 1px solid var(--iwiki-border-subtle);
+}
+.home__tabs { display: flex; align-items: center; gap: 0.25rem; }
+.home__tab {
+  padding: 0.3125rem 0.625rem;
+  border: none;
+  border-radius: var(--iwiki-radius);
+  background: transparent;
   font-family: inherit;
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--iwiki-fg-secondary);
   cursor: pointer;
   transition: background var(--iwiki-duration) var(--iwiki-ease),
-              border-color var(--iwiki-duration) var(--iwiki-ease);
+              color var(--iwiki-duration) var(--iwiki-ease);
 }
-.spaces-page__prompt:hover {
-  background: var(--iwiki-primary-soft);
-  border-color: var(--iwiki-primary-border);
-  color: var(--iwiki-fg);
-}
-.spaces-page__recent .iwiki-section-label,
-.spaces-page__workspaces .iwiki-section-label {
-  margin: 0 0 0.625rem;
-}
+.home__tab:hover { background: var(--iwiki-muted); color: var(--iwiki-fg); }
+.home__tab--active { background: var(--iwiki-primary-soft); color: var(--iwiki-primary); font-weight: 600; }
+.home__list-count { font-size: 0.75rem; color: var(--iwiki-muted-fg); }
 
-/* 文档 / 空间列表 */
-.spaces-page__doc-list {
-  overflow: hidden;
-}
-.spaces-page__doc-head {
+/* 列宽：标题占大头，其余紧凑，横向利用率最大化 */
+.home__table-head,
+.home__row {
   display: grid;
-  grid-template-columns: minmax(0, 1.6fr) 7rem 5.5rem 4.5rem 3.5rem 5.5rem;
-  gap: 0.5rem;
-  padding: 0.5rem 1rem;
-  font-size: 0.6875rem;
-  font-weight: 600;
-  letter-spacing: 0.04em;
-  color: var(--iwiki-muted-fg);
+  grid-template-columns: minmax(0, 3fr) minmax(0, 1.2fr) 7rem 8rem;
+  gap: 1rem;
+}
+.home__table-head {
+  padding: 0.4375rem 1rem;
   background: var(--iwiki-muted);
   border-bottom: 1px solid var(--iwiki-border-subtle);
+  font-size: 0.75rem;
+  color: var(--iwiki-muted-fg);
 }
-.spaces-page__doc-head--space {
-  grid-template-columns: minmax(0, 1fr) 4rem 4.5rem 5rem;
-}
-.spaces-page__doc-rows {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-.spaces-page__doc-row {
-  display: grid;
-  grid-template-columns: minmax(0, 1.6fr) 7rem 5.5rem 4.5rem 3.5rem 5.5rem;
-  gap: 0.5rem;
+.home__rows { list-style: none; margin: 0; padding: 0; }
+.home__row {
   align-items: center;
-  padding: 0.75rem 1rem;
+  padding: 0.5rem 1rem;
   border-bottom: 1px solid var(--iwiki-border-subtle);
   cursor: pointer;
   transition: background var(--iwiki-duration) var(--iwiki-ease);
 }
-.spaces-page__doc-row:last-child {
-  border-bottom: none;
-}
-.spaces-page__doc-row:hover {
-  background: var(--iwiki-muted);
-}
-.spaces-page__doc-row--space {
-  grid-template-columns: minmax(0, 1fr) 4rem 4.5rem 5rem;
-}
-.spaces-page__doc-main {
+.home__row:last-child { border-bottom: none; }
+.home__row:hover { background: var(--iwiki-muted-hover); }
+.home__cell {
   min-width: 0;
-}
-.spaces-page__doc-title {
-  display: block;
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--iwiki-fg);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.spaces-page__doc-excerpt {
-  display: block;
-  margin-top: 0.2rem;
-  font-size: 0.75rem;
-  color: var(--iwiki-muted-fg);
-  line-height: 1.45;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.spaces-page__doc-mobile-meta {
-  display: none;
-  margin-top: 0.25rem;
-  font-size: 0.6875rem;
-  color: var(--iwiki-muted-fg);
-}
-.spaces-page__doc-cell {
-  font-size: 0.75rem;
+  font-size: 0.8125rem;
   color: var(--iwiki-fg-secondary);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.spaces-page__doc-cell--time {
-  color: var(--iwiki-muted-fg);
-  font-size: 0.6875rem;
+.home__cell--title { display: flex; align-items: center; gap: 0.5rem; }
+.home__doc-icon { display: flex; flex-shrink: 0; color: var(--iwiki-primary); }
+.home__title-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--iwiki-fg);
 }
-.spaces-page__doc-cell--stat {
-  font-variant-numeric: tabular-nums;
-}
-
-@media (max-width: 900px) {
-  .spaces-page__doc-head {
-    display: none;
-  }
-  .spaces-page__doc-row,
-  .spaces-page__doc-row--space {
-    grid-template-columns: 1fr;
-    gap: 0;
-  }
-  .spaces-page__doc-cell {
-    display: none;
-  }
-  .spaces-page__doc-mobile-meta {
-    display: block;
-  }
-}
-
-.spaces-page__empty {
+.home__cell--time { color: var(--iwiki-muted-fg); font-size: 0.75rem; }
+.home__empty {
   margin: 0;
-  padding: 1.5rem;
+  padding: 2rem 1rem;
   text-align: center;
   font-size: 0.8125rem;
   color: var(--iwiki-muted-fg);
-  background: var(--iwiki-muted);
-  border-radius: var(--iwiki-radius-lg);
-  border: 1px dashed var(--iwiki-border-subtle);
 }
-.spaces-page__modal-label {
-  display: block;
-  font-size: 0.8125rem;
-  font-weight: 500;
-  margin-bottom: 0.375rem;
-  color: var(--iwiki-fg);
-}
-.spaces-page__modal-select {
-  width: 100%;
-  padding: 0.5rem 0.75rem;
-  border: 1px solid var(--iwiki-border);
-  border-radius: var(--iwiki-radius);
-  font-family: inherit;
-  font-size: 0.875rem;
-  background: #fff;
-  color: var(--iwiki-fg);
+.home__pager {
+  display: flex;
+  justify-content: flex-end;
+  padding: 0.625rem 1rem;
+  border-top: 1px solid var(--iwiki-border-subtle);
 }
 
-.spaces-page__modal-field { margin-top: 0.75rem; }
-
+@media (max-width: 900px) {
+  .home__table-head { display: none; }
+  .home__row { grid-template-columns: 1fr; gap: 0.25rem; }
+  .home__cell--loc,
+  .home__cell--editor { display: none; }
+}
 @media (max-width: 560px) {
-  .spaces-page__inner {
-    padding: 1rem 1rem 1.5rem;
-    gap: 1rem;
-  }
-  .spaces-page__head {
-    flex-wrap: wrap;
-  }
-  .spaces-page__ai {
-    padding: 0.75rem 0.875rem 0.75rem;
-  }
-  /* 提示词与列表行加大触控区域 */
-  .spaces-page__prompt {
-    padding: 0.5rem 0.75rem;
-  }
-  .spaces-page__doc-row {
-    padding: 0.875rem 1rem;
-  }
+  .home__inner { padding: 1.25rem 1rem 2rem; gap: 1rem; }
+  .home__head { align-items: flex-start; }
+  .home__head-actions { width: 100%; }
+  .home__head-actions > * { flex: 1; }
 }
 </style>

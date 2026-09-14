@@ -1,8 +1,14 @@
-/** 超长文本演示种子：向演示空间追加 12 万行巨型文档（幂等，按标题跳过）。 */
+/** 超长文本演示种子：向演示空间追加 12 万行巨型文档（幂等，按标题跳过）。
+ *
+ * DB 路径与 API 一致（IWIKI_DATA_DIR 或模块相对的 apps/iwiki-api/data），
+ * 从仓库根跑 `npx tsx apps/iwiki-api/seed-huge.ts` 也不会写到别处。 */
 import Database from 'better-sqlite3';
 import { randomUUID } from 'crypto';
+import { dirname, join } from 'path';
+import { fileURLToPath } from 'url';
 
-const db = new Database('data/iwiki.db');
+const dataDir = process.env.IWIKI_DATA_DIR ?? join(dirname(fileURLToPath(import.meta.url)), 'data');
+const db = new Database(join(dataDir, 'iwiki.db'));
 db.pragma('journal_mode = WAL');
 
 const ADMIN_ID = 'user-oauth-561';

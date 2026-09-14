@@ -4,7 +4,7 @@ import {
   listCustomEndpoints,
 } from './ai-custom-endpoints.js';
 
-export type BuiltinAiProviderId = 'deepseek' | 'mimo';
+export type BuiltinAiProviderId = 'deepseek';
 export type AiProviderId = BuiltinAiProviderId | 'custom';
 export type AiApiFormat = 'openai' | 'vllm';
 
@@ -18,8 +18,6 @@ export type AiModelDefinition = {
 };
 
 export const AI_MODELS: AiModelDefinition[] = [
-  { id: 'mimo-v2.5-pro', label: 'MiMo v2.5 Pro', provider: 'mimo', apiModel: 'mimo-v2.5-pro' },
-  { id: 'mimo-v2.5', label: 'MiMo v2.5', provider: 'mimo', apiModel: 'mimo-v2.5' },
   {
     id: 'deepseek-v4-flash',
     label: 'DeepSeek V4 Flash',

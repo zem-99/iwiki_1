@@ -6,8 +6,6 @@ import {
 } from './ai-custom-endpoints.js';
 import {
   getDeepSeekApiKey,
-  getMimoApiKey,
-  getMimoChatCompletionsUrl,
   isProviderConfigured,
 } from './platform-settings.js';
 
@@ -81,7 +79,7 @@ function parseSseLines(buffer: string, onData: (payload: string) => void): strin
   return rest;
 }
 
-function resolveProviderEndpoint(provider: 'deepseek' | 'mimo'): Omit<ResolvedEndpoint, 'apiModel'> {
+function resolveProviderEndpoint(provider: 'deepseek'): Omit<ResolvedEndpoint, 'apiModel'> {
   if (provider === 'deepseek') {
     return {
       apiUrl: 'https://api.deepseek.com/chat/completions',
@@ -90,12 +88,7 @@ function resolveProviderEndpoint(provider: 'deepseek' | 'mimo'): Omit<ResolvedEn
       requireAuth: true,
     };
   }
-  return {
-    apiUrl: getMimoChatCompletionsUrl(),
-    apiKey: getMimoApiKey(),
-    label: 'MiMo',
-    requireAuth: true,
-  };
+  throw new Error(`不支持的供应商：${provider}`);
 }
 
 function resolveEndpoint(modelId: string): ResolvedEndpoint {

@@ -1,5 +1,6 @@
 import { db } from '../db/init.js';
 import { RAG_CHUNK_VERSION } from './rag-chunk.js';
+import { decryptSecret, encryptSecret, isStoredEncrypted } from './secret-crypto.js';
 
 const KEY_API = 'siliconflow_api_key';
 const KEY_EMBEDDING_MODEL = 'rag_embedding_model';
@@ -32,22 +33,23 @@ function setDbSetting(key: string, value: string, updatedBy: string | null) {
   ).run(key, value, now, updatedBy);
 }
 
+/** SiliconFlow Key 一律读数据库密文（不再支持环境变量，避免两处配置冲突） */
 export function getSiliconFlowApiKey(): string | null {
-  return process.env.SILICONFLOW_API_KEY?.trim() || getDbSetting(KEY_API);
+  return decryptSecret(getDbSetting(KEY_API));
 }
 
 export function getEmbeddingModel(): string {
   return (
-    process.env.RAG_EMBEDDING_MODEL?.trim() ||
     getDbSetting(KEY_EMBEDDING_MODEL) ||
+    process.env.RAG_EMBEDDING_MODEL?.trim() ||
     DEFAULT_EMBEDDING_MODEL
   );
 }
 
 export function getRerankModel(): string {
   return (
-    process.env.RAG_RERANK_MODEL?.trim() ||
     getDbSetting(KEY_RERANK_MODEL) ||
+    process.env.RAG_RERANK_MODEL?.trim() ||
     DEFAULT_RERANK_MODEL
   );
 }
@@ -56,12 +58,8 @@ export function isRagVectorConfigured(): boolean {
   return Boolean(getSiliconFlowApiKey());
 }
 
-export function isSiliconFlowEnvLocked(): boolean {
-  return Boolean(process.env.SILICONFLOW_API_KEY?.trim());
-}
-
 export function getRagSettingsForAdmin() {
-  const fromEnv = isSiliconFlowEnvLocked();
+  const stored = getDbSetting(KEY_API);
   const apiKey = getSiliconFlowApiKey();
   const chunkCount = db.prepare('SELECT COUNT(*) as c FROM page_rag_chunks').get() as { c: number };
   const staleCount = db
@@ -70,9 +68,9 @@ export function getRagSettingsForAdmin() {
 
   return {
     configured: Boolean(apiKey),
-    source: fromEnv ? ('env' as const) : apiKey ? ('database' as const) : null,
+    source: stored ? ('database' as const) : null,
     maskedKey: apiKey ? maskApiKey(apiKey) : null,
-    envLocked: fromEnv,
+    encrypted: isStoredEncrypted(stored),
     embeddingModel: getEmbeddingModel(),
     rerankModel: getRerankModel(),
     apiBaseUrl: SILICONFLOW_API_BASE,
@@ -84,18 +82,12 @@ export function getRagSettingsForAdmin() {
 }
 
 export function setSiliconFlowApiKey(apiKey: string, updatedBy: string | null) {
-  if (isSiliconFlowEnvLocked()) {
-    throw new Error('已在 .env 中配置 SILICONFLOW_API_KEY，请修改环境变量或移除后重试');
-  }
   const trimmed = apiKey.trim();
   if (!trimmed) throw new Error('API Key 不能为空');
-  setDbSetting(KEY_API, trimmed, updatedBy);
+  setDbSetting(KEY_API, encryptSecret(trimmed), updatedBy);
 }
 
 export function clearSiliconFlowApiKey() {
-  if (isSiliconFlowEnvLocked()) {
-    throw new Error('已在 .env 中配置 SILICONFLOW_API_KEY，无法从界面清除');
-  }
   db.prepare('DELETE FROM platform_settings WHERE key = ?').run(KEY_API);
 }
 

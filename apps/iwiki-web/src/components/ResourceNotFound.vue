@@ -2,12 +2,14 @@
 defineProps<{
   title?: string;
   description?: string;
+  /** 大字号状态码；传 null 可隐藏（如网络错误不适合显示 404） */
+  code?: string | null;
 }>();
 </script>
 
 <template>
   <div class="resource-not-found">
-    <p class="resource-not-found__code" aria-hidden="true">404</p>
+    <p v-if="code !== null" class="resource-not-found__code" aria-hidden="true">{{ code ?? '404' }}</p>
     <h1 class="resource-not-found__title">{{ title ?? '页面不存在' }}</h1>
     <p v-if="description" class="resource-not-found__desc">{{ description }}</p>
     <div v-if="$slots.default" class="resource-not-found__action">

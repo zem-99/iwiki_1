@@ -9,8 +9,11 @@ import {
   canManageSpace,
   canViewPage,
   canViewSpace,
+  getAllowedPageTeamsByPage,
   getAllowedUserIdsByPage,
+  getUserNameMap,
   getGrantedPageIds,
+  getParentIdsWithChildren,
   getSpaceRow,
   mapPage,
   mapPageTreeMeta,
@@ -21,7 +24,14 @@ import {
   withCreatorAllowed,
 } from '../services/permission.js';
 import { isPlatformAdmin } from '../services/platform-admin.js';
-import type { Visibility } from '../types.js';
+import {
+  collectSpaceSubtreeIds,
+  countVisiblePagesByRoot,
+  deleteSpaceCascade,
+  invalidateCatalogAfterMove,
+  rootOfSpace,
+} from '../services/space-tree.js';
+import type { SpaceMemberAccess, Visibility } from '../types.js';
 
 const router = Router();
 const DEFAULT_CATALOG_LIMIT = 12;
@@ -32,7 +42,16 @@ router.get('/', authMiddleware, (req, res) => {
     typeof mapSpace
   >[0][];
   const spaces = rows.map(mapSpace).filter((s) => canViewSpace(s, req.user!.id));
-  res.json({ spaces });
+
+  // 可见文档数：一次聚合查询，避免前端为「空间卡片」拉取整棵文档树。
+  // 口径与 bootstrap 一致：递归含全部后代子空间。
+  const userId = req.user!.id;
+  const granted = getGrantedPageIds(userId);
+  const countBySpace = countVisiblePagesByRoot(spaces, userId, granted);
+
+  res.json({
+    spaces: spaces.map((s) => ({ ...s, pageCount: countBySpace.get(s.id) ?? 0 })),
+  });
 });
 
 /**
@@ -76,43 +95,54 @@ router.get('/:spaceId/catalog', authMiddleware, (req, res) => {
     childSpaces = childRows.map(mapSpace).filter((s) => canViewSpace(s, userId));
   }
 
-  const pageRows = (
+  // 轻量元数据 + 批量可见成员：避免逐页 N+1（正文不取）
+  const metaRows = (
     parentPageId
-      ? (db
+      ? db
           .prepare(
-            `SELECT * FROM pages WHERE space_id = ? AND parent_id = ? ORDER BY title COLLATE NOCASE ASC`
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+             FROM pages WHERE space_id = ? AND parent_id = ? ORDER BY title COLLATE NOCASE ASC`
           )
-          .all(space.id, parentPageId) as Parameters<typeof mapPage>[0][])
-      : (db
+          .all(space.id, parentPageId)
+      : db
           .prepare(
-            `SELECT * FROM pages WHERE space_id = ? AND parent_id IS NULL ORDER BY title COLLATE NOCASE ASC`
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+             FROM pages WHERE space_id = ? AND parent_id IS NULL ORDER BY title COLLATE NOCASE ASC`
           )
-          .all(space.id) as Parameters<typeof mapPage>[0][])
-  )
-    .map(mapPage)
-    .filter((p) => canViewPage(p, space, userId, granted))
-    .map((p) => ({ ...p, content: '' }));
+          .all(space.id)
+  ) as Parameters<typeof mapPageTreeMeta>[0][];
+  const allowedByPage = getAllowedUserIdsByPage();
+  const teamsByPage = getAllowedPageTeamsByPage();
+  const userNames = getUserNameMap();
+  const visiblePages = metaRows
+    .map((row) =>
+      mapPageTreeMeta(row, allowedByPage.get(row.id) ?? [], teamsByPage.get(row.id) ?? [], userNames)
+    )
+    .filter((p) => canViewPage(p, space, userId, granted));
 
   // 子空间 + 文档合并后按 limit 截断（空间根层）
   type Entry =
     | { kind: 'space'; space: (typeof childSpaces)[0] }
-    | { kind: 'page'; page: (typeof pageRows)[0] };
+    | { kind: 'page'; page: (typeof visiblePages)[0] };
 
   const entries: Entry[] = parentPageId
-    ? pageRows.map((page) => ({ kind: 'page' as const, page }))
+    ? visiblePages.map((page) => ({ kind: 'page' as const, page }))
     : [
         ...childSpaces.map((s) => ({ kind: 'space' as const, space: s })),
-        ...pageRows.map((page) => ({ kind: 'page' as const, page })),
+        ...visiblePages.map((page) => ({ kind: 'page' as const, page })),
       ];
 
   const total = entries.length;
   const slice = entries.slice(offset, offset + limit);
   const hasMore = offset + slice.length < total;
 
+  const slicePages = slice.filter((e) => e.kind === 'page').map((e) => e.page);
+  const parentsWithChildren = getParentIdsWithChildren(slicePages.map((p) => p.id));
+
   res.json({
     space,
     childSpaces: slice.filter((e) => e.kind === 'space').map((e) => e.space),
-    pages: slice.filter((e) => e.kind === 'page').map((e) => e.page),
+    pages: slicePages.map((p) => ({ ...p, hasChildren: parentsWithChildren.has(p.id) })),
     parentPageId,
     total,
     limit,
@@ -173,13 +203,17 @@ router.get('/:spaceId/tree', authMiddleware, (req, res) => {
   // 可见成员一次性批量读出，避免逐页 N+1 查询导致目录加载卡顿
   const pageRows = db
     .prepare(
-      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode FROM pages'
+      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published FROM pages'
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
   const allowedByPage = getAllowedUserIdsByPage();
+  const teamsByPage = getAllowedPageTeamsByPage();
+  const userNames = getUserNameMap();
   const pages = pageRows
     .filter((row) => spaceIds.has(row.space_id))
-    .map((row) => mapPageTreeMeta(row, allowedByPage.get(row.id) ?? []))
+    .map((row) =>
+      mapPageTreeMeta(row, allowedByPage.get(row.id) ?? [], teamsByPage.get(row.id) ?? [], userNames)
+    )
     .filter((p) => canViewPage(p, spaceById.get(p.spaceId)!, userId, granted))
     .map((p) => ({ ...p, kind: 'page' as const }))
     .sort((a, b) => a.title.localeCompare(b.title, 'zh'));
@@ -203,6 +237,8 @@ router.post('/', authMiddleware, (req, res) => {
     allowedTeams = [],
     teamId: requestedTeamId,
     parentId = null,
+    isRoot,
+    memberAccess,
   } = req.body as {
     name?: string;
     description?: string;
@@ -211,6 +247,8 @@ router.post('/', authMiddleware, (req, res) => {
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     teamId?: string;
     parentId?: string | null;
+    isRoot?: boolean;
+    memberAccess?: SpaceMemberAccess;
   };
 
   if (!name?.trim()) {
@@ -226,6 +264,8 @@ router.post('/', authMiddleware, (req, res) => {
   let teamId = requestedTeamId?.trim() || getDefaultTeamId();
   let ownerId: string | null = null;
   let isPersonal = 0;
+  // 根空间判定：显式 isRoot 优先；作为顶级空间创建（无 parent）即视为根知识库
+  let isRootFlag = isRoot ?? true;
 
   if (parent_id) {
     const parentRow = getSpaceRow(parent_id);
@@ -243,6 +283,7 @@ router.post('/', authMiddleware, (req, res) => {
       parent.visibility === 'public' ? [] : withCreatorAllowed(userId, parent.allowedUserIds);
     effectiveAllowedTeams = parent.allowedTeams ?? [];
     teamId = parent.teamId;
+    isRootFlag = false; // 有父空间必然不是根
     if (parent.isPersonal) {
       ownerId = parent.ownerId ?? userId;
       isPersonal = 1;
@@ -251,10 +292,23 @@ router.post('/', authMiddleware, (req, res) => {
       effectiveAllowedTeams = [];
     }
   } else if (!isPlatformAdmin(userId)) {
-    const teamRole = requestedTeamId ? getTeamMemberRole(teamId, userId) : undefined;
-    if (teamRole !== 'owner' && teamRole !== 'admin') {
-      res.status(403).json({ error: '仅平台管理员或用户组管理员可创建顶级空间' });
-      return;
+    // 多根空间模式：普通用户可创建自己的「私密知识库」（根空间）。
+    // 创建共享公开知识库仍需管理员/用户组管理员权限。
+    const wantsPersonal =
+      effectiveVisibility === 'private' || effectiveVisibility === 'restricted';
+    if (!wantsPersonal) {
+      const teamRole = requestedTeamId ? getTeamMemberRole(teamId, userId) : undefined;
+      if (teamRole !== 'owner' && teamRole !== 'admin') {
+        res.status(403).json({ error: '仅平台管理员或用户组管理员可创建共享知识库；个人知识库请选择私密可见性' });
+        return;
+      }
+    }
+    // 个人知识库：创建者拥有，仅自己（可加协作者）可见
+    if (wantsPersonal) {
+      ownerId = userId;
+      effectiveVisibility = effectiveVisibility === 'restricted' ? 'restricted' : 'private';
+      effectiveAllowed = withCreatorAllowed(userId, effectiveAllowed);
+      effectiveAllowedTeams = [];
     }
   }
 
@@ -264,10 +318,11 @@ router.post('/', authMiddleware, (req, res) => {
   }
   const id = `space-${nanoid(8)}`;
   const now = new Date().toISOString().slice(0, 10);
+  const effectiveMemberAccess: SpaceMemberAccess = memberAccess === 'viewer' ? 'viewer' : 'editor';
   db.prepare(
     `INSERT INTO spaces
-       (id, team_id, name, description, visibility, updated_at, parent_id, owner_id, is_personal)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+       (id, team_id, name, description, visibility, updated_at, parent_id, owner_id, is_personal, is_root, member_access)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     teamId,
@@ -277,7 +332,9 @@ router.post('/', authMiddleware, (req, res) => {
     now,
     parent_id,
     ownerId,
-    isPersonal
+    isPersonal,
+    isRootFlag && !parent_id ? 1 : 0,
+    effectiveMemberAccess
   );
 
   const allowed =
@@ -304,14 +361,24 @@ router.put('/:spaceId', authMiddleware, (req, res) => {
     return;
   }
 
-  const { name, description, visibility, allowedUserIds, allowedTeams } = req.body as {
+  const { name, description, visibility, allowedUserIds, allowedTeams, isRoot, memberAccess } = req.body as {
     name?: string;
     description?: string;
     visibility?: Visibility;
     allowedUserIds?: string[];
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
+    isRoot?: boolean;
+    memberAccess?: SpaceMemberAccess;
   };
-  if (!name?.trim() && description === undefined && visibility === undefined && allowedUserIds === undefined && allowedTeams === undefined) {
+  if (
+    !name?.trim() &&
+    description === undefined &&
+    visibility === undefined &&
+    allowedUserIds === undefined &&
+    allowedTeams === undefined &&
+    isRoot === undefined &&
+    memberAccess === undefined
+  ) {
     res.status(400).json({ error: '缺少要更新的字段' });
     return;
   }
@@ -332,6 +399,21 @@ router.put('/:spaceId', authMiddleware, (req, res) => {
   }
   if (allowedTeams !== undefined) {
     setAllowedTeams(space.id, allowedTeams.filter((item) => item.teamId !== space.teamId));
+  }
+  if (isRoot !== undefined) {
+    // 手动配置是否为根空间（管理员/创建者）。设为根时不能同时有父级。
+    if (isRoot && space.parentId) {
+      res.status(400).json({ error: '该空间已有父空间，请先迁移为顶级空间再设为根空间' });
+      return;
+    }
+    db.prepare('UPDATE spaces SET is_root = ? WHERE id = ?').run(isRoot ? 1 : 0, space.id);
+  }
+  if (memberAccess !== undefined) {
+    // 团队成员写权限：editor=可编辑 / viewer=只读
+    db.prepare('UPDATE spaces SET member_access = ? WHERE id = ?').run(
+      memberAccess === 'viewer' ? 'viewer' : 'editor',
+      space.id
+    );
   }
   db.prepare('UPDATE spaces SET updated_at = ? WHERE id = ?').run(
     new Date().toISOString().slice(0, 10),
@@ -356,23 +438,96 @@ router.delete('/:spaceId', authMiddleware, (req, res) => {
     return;
   }
 
-  const childCount = db
-    .prepare('SELECT COUNT(*) as c FROM spaces WHERE parent_id = ?')
-    .get(space.id) as { c: number };
-  if (childCount.c > 0) {
-    res.status(400).json({ error: '请先删除该空间下的所有子空间' });
+  // 级联删除：空间本身 + 全部后代子空间 + 各空间内全部文档（含子文档）。
+  // 外键已开启 ON DELETE CASCADE，删 space 行会连带清掉 page 相关子表数据。
+  const result = deleteSpaceCascade(space.id);
+  res.json({
+    ok: true,
+    deletedSpaces: result.spaceIds.length,
+    deletedPages: result.pageIds.length,
+  });
+});
+
+/** 迁移成根空间：当前空间脱离父级，整棵子空间树随之下移，成为独立根知识库 */
+router.post('/:spaceId/make-root', authMiddleware, (req, res) => {
+  const row = getSpaceRow(req.params.spaceId);
+  if (!row) {
+    res.status(404).json({ error: '空间不存在' });
     return;
   }
-  const pageCount = db
-    .prepare('SELECT COUNT(*) as c FROM pages WHERE space_id = ?')
-    .get(space.id) as { c: number };
-  if (pageCount.c > 0) {
-    res.status(400).json({ error: '请先删除该空间下的所有文档' });
+  const space = mapSpace(row);
+  const userId = req.user!.id;
+  if (!canManageSpace(space, userId)) {
+    res.status(403).json({ error: '仅管理员或空间创建者可迁移空间' });
+    return;
+  }
+  if (!space.parentId) {
+    res.status(400).json({ error: '该空间已是顶级空间' });
     return;
   }
 
-  db.prepare('DELETE FROM spaces WHERE id = ?').run(space.id);
-  res.json({ ok: true });
+  const oldRoot = rootOfSpace(space);
+  db.prepare('UPDATE spaces SET parent_id = NULL, is_root = 1, updated_at = ? WHERE id = ?').run(
+    new Date().toISOString().slice(0, 10),
+    space.id
+  );
+  invalidateCatalogAfterMove(space.id);
+  res.json({ space: mapSpace(getSpaceRow(space.id) as Parameters<typeof mapSpace>[0]), detachedFrom: oldRoot?.id ?? null });
+});
+
+/** 迁移至空间：把当前空间（连同其全部子空间与文档）移动到另一个空间之下 */
+router.post('/:spaceId/move', authMiddleware, (req, res) => {
+  const { targetSpaceId = null } = req.body as { targetSpaceId?: string | null };
+  const row = getSpaceRow(req.params.spaceId);
+  if (!row) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(row);
+  const userId = req.user!.id;
+  if (!canManageSpace(space, userId)) {
+    res.status(403).json({ error: '仅管理员或空间创建者可迁移空间' });
+    return;
+  }
+
+  let targetParentId: string | null = null;
+  if (targetSpaceId && targetSpaceId.trim()) {
+    const targetRow = getSpaceRow(targetSpaceId.trim());
+    if (!targetRow) {
+      res.status(404).json({ error: '目标空间不存在' });
+      return;
+    }
+    const target = mapSpace(targetRow);
+    if (!canManageSpace(target, userId)) {
+      res.status(403).json({ error: '无权管理目标空间' });
+      return;
+    }
+    // 防环：目标空间不能是自身或自己的后代
+    if (target.id === space.id) {
+      res.status(400).json({ error: '不能迁移到自身' });
+      return;
+    }
+    if (collectSpaceSubtreeIds(space.id).includes(target.id)) {
+      res.status(400).json({ error: '不能迁移到自己的子空间下' });
+      return;
+    }
+    targetParentId = target.id;
+  } else if (!isPlatformAdmin(userId)) {
+    res.status(403).json({ error: '仅平台管理员可迁移为顶级空间（可用「迁移成根空间」）' });
+    return;
+  }
+
+  const wasRoot = Boolean(space.isRoot);
+  db.prepare('UPDATE spaces SET parent_id = ?, is_root = 0, updated_at = ? WHERE id = ?').run(
+    targetParentId,
+    new Date().toISOString().slice(0, 10),
+    space.id
+  );
+  invalidateCatalogAfterMove(space.id);
+  res.json({
+    space: mapSpace(getSpaceRow(space.id) as Parameters<typeof mapSpace>[0]),
+    wasRoot,
+  });
 });
 
 export default router;

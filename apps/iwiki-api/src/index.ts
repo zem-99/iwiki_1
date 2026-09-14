@@ -28,6 +28,7 @@ import { oauthConfig } from './config/oauth.js';
 import { runCollabMaintenance } from './services/collab/maintenance.js';
 import { countStaleChunks } from './services/rag-index.js';
 import { isRagVectorConfigured } from './services/rag-settings.js';
+import { migrateLegacySecrets } from './services/secret-migration.js';
 import { ensureCodeWikiSpace } from './services/code-wiki-space.js';
 import { backfillCodeWikiSubSpaces } from './services/code-wiki.js';
 import { startCodeWikiWorker } from './services/code-wiki-queue.js';
@@ -57,6 +58,8 @@ ensureBootstrapAdmins();
 ensureDefaultTeam();
 ensureCodeWikiSpace();
 backfillCodeWikiSubSpaces();
+// 把 .env / 明文密钥一次性迁移为数据库 SM4 密文（幂等）
+migrateLegacySecrets();
 startCodeWikiWorker();
 
 // 创建Express应用

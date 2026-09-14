@@ -4,12 +4,14 @@ import {
   getSpaceRow,
   mapPage,
   mapSpace,
+  normalizeTeamGrants,
   recordPageEditors,
+  setAllowedPageTeams,
   setAllowedUsers,
   withCreatorAllowed,
 } from '../permission.js';
 import { indexPageAsync } from '../rag-index.js';
-import type { Visibility } from '../../types.js';
+import type { SpaceAccessRole, Visibility } from '../../types.js';
 import { deleteConflictDraft, getConflictDraft, saveConflictDraft } from './conflict-draft.js';
 import { acquireEditLock, refreshEditLock, type LockInfo } from './edit-lock.js';
 import { hasConflictMarkers, threeWayMerge } from './merge-service.js';
@@ -17,6 +19,7 @@ import { normalizeMarkdownContent } from '../markdown-normalize.js';
 import { ensureInitialRevision, appendRevision } from './revision-writer.js';
 import { getLatestRevNo, getLatestPageText, loadRevisionText } from './revision-loader.js';
 import { enqueueWrite } from './write-queue.js';
+import { setPublished } from '../page-state.js';
 import { MAX_LINES } from './types.js';
 import { searchEngine } from '../search/search-index.js';
 
@@ -67,6 +70,7 @@ export type SavePageInput = {
   title?: string;
   visibility?: Visibility;
   allowedUserIds?: string[];
+  allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
   editorUserIds?: string[];
   editorMode?: 'rich' | 'markdown';
 };
@@ -149,6 +153,11 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       setAllowedUsers('page', input.pageId, allowed);
     }
 
+    // 文档级用户组授权：显式传入才覆盖（保持「不传即不动」的语义）
+    if (input.allowedTeams !== undefined) {
+      setAllowedPageTeams(input.pageId, normalizeTeamGrants(input.allowedTeams));
+    }
+
     if (input.editorMode === 'rich' || input.editorMode === 'markdown') {
       db.prepare('UPDATE pages SET editor_mode = ? WHERE id = ?').run(
         input.editorMode,
@@ -161,6 +170,8 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       input.pageId,
       input.userId
     );
+    // 协同保存即正式发布：新建的未发布草稿在第一次保存后对可见性允许的用户可见
+    setPublished(input.pageId, true);
 
     const updated = mapPage(
       db.prepare('SELECT * FROM pages WHERE id = ?').get(input.pageId) as Parameters<
@@ -184,7 +195,12 @@ export function resolveConflictSave(
   userId: string,
   userRole: string | undefined,
   finalContent: string,
-  meta?: { title?: string; visibility?: Visibility; allowedUserIds?: string[] }
+  meta?: {
+    title?: string;
+    visibility?: Visibility;
+    allowedUserIds?: string[];
+    allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
+  }
 ): Promise<{ code: 0; msg: string; newRevNo: number; page: ReturnType<typeof mapPage> }> {
   return enqueueWrite(() => {
     assertEditable(pageId, userId, userRole);
@@ -208,8 +224,13 @@ export function resolveConflictSave(
       setAllowedUsers('page', pageId, allowed);
     }
 
+    if (meta?.allowedTeams !== undefined) {
+      setAllowedPageTeams(pageId, normalizeTeamGrants(meta.allowedTeams));
+    }
+
     recordPageEditors(pageId, page.editorId, userId);
     db.prepare('DELETE FROM page_drafts WHERE page_id = ? AND user_id = ?').run(pageId, userId);
+    setPublished(pageId, true);
 
     const updated = mapPage(
       db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as Parameters<typeof mapPage>[0]

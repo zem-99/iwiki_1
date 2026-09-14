@@ -3,6 +3,11 @@ export type TeamMemberRole = 'owner' | 'admin' | 'member';
 export type SpaceAccessRole = 'viewer' | 'editor';
 export type RequestStatus = 'pending' | 'approved' | 'rejected';
 
+/** open=免审批直接加入；approval=需管理员审批；closed=仅管理员添加 */
+export type TeamJoinMode = 'open' | 'approval' | 'closed';
+/** 团队成员（role=member）在空间内的写权限 */
+export type SpaceMemberAccess = 'viewer' | 'editor';
+
 export interface User {
   id: string;
   name: string;
@@ -21,6 +26,41 @@ export interface Team {
   updatedAt?: string;
   myRole?: TeamMemberRole;
   memberCount?: number;
+  /** 加入模式，缺省视为 approval */
+  joinMode?: TeamJoinMode;
+}
+
+/** 邀请码（可指定角色、有效期、使用次数） */
+export interface TeamInvite {
+  code: string;
+  teamId: string;
+  teamName?: string;
+  role: TeamMemberRole;
+  createdBy: string;
+  createdByName?: string;
+  createdAt: string;
+  expiresAt?: string | null;
+  maxUses?: number | null;
+  usedCount: number;
+  revoked: boolean;
+  /** 是否已不可用（过期 / 用尽 / 已撤销） */
+  expired?: boolean;
+}
+
+/** 自助申请入组记录 */
+export interface TeamJoinRequest {
+  id: string;
+  teamId: string;
+  teamName?: string;
+  userId: string;
+  userName?: string;
+  userEmail?: string;
+  userAvatarUrl?: string;
+  message: string;
+  status: RequestStatus;
+  createdAt: string;
+  decidedAt?: string | null;
+  decidedBy?: string | null;
 }
 
 export interface DocumentTemplate {
@@ -47,6 +87,12 @@ export interface Space {
   ownerId?: string;
   isPersonal?: boolean;
   parentId?: string | null;
+  /** 根知识库：出现在知识库列表/首页；子空间不直接出现在根列表 */
+  isRoot?: boolean;
+  /** 团队成员（role=member）在该空间的写权限；缺省 editor */
+  memberAccess?: SpaceMemberAccess;
+  /** 当前用户可见的文档数（仅空间列表接口返回，避免前端拉整棵树统计） */
+  pageCount?: number;
 }
 
 export type EditorMode = 'rich' | 'markdown';
@@ -62,9 +108,13 @@ export interface Page {
   editorId: string;
   visibility: Visibility;
   allowedUserIds: string[];
+  /** 文档级用户组授权（组成员动态生效） */
+  allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
   editorUserIds?: string[];
   editors?: { id: string; name: string }[];
   viewCount: number;
+  /** 0=草稿（仅创建者/可编辑者可见），1=已发布。旧数据默认已发布 */
+  published?: boolean;
   /** rich=所见即所得；markdown=源码双栏 */
   editorMode?: EditorMode;
 }

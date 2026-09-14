@@ -108,3 +108,19 @@ test('extractSnippet：单行超长文本（无换行）也能安全截断', () 
   assert.ok(snip.includes('关键词'));
   assert.ok(snip.length <= 170);
 });
+
+test('extractSnippet：保留原文大小写（索引建在原文上，不是小写副本）', () => {
+  const idx = buildLineIndex('The Gateway uses RetryPolicy=ExponentialBackoff for HTTP 504.');
+  const hits: AcHit[] = [{ keyword: 'gateway', start: 4, end: 11 }];
+  const snip = extractSnippet(idx, hits);
+  assert.equal(snip, 'The Gateway uses RetryPolicy=ExponentialBackoff for HTTP 504.');
+  assert.ok(!snip.includes('the gateway'));
+});
+
+test('extractSnippet：超长英文行截断后依旧保留大小写', () => {
+  const idx = buildLineIndex('x'.repeat(500) + 'API Gateway' + 'y'.repeat(500));
+  const hits: AcHit[] = [{ keyword: 'api', start: 500, end: 503 }];
+  const snip = extractSnippet(idx, hits);
+  assert.ok(snip.includes('API Gateway'));
+  assert.ok(snip.startsWith('…') && snip.endsWith('…'));
+});

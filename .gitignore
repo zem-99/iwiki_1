@@ -8,8 +8,8 @@ apps/iwiki-api/upload/
 apps/iwiki-api/.env
 deploy/split-out/
 
-# Hermes ±¾µØ¼Æ»®ÎÄµµ
+# Hermes æœ¬åœ°è®¡åˆ’æ–‡æ¡£
 .hermes/
 
-# ±¾µØÑÝÊ¾¸¨Öú£¨Îð²¿Êð£©
+# æœ¬åœ°æ¼”ç¤ºè¾…åŠ©ï¼ˆå‹¿éƒ¨ç½²ï¼‰
 apps/iwiki-web/public/demo-login.html

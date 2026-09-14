@@ -1,49 +1,134 @@
-/* iWiki — calm editorial minimal theme */
+/* =============================================================================
+ * iWiki — 企业级文档工作台主题
+ * -----------------------------------------------------------------------------
+ * 设计基准：飞书云文档的「克制、留白、层级清晰」
+ *   - 三栏结构：极窄图标导航（rail）+ 上下文侧栏 + 内容区
+ *   - 主色 #3370FF；中性灰阶 #1F2329 / #646A73 / #8F959E
+ *   - 字体：Inter（拉丁/数字）+ Noto Sans SC（中文），标题用 Plus Jakarta Sans
+ *     并带轻微斜体（italic）强调，兼顾工业化质感与辨识度
+ *   - 大面积留白、弱边框、阴影仅用于浮层
+ * ========================================================================== */
 
 :root {
-  --iwiki-radius: 0.5rem;
-  --iwiki-radius-lg: 0.75rem;
-  --iwiki-bg: #f8f9fb;
-  --iwiki-fg: #18181b;
-  --iwiki-fg-secondary: #52525b;
-  --iwiki-card: #ffffff;
-  --iwiki-muted: #f4f4f5;
-  --iwiki-muted-fg: #a1a1aa;
-  --iwiki-border: #e4e4e7;
-  --iwiki-border-subtle: #f0f0f3;
-  --iwiki-primary: #3b82f6;
-  --iwiki-primary-hover: #2563eb;
-  --iwiki-primary-soft: #eff6ff;
-  --iwiki-primary-fg: #ffffff;
-  --iwiki-ring: rgba(59, 130, 246, 0.28);
-  --iwiki-primary-border: rgba(59, 130, 246, 0.22);
-  --iwiki-primary-shadow: rgba(59, 130, 246, 0.25);
-  --iwiki-header-h: 3.25rem;
-  --iwiki-prose-width: 42rem;
-  --iwiki-sidebar-w: 15.5rem;
-  --iwiki-font: 'Noto Sans SC', 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-  --iwiki-font-sidebar: 'Noto Sans SC', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif;
-  --iwiki-mono: 'JetBrains Mono', ui-monospace, monospace;
-  --iwiki-shadow-xs: 0 1px 2px rgba(24, 24, 27, 0.04);
-  --iwiki-shadow-sm: 0 1px 3px rgba(24, 24, 27, 0.06), 0 1px 2px rgba(24, 24, 27, 0.04);
-  --iwiki-shadow-md: 0 4px 12px rgba(24, 24, 27, 0.06);
-  --iwiki-shadow-lg: 0 8px 30px rgba(24, 24, 27, 0.08);
-  --iwiki-ease: cubic-bezier(0.4, 0, 0.2, 1);
-  --iwiki-duration: 0.18s;
+  /* 圆角 */
+  --iwiki-radius-sm: 4px;
+  --iwiki-radius: 6px;
+  --iwiki-radius-lg: 10px;
+  --iwiki-radius-xl: 14px;
 
+  /* 中性色阶 */
+  --iwiki-bg: #f5f6f7;
+  --iwiki-bg-workspace: #f5f6f7;
+  --iwiki-fg: #1f2329;
+  --iwiki-fg-secondary: #646a73;
+  --iwiki-card: #ffffff;
+  --iwiki-muted: #f2f3f5;
+  --iwiki-muted-hover: #f5f6f7;
+  --iwiki-muted-fg: #8f959e;
+  --iwiki-border: #dee0e3;
+  --iwiki-border-subtle: #eff0f1;
+  --iwiki-border-strong: #d0d3d6;
+
+  /* 主色（飞书蓝） */
+  --iwiki-primary: #3370ff;
+  --iwiki-primary-hover: #245bdb;
+  --iwiki-primary-active: #1a4bc4;
+  --iwiki-primary-soft: #eef3ff;
+  --iwiki-primary-soft-hover: #e1eaff;
+  --iwiki-primary-fg: #ffffff;
+  --iwiki-ring: rgba(51, 112, 255, 0.18);
+  --iwiki-primary-border: rgba(51, 112, 255, 0.24);
+  --iwiki-primary-shadow: rgba(51, 112, 255, 0.2);
+
+  /* 语义色 */
+  --iwiki-success: #34c724;
+  --iwiki-warning: #ff8800;
+  --iwiki-danger: #f54a45;
+
+  /* 尺寸 */
+  --iwiki-rail-w: 3.5rem;
+  --iwiki-header-h: 3.25rem;
+  --iwiki-prose-width: 60rem;
+  --iwiki-sidebar-w: 16rem;
+  --iwiki-content-max: 60rem;
+  /* 移动端底部标签栏占位高度（无标签栏时为 0，由 .iwiki-app--tabbar 覆盖） */
+  --iwiki-tabbar-h: 0px;
+  /* 列表型页面（首页 / 管理后台）：铺满可用宽度，避免两侧大片留白 */
+  --iwiki-content-wide: 84rem;
+
+  /* 兼容旧引用 */
+  --iwiki-surface: var(--iwiki-card);
+  --iwiki-text-muted: var(--iwiki-muted-fg);
+  --iwiki-bg-hover: var(--iwiki-muted);
+
+  /* 字体：Inter（拉丁/数字，自托管）+ 系统中文字体；标题用 Plus Jakarta Sans */
+  --iwiki-font: 'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Hiragino Sans GB',
+    'Noto Sans SC', 'Microsoft YaHei', 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif;
+  --iwiki-font-display: 'Plus Jakarta Sans', 'Inter', -apple-system, BlinkMacSystemFont,
+    'PingFang SC', 'Noto Sans SC', 'Microsoft YaHei', sans-serif;
+  --iwiki-font-sidebar: var(--iwiki-font);
+  --iwiki-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
+}
+
+/* ---- 用户字体偏好（个人主页可选，挂 html[data-font-pref]）----
+ * 只替换正文字体栈；标题仍走 display 栈，保持品牌一致性。
+ * 楷体/宋体档 latin 一并切换为对应中文字体内置字形，避免中西混排突兀。 */
+html[data-font-pref='yahei'] {
+  --iwiki-font: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Inter', sans-serif;
+}
+html[data-font-pref='kai'] {
+  --iwiki-font: 'Kaiti SC', 'STKaiti', KaiTi, '楷体', 'Noto Serif CJK SC', 'Inter', serif;
+  --iwiki-font-sidebar: var(--iwiki-font);
+}
+html[data-font-pref='song'] {
+  --iwiki-font: 'Songti SC', 'STSong', SimSun, '宋体', 'Noto Serif CJK SC', Georgia, serif;
+  --iwiki-font-sidebar: var(--iwiki-font);
+}
+html[data-font-pref='hei'] {
+  --iwiki-font: 'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei',
+    'Inter', sans-serif;
+}
+
+:root {
+  /* 阴影：仅用于浮层 */
+  --iwiki-shadow-xs: 0 1px 2px rgba(31, 35, 41, 0.04);
+  --iwiki-shadow-sm: 0 2px 8px rgba(31, 35, 41, 0.08);
+  --iwiki-shadow-md: 0 4px 16px rgba(31, 35, 41, 0.1);
+  --iwiki-shadow-lg: 0 8px 32px rgba(31, 35, 41, 0.14);
+
+  --iwiki-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --iwiki-duration: 0.16s;
+
+  /* ---- 映射到 @sse/ui 组件库令牌 ---- */
   --sl-bg-base: var(--iwiki-bg);
   --sl-bg-surface: var(--iwiki-card);
   --sl-bg-muted: var(--iwiki-muted);
-  --sl-bg-sidebar: #ffffff;
+  --sl-bg-sidebar: var(--iwiki-card);
   --sl-text-primary: var(--iwiki-fg);
   --sl-text-secondary: var(--iwiki-fg-secondary);
   --sl-border: var(--iwiki-border);
+  --sl-border-strong: var(--iwiki-border-strong);
+  --sl-primary-50: #f0f5ff;
+  --sl-primary-100: var(--iwiki-primary-soft);
   --sl-primary-500: var(--iwiki-primary);
   --sl-primary-600: var(--iwiki-primary-hover);
-  --sl-primary-100: var(--iwiki-primary-soft);
+  --sl-primary-700: var(--iwiki-primary-active);
   --sl-accent-wiki: var(--iwiki-primary);
+  --sl-success: var(--iwiki-success);
+  --sl-warning: var(--iwiki-warning);
+  --sl-error: var(--iwiki-danger);
+  --sl-info: var(--iwiki-primary);
+  --sl-radius-sm: var(--iwiki-radius-sm);
   --sl-radius-md: var(--iwiki-radius);
   --sl-radius-lg: var(--iwiki-radius-lg);
+  --sl-radius-xl: var(--iwiki-radius-xl);
+  --sl-shadow-sm: var(--iwiki-shadow-xs);
+  --sl-shadow-md: var(--iwiki-shadow-sm);
+  --sl-shadow-lg: var(--iwiki-shadow-md);
+  --sl-font-sans: var(--iwiki-font);
+  --sl-font-mono: var(--iwiki-mono);
+  --sl-sidebar-width: var(--iwiki-sidebar-w);
+  --sl-topbar-height: var(--iwiki-header-h);
 }
 
 *, *::before, *::after { box-sizing: border-box; }
@@ -51,29 +136,37 @@
 html, body {
   margin: 0;
   font-family: var(--iwiki-font);
+  font-size: 14px;
   background: var(--iwiki-bg);
   color: var(--iwiki-fg);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: 'cv05' 1, 'ss01' 1;
 }
 
 ::selection {
   background: var(--iwiki-primary-soft);
-  color: var(--iwiki-primary);
+  color: var(--iwiki-primary-active);
 }
 
 :focus-visible {
   outline: 2px solid var(--iwiki-primary);
-  outline-offset: 2px;
+  outline-offset: 1px;
 }
 
-::-webkit-scrollbar { width: 6px; height: 6px; }
+::-webkit-scrollbar { width: 8px; height: 8px; }
 ::-webkit-scrollbar-track { background: transparent; }
-::-webkit-scrollbar-thumb { background: var(--iwiki-border); border-radius: 99px; }
-::-webkit-scrollbar-thumb:hover { background: var(--iwiki-muted-fg); }
+::-webkit-scrollbar-thumb {
+  background: rgba(31, 35, 41, 0.14);
+  border-radius: 99px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+::-webkit-scrollbar-thumb:hover { background: rgba(31, 35, 41, 0.28); background-clip: content-box; }
 
 @keyframes iwiki-fade-up {
-  from { opacity: 0; transform: translateY(10px); }
+  from { opacity: 0; transform: translateY(6px); }
   to { opacity: 1; transform: translateY(0); }
 }
 
@@ -89,78 +182,110 @@ html, body {
   }
 }
 
-/* layout */
+/* 移动端底部标签栏可见时，给浮层/正文让出高度。
+ * 自定义属性会被子树继承，因此 AiChatPanel 等子组件也能读到。 */
+@media (max-width: 900px) {
+  .iwiki-app--tabbar {
+    --iwiki-tabbar-h: calc(3rem + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ---------------------------------------------------------------- layout */
 .iwiki-container {
   width: 100%;
-  max-width: 68rem;
+  max-width: var(--iwiki-content-max);
   margin: 0 auto;
-  padding: 0 1.25rem;
+  padding: 0 1.5rem;
 }
 
-.iwiki-container--narrow {
-  max-width: 40rem;
+.iwiki-container--narrow { max-width: 40rem; }
+
+/* 宽屏容器：列表/管理类页面铺满可用宽度（对标飞书表格的横向利用率） */
+.iwiki-container--wide {
+  max-width: var(--iwiki-content-wide);
+  padding: 0 1.75rem;
 }
 
-.iwiki-animate-in {
-  animation: iwiki-fade-up 0.45s var(--iwiki-ease) forwards;
-}
+.iwiki-animate-in { animation: iwiki-fade-up 0.24s var(--iwiki-ease) forwards; }
 
-/* surfaces */
+/* --------------------------------------------------------------- surfaces */
 .iwiki-surface {
   background: var(--iwiki-card);
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: var(--iwiki-radius-lg);
-  box-shadow: var(--iwiki-shadow-xs);
 }
 
 .iwiki-section-label {
-  font-size: 0.6875rem;
+  font-size: 0.8125rem;
   font-weight: 600;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--iwiki-muted-fg);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--iwiki-fg);
   margin: 0 0 0.625rem;
 }
 
-/* search bar */
+/* 页面标题（工业化改造：Plus Jakarta Sans + 轻微斜体）
+ * font-synthesis: style —— 允许浏览器为中文合成斜体（中文字体无真斜体字面，
+ * 想让中文标题也倾斜必须开合成）；仍禁止合成粗体，标题自身就是 700。 */
+.iwiki-page-title {
+  font-family: var(--iwiki-font-display);
+  font-size: 1.5rem;
+  font-weight: 700;
+  font-style: italic;
+  font-synthesis: style;
+  letter-spacing: -0.025em;
+  color: var(--iwiki-fg);
+  margin: 0;
+}
+
+.iwiki-eyebrow {
+  margin: 0 0 0.375rem;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  font-style: italic;
+  font-synthesis: style;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--iwiki-muted-fg);
+}
+
+/* ------------------------------------------------------------ search bar */
 .iwiki-search {
   display: flex;
   align-items: center;
-  gap: 0.75rem;
-  padding: 0.625rem 0.625rem 0.625rem 1rem;
-  background: var(--iwiki-card);
-  border: 1px solid var(--iwiki-border-subtle);
-  border-radius: var(--iwiki-radius-lg);
-  box-shadow: var(--iwiki-shadow-sm);
-  transition: border-color var(--iwiki-duration) var(--iwiki-ease),
+  gap: 0.5rem;
+  padding: 0 0.75rem;
+  height: 2.25rem;
+  background: var(--iwiki-muted);
+  border: 1px solid transparent;
+  border-radius: var(--iwiki-radius);
+  transition: background var(--iwiki-duration) var(--iwiki-ease),
+              border-color var(--iwiki-duration) var(--iwiki-ease),
               box-shadow var(--iwiki-duration) var(--iwiki-ease);
 }
 
 .iwiki-search:focus-within {
-  border-color: var(--iwiki-primary-border);
-  box-shadow: var(--iwiki-shadow-sm), 0 0 0 3px var(--iwiki-ring);
+  background: var(--iwiki-card);
+  border-color: var(--iwiki-primary);
+  box-shadow: 0 0 0 3px var(--iwiki-ring);
 }
 
-.iwiki-search__icon {
-  color: var(--iwiki-muted-fg);
-  flex-shrink: 0;
-}
+.iwiki-search__icon { color: var(--iwiki-muted-fg); flex-shrink: 0; }
 
 .iwiki-search__input {
   flex: 1;
+  min-width: 0;
   border: none;
   outline: none;
   font-family: inherit;
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   background: transparent;
   color: var(--iwiki-fg);
 }
 
-.iwiki-search__input::placeholder {
-  color: var(--iwiki-muted-fg);
-}
+.iwiki-search__input::placeholder { color: var(--iwiki-muted-fg); }
 
-/* list rows */
+/* -------------------------------------------------------------- list rows */
 .iwiki-list {
   list-style: none;
   margin: 0;
@@ -169,24 +294,20 @@ html, body {
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: var(--iwiki-radius-lg);
   overflow: hidden;
-  box-shadow: var(--iwiki-shadow-xs);
 }
 
 .iwiki-list__item {
   display: flex;
   align-items: center;
-  gap: 0.875rem;
-  padding: 0.875rem 1rem;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem;
   border-bottom: 1px solid var(--iwiki-border-subtle);
   cursor: pointer;
   transition: background var(--iwiki-duration) var(--iwiki-ease);
 }
 
 .iwiki-list__item:last-child { border-bottom: none; }
-
-.iwiki-list__item:hover {
-  background: var(--iwiki-muted);
-}
+.iwiki-list__item:hover { background: var(--iwiki-muted-hover); }
 
 .iwiki-list__item:hover .iwiki-list__arrow {
   opacity: 1;
@@ -197,17 +318,14 @@ html, body {
 
 .iwiki-list__title {
   display: block;
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   font-weight: 500;
   color: var(--iwiki-fg);
   margin-bottom: 0.125rem;
   line-height: 1.4;
 }
 
-.iwiki-list__meta {
-  font-size: 0.75rem;
-  color: var(--iwiki-muted-fg);
-}
+.iwiki-list__meta { font-size: 0.75rem; color: var(--iwiki-muted-fg); }
 
 .iwiki-list__arrow {
   flex-shrink: 0;
@@ -227,53 +345,56 @@ html, body {
   flex-shrink: 0;
 }
 
-.iwiki-list__rank--hot {
-  color: var(--iwiki-primary);
-}
+.iwiki-list__rank--hot { color: var(--iwiki-primary); }
 
-/* prose */
+/* ----------------------------------------------------------------- prose */
 .iwiki-prose {
   max-width: var(--iwiki-prose-width);
-  line-height: 1.8;
-  font-size: 1rem;
-  color: var(--iwiki-fg-secondary);
+  line-height: 1.75;
+  font-size: 0.9375rem;
+  color: var(--iwiki-fg);
 }
 
 .iwiki-prose :deep(h1) {
-  font-size: 1.75rem;
+  font-family: var(--iwiki-font-display);
+  font-size: 1.625rem;
   font-weight: 700;
+  font-style: italic;
   margin: 0 0 1rem;
-  letter-spacing: -0.025em;
+  letter-spacing: -0.02em;
   color: var(--iwiki-fg);
-  line-height: 1.3;
+  line-height: 1.35;
 }
 
 .iwiki-prose :deep(h2) {
-  font-size: 1.375rem;
+  font-family: var(--iwiki-font-display);
+  font-style: italic;
+  font-synthesis: style;
+  font-size: 1.25rem;
   font-weight: 600;
-  margin: 2.25rem 0 0.75rem;
-  letter-spacing: -0.02em;
+  margin: 2rem 0 0.75rem;
   color: var(--iwiki-fg);
+  line-height: 1.4;
 }
 
 .iwiki-prose :deep(h3) {
-  font-size: 1.125rem;
+  font-size: 1.0625rem;
   font-weight: 600;
-  margin: 1.75rem 0 0.5rem;
+  margin: 1.5rem 0 0.5rem;
   color: var(--iwiki-fg);
 }
 
 .iwiki-prose :deep(h4) {
-  font-size: 1rem;
+  font-size: 0.9375rem;
   font-weight: 600;
-  margin: 1.35rem 0 0.45rem;
+  margin: 1.25rem 0 0.4rem;
   color: var(--iwiki-fg);
 }
 
 .iwiki-prose :deep(h5) {
-  font-size: 0.9375rem;
+  font-size: 0.875rem;
   font-weight: 600;
-  margin: 1.15rem 0 0.35rem;
+  margin: 1.1rem 0 0.35rem;
   color: var(--iwiki-fg-secondary);
 }
 
@@ -282,38 +403,37 @@ html, body {
   font-weight: 600;
   margin: 1rem 0 0.3rem;
   color: var(--iwiki-muted-fg);
-  letter-spacing: 0.03em;
-  text-transform: uppercase;
 }
 
-.iwiki-prose :deep(p) { margin: 0 0 1.125rem; }
-.iwiki-prose :deep(ul) { padding-left: 1.375rem; margin: 0 0 1.125rem; }
-.iwiki-prose :deep(li) { margin-bottom: 0.375rem; }
+.iwiki-prose :deep(p) { margin: 0 0 1rem; }
+.iwiki-prose :deep(ul) { padding-left: 1.5rem; margin: 0 0 1rem; }
+.iwiki-prose :deep(ol) { padding-left: 1.5rem; margin: 0 0 1rem; }
+.iwiki-prose :deep(li) { margin-bottom: 0.25rem; }
 
 .iwiki-prose :deep(code) {
   font-family: var(--iwiki-mono);
   font-size: 0.85em;
   background: var(--iwiki-muted);
-  padding: 0.15em 0.4em;
-  border-radius: 0.25rem;
+  padding: 0.15em 0.35em;
+  border-radius: var(--iwiki-radius-sm);
   color: var(--iwiki-fg);
 }
 
 /* 交给 SlMarkdownView 的代码块 / 图表样式，避免浅色 pre 盖住 */
 .iwiki-prose :deep(.sl-md-codeblock pre),
 .iwiki-prose :deep(.sl-markdown pre) {
-  background: #0f172a;
-  color: #cbd5e1;
+  background: #1f2329;
+  color: #d5d8dc;
   border: 0;
 }
 
 .iwiki-prose :deep(pre) {
-  background: #fafafa;
+  background: #f7f8fa;
   color: var(--iwiki-fg);
-  padding: 1rem 1.125rem;
+  padding: 0.875rem 1rem;
   border-radius: var(--iwiki-radius);
   overflow: auto;
-  margin: 0 0 1.25rem;
+  margin: 0 0 1.125rem;
   border: 1px solid var(--iwiki-border-subtle);
   font-family: var(--iwiki-mono);
   font-size: 0.8125rem;
@@ -331,7 +451,7 @@ html, body {
 .iwiki-prose :deep(a:hover) { text-decoration: underline; }
 
 .iwiki-prose :deep(a.sl-md-wiki-link) {
-  border-bottom: 1px solid rgba(59, 130, 246, 0.3);
+  border-bottom: 1px solid var(--iwiki-primary-border);
   font-weight: 500;
 }
 .iwiki-prose :deep(a.sl-md-wiki-link:hover) {
@@ -340,18 +460,64 @@ html, body {
 }
 
 .iwiki-prose :deep(blockquote) {
-  border-left: 2px solid var(--iwiki-primary);
-  padding-left: 1rem;
-  margin: 0 0 1.125rem;
-  color: var(--iwiki-muted-fg);
-  font-style: italic;
+  border-left: 3px solid var(--iwiki-border-strong);
+  padding: 0.25rem 0 0.25rem 1rem;
+  margin: 0 0 1rem;
+  color: var(--iwiki-fg-secondary);
 }
 
-/* empty state */
+.iwiki-prose :deep(table) {
+  border-collapse: collapse;
+  margin: 0 0 1.125rem;
+  font-size: 0.875rem;
+}
+.iwiki-prose :deep(th),
+.iwiki-prose :deep(td) {
+  border: 1px solid var(--iwiki-border-subtle);
+  padding: 0.5rem 0.75rem;
+  text-align: left;
+}
+.iwiki-prose :deep(th) {
+  background: var(--iwiki-muted);
+  font-weight: 600;
+}
+.iwiki-prose :deep(hr) {
+  border: none;
+  border-top: 1px solid var(--iwiki-border-subtle);
+  margin: 1.75rem 0;
+}
+.iwiki-prose :deep(img) {
+  max-width: 100%;
+  border-radius: var(--iwiki-radius);
+}
+
+/* ------------------------------------------------------------ empty state */
 .iwiki-empty {
   font-size: 0.875rem;
   color: var(--iwiki-muted-fg);
   padding: 2rem 0;
   text-align: center;
   line-height: 1.6;
+}
+
+/* -------------------------------------------------- 组件库细粒度微调 */
+.sl-btn {
+  border-radius: var(--iwiki-radius);
+  font-weight: 500;
+}
+.sl-btn--primary {
+  background: var(--iwiki-primary);
+  box-shadow: none;
+}
+.sl-btn--primary:hover:not(:disabled) {
+  background: var(--iwiki-primary-hover);
+  box-shadow: none;
+}
+.sl-btn--secondary {
+  border-color: var(--iwiki-border);
+  color: var(--iwiki-fg);
+}
+.sl-btn--secondary:hover:not(:disabled) {
+  background: var(--iwiki-muted);
+  border-color: var(--iwiki-border-strong);
 }

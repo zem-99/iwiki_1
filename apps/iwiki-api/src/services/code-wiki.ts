@@ -349,6 +349,24 @@ export function backfillCodeWikiSubSpaces() {
       for (const pid of ids) upd.run(subId, pid);
     });
     tx(pageIds);
+    // 迁移后重写正文里指向旧父空间的链接（历史迁移只改了 space_id，没改正文）
+    const getContent = db.prepare('SELECT content FROM pages WHERE id = ?');
+    const getTargetSpace = db.prepare('SELECT space_id FROM pages WHERE id = ?');
+    // 正文改了必须一起刷 updated_at：搜索正文缓存按 updatedAt 判失效，
+    // 只改 content 不刷时间会让搜索结果长期返回迁移前的旧正文
+    const updContent = db.prepare('UPDATE pages SET content = ?, updated_at = ? WHERE id = ?');
+    for (const pid of pageIds) {
+      const c = getContent.get(pid) as { content: string } | undefined;
+      if (!c?.content) continue;
+      const fixed = c.content.replace(
+        /\/space\/space-code-wiki\/page\/([A-Za-z0-9_-]+)/g,
+        (whole: string, tpid: string) => {
+          const t = getTargetSpace.get(tpid) as { space_id: string } | undefined;
+          return t ? `/space/${t.space_id}/page/${tpid}` : whole;
+        }
+      );
+      if (fixed !== c.content) updContent.run(fixed, new Date().toISOString(), pid);
+    }
     db.prepare('UPDATE code_wikis SET wiki_space_id = ? WHERE id = ?').run(subId, row.id);
   }
 }

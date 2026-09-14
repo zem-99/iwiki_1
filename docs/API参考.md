@@ -57,6 +57,7 @@
 | PUT | `/api/pages/:id` | 直接更新正式版（兼容 / 管理） |
 | DELETE | `/api/pages/:id` | 删除（创建者） |
 | GET | `/api/pages/search?q=` | 全文搜索（AC 引擎：带行号/片段/命中数，见 §4.1） |
+| GET | `/api/pages/:id/content-chunk?chunkIndex=N` | 超长文档分块读取（500 行/块，见 §4.3） |
 | GET | `/api/pages/hot` | 热榜 |
 | GET | `/api/pages/recent` | 最近阅读 |
 | POST | `/api/pages/:id/view` | 记录浏览 |
@@ -67,6 +68,11 @@
 `GET /api/pages/search?q=部署 nginx 网关` 返回瘦身结果（**不含全文 content**），
 关键词按「英文词元 + 中文整段」切分，多词为 AND 语义（每词至少命中标题或正文之一）：
 
+查询参数：`q`（关键词，可为空）、`spaceId`（含其全部后代子空间）、`authorId`、
+`from` / `to`（ISO 时间）。响应顶层另有 `authors`（作者下拉候选：只受「权限 + 空间范围」
+影响，与关键词/作者/时间无关，保证下拉稳定）。`q` 为空时返回**同一形状**的浏览列表
+（按 `updatedAt` 倒序、最多 50 篇，`matches` 为空），前端结果列表只需处理一种结构。
+
 ```jsonc
 {
   "pages": [
@@ -76,24 +82,33 @@
       "title": "网关设计规范",
       "score": 2000,                  // 标题全等1000/词 +500/词 + 正文5×命中数(≤200)
       "matchCount": 12,               // 正文命中总次数
-      "matches": [                    // 展示样本（每页≤5，多词轮转配额）
+      "updatedAt": "2026-09-09T07:27:42.000Z", // 结果行展示更新时间 / 空词浏览排序
+      "matches": [                    // 展示样本（每页≤5，多词轮转配额，按行号升序）
         {
           "keyword": "网关",
           "line": 3,                  // 1-based 行号
           "col": 10,                  // 1-based 列号（按码点，emoji 不劈开）
-          "snippet": "本文描述 api 网关的超时与重试策略。" // 命中行片段，超长带省略号
+          "snippet": "本文描述 API 网关的超时与重试策略。" // 命中行片段，超长带省略号
         }
       ]
     }
-  ]
+  ],
+  "authors": [{ "id": "user-xxx", "name": "演示管理员" }]   // 空间/作者筛选的下拉候选
 }
 ```
 
 实现位于 `apps/iwiki-api/src/services/search/`（Aho–Corasick 自动机一次扫描定位
 全部关键词；正文 LRU 缓存按 `updatedAt` 失效，保存/删除钩子热更新）。
-性能基准：100 万码点 × 20 关键词单次扫描 ≈ 42ms（`bench.ts` 可复现）。
+
+**性能的两层数字（别混用）**：`bench.ts` 量的 100 万码点 × 20 关键词 **纯 AC 扫描**中位 20~45ms（随机器浮动），
+这是**引擎内核**的耗时；`GET /pages/search` 的**端到端**耗时更高——每次要先把权限内候选的正文
+读出、建行索引再扫描（12 万行 / 4.6MB 的库实测约 240~450ms）。当前规模上限在这一层：
+候选集是「全量可见文档的正文」，没有倒排索引；库再大需要下沉到 DB 预筛或换检索方案。
+
 前端消费：搜索结果 snippet `<mark>` 高亮；阅读页经 `?q=` 参数做文档内高亮
 （`SlMarkdownView` 的 `highlight-terms` props）并滚动定位首个命中。
+前端入口：顶栏内嵌搜索面板（`WikiInlineSearch`，预览 + 跳转）与全文搜索页
+（路由 `search`，`/search?q=…`，带空间/作者/时间筛选）。
 
 ### 4.2 用户组与团队空间
 
@@ -123,6 +138,33 @@
 ```
 
 用户组角色为 `owner/admin/member`；额外空间授权为 `viewer/editor`。权限以后端判断为准，前端隐藏按钮不作为安全措施。
+
+### 4.3 超长文档分块读取（流式阅读）
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/pages/:pageId/content-chunk?chunkIndex=N` | 按 500 行/块读取正文（题目4「无感加载」的取数层） |
+
+权限语义与 `GET /api/pages/:pageId` **完全一致**（同一 `canViewPage`：404 文档不存在 / 403 无权查看）。
+`chunkIndex` 越界、负数或非数字都会被夹紧到 `[0, chunkCount-1]`。
+
+```jsonc
+{
+  "pageId": "p_abc123",
+  "chunkIndex": 0,
+  "chunkCount": 241,      // 总块数（前端据此渲染进度与预取调度）
+  "totalLines": 120483,   // 总行数
+  "linesInChunk": 500,    // 本块行数（末块可能更少）
+  "content": "…",         // 本块正文（markdown 原文，未渲染）
+  "updatedAt": "…",
+  "chunkLines": 500       // 块大小，前端不必猜
+}
+```
+
+**PoC 边界（生产化前需补）**：块按「行数」切而非按字节，极端长行时单块仍可能偏大；
+正文全量存在 DB 一行里，读任意一块仍会整体出列一次（12 万行实测每次出库 4.6MB、约 60ms，
+读完整篇约 1.1GB 数据搬运）——真正的流式需要落块表或换存储。
+前端阅读页为 `/space/:sid/page/:pid/stream`；常规阅读页对超长文档会显示「流式阅读」入口。
 
 ---
 
@@ -377,6 +419,7 @@ AI 助手使用指南（含 curl / PowerShell 示例、协作保存 409 冲突�
 
 | 版本 | 日期 | 说明 |
 |------|------|------|
+| v3.4 | 2026-09-14 | 全文搜索改为 AC 自动机引擎（行号/片段/命中数 + 空间/作者/时间筛选）；新增超长文档分块读取；全文搜索页接上路由 |
 | v3.3 | 2026-07-25 | CodeWiki 拉取不再依赖本机 git；git-credentials 管理接口 |
 | v3.2 | 2026-07-23 | 新增 CodeWiki API |
 | v3.1 | 2026-07-11 | 新增 API Token 与开放 API Skill 文档 |

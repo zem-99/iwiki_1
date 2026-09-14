@@ -8,13 +8,29 @@ import {
   getSpaceRow,
   mapPage,
   mapSpace,
+  normalizeTeamGrants,
   recordPageEditors,
+  setAllowedPageTeams,
   setAllowedUsers,
   withCreatorAllowed,
 } from '../services/permission.js';
+import { setPublished } from '../services/page-state.js';
 import type { Visibility } from '../types.js';
 
 const router = Router({ mergeParams: true });
+
+/** 容错解析草稿里的用户组授权 JSON（历史行可能为空/脏） */
+function safeParseTeams(raw?: string): { teamId: string; role: 'viewer' | 'editor' }[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return Array.isArray(parsed)
+      ? (parsed as { teamId: string; role: 'viewer' | 'editor' }[])
+      : [];
+  } catch {
+    return [];
+  }
+}
 
 function getPageOr403(pageId: string, userId: string, userRole?: string) {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
@@ -47,6 +63,7 @@ router.get('/:pageId/draft', authMiddleware, (req, res) => {
         content: string;
         visibility: Visibility;
         allowed_user_ids: string;
+        allowed_teams?: string;
         updated_at: string;
       }
     | undefined;
@@ -62,6 +79,7 @@ router.get('/:pageId/draft', authMiddleware, (req, res) => {
       content: draft.content,
       visibility: draft.visibility,
       allowedUserIds: JSON.parse(draft.allowed_user_ids) as string[],
+      allowedTeams: safeParseTeams(draft.allowed_teams),
       updatedAt: draft.updated_at,
     },
   });
@@ -73,21 +91,23 @@ router.put('/:pageId/draft', authMiddleware, (req, res) => {
     res.status(check.status).json({ error: check.error });
     return;
   }
-  const { title, content, visibility, allowedUserIds = [] } = req.body as {
+  const { title, content, visibility, allowedUserIds = [], allowedTeams = [] } = req.body as {
     title: string;
     content: string;
     visibility: Visibility;
     allowedUserIds?: string[];
+    allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
   };
   const now = new Date().toISOString();
   db.prepare(`
-    INSERT INTO page_drafts (page_id, user_id, title, content, visibility, allowed_user_ids, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO page_drafts (page_id, user_id, title, content, visibility, allowed_user_ids, allowed_teams, updated_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(page_id, user_id) DO UPDATE SET
       title = excluded.title,
       content = excluded.content,
       visibility = excluded.visibility,
       allowed_user_ids = excluded.allowed_user_ids,
+      allowed_teams = excluded.allowed_teams,
       updated_at = excluded.updated_at
   `).run(
     req.params.pageId,
@@ -96,6 +116,7 @@ router.put('/:pageId/draft', authMiddleware, (req, res) => {
     content,
     visibility,
     JSON.stringify(allowedUserIds),
+    JSON.stringify(normalizeTeamGrants(allowedTeams)),
     now
   );
   res.json({ ok: true, updatedAt: now });
@@ -115,6 +136,7 @@ router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
         content: string;
         visibility: Visibility;
         allowed_user_ids: string;
+        allowed_teams?: string;
       }
     | undefined;
 
@@ -123,6 +145,7 @@ router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
     content?: string;
     visibility?: Visibility;
     allowedUserIds?: string[];
+    allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
   };
 
   const title = body.title ?? draft?.title ?? check.page!.title;
@@ -136,6 +159,9 @@ router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
           body.allowedUserIds ??
             (draft ? (JSON.parse(draft.allowed_user_ids) as string[]) : check.page!.allowedUserIds)
         );
+  const teams = normalizeTeamGrants(
+    body.allowedTeams ?? safeParseTeams(draft?.allowed_teams)
+  );
 
   const now = new Date().toISOString().slice(0, 10);
   db.prepare(`
@@ -143,7 +169,10 @@ router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
     WHERE id = ?
   `).run(title, content, vis, now, req.params.pageId);
   setAllowedUsers('page', req.params.pageId, allowed);
+  setAllowedPageTeams(req.params.pageId, teams);
   recordPageEditors(req.params.pageId, check.page!.editorId, req.user!.id);
+  // 云草稿发布 = 正式发布：转为已发布并对允许的用户可见
+  setPublished(req.params.pageId, true);
   db.prepare('DELETE FROM page_drafts WHERE page_id = ? AND user_id = ?').run(
     req.params.pageId,
     req.user!.id

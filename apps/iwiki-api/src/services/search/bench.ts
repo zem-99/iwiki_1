@@ -47,7 +47,7 @@ const median = runs[Math.floor(runs.length / 2)]!;
 console.log(`AC search ×5（中位）         : ${median.toFixed(2)} ms  （命中 ${hitCount.toLocaleString()} 处）`);
 
 const t1 = performance.now();
-const idx = buildLineIndex(text.toLowerCase());
+const idx = buildLineIndex(text);
 console.log(`buildLineIndex               : ${(performance.now() - t1).toFixed(2)} ms（${idx.lineStartsCp.length.toLocaleString()} 行）`);
 
 const engine = new SearchEngine();

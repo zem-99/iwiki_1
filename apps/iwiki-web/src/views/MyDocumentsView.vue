@@ -14,10 +14,17 @@ const documents = computed(() => {
   const space = personalSpace.value;
   if (!space) return [];
   return wiki
-    .getPagesBySpaceRecursive(space.id)
-    .filter((page) => wiki.canViewPage(page))
+    .getChildPages(space.id, null)
+    .slice()
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 });
+
+/** 个人文档分页：默认只渲染一页，避免文档很多时整屏铺满 */
+const docPage = ref(1);
+const DOC_PAGE_SIZE = 10;
+const pagedDocuments = computed(() =>
+  documents.value.slice((docPage.value - 1) * DOC_PAGE_SIZE, docPage.value * DOC_PAGE_SIZE)
+);
 
 const recentDocuments = computed(() => documents.value.slice(0, 6));
 
@@ -42,7 +49,7 @@ onMounted(async () => {
   if (!space) return;
   loading.value = true;
   try {
-    await wiki.loadSpaceTree(space.id);
+    await wiki.ensureCatalog(space.id, null);
   } finally {
     loading.value = false;
   }
@@ -54,14 +61,11 @@ onMounted(async () => {
     <div class="my-docs__inner">
       <header class="my-docs__head">
         <div>
-          <p class="my-docs__eyebrow">个人空间</p>
-          <h1 class="my-docs__title">我的文档</h1>
+          <p class="iwiki-eyebrow">个人空间</p>
+          <h1 class="iwiki-page-title">我的文档</h1>
           <p class="my-docs__subtitle">这里只显示你的私人文档，不会混入团队空间内容。</p>
         </div>
         <div class="my-docs__actions">
-          <SlButton variant="secondary" size="sm" :disabled="starting" @click="createDocument('markdown')">
-            新建 Markdown
-          </SlButton>
           <SlButton size="sm" :disabled="starting" @click="createDocument('rich')">
             + 新建文档
           </SlButton>
@@ -96,7 +100,7 @@ onMounted(async () => {
 
           <div v-if="documents.length" class="my-docs__list iwiki-surface">
             <button
-              v-for="page in documents"
+              v-for="page in pagedDocuments"
               :key="page.id"
               type="button"
               class="my-docs__row"
@@ -117,6 +121,15 @@ onMounted(async () => {
             <p>你的个人空间还没有文档。</p>
             <SlButton size="sm" @click="createDocument('rich')">创建第一篇文档</SlButton>
           </div>
+
+          <div v-if="documents.length > DOC_PAGE_SIZE" class="my-docs__pager">
+            <SlPagination
+              :page="docPage"
+              :page-size="DOC_PAGE_SIZE"
+              :total="documents.length"
+              @update:page="(p: number) => (docPage = p)"
+            />
+          </div>
         </section>
       </template>
 
@@ -131,13 +144,13 @@ onMounted(async () => {
 .my-docs {
   flex: 1;
   min-height: calc(100vh - var(--iwiki-header-h));
-  border-left: 1px solid var(--iwiki-border-subtle);
-  background: var(--iwiki-bg);
+  background: var(--iwiki-card);
 }
 .my-docs__inner {
-  max-width: 68rem;
+  width: 100%;
+  max-width: var(--iwiki-content-wide);
   margin: 0 auto;
-  padding: 1.5rem;
+  padding: 1.5rem 1.75rem 2.5rem;
 }
 .my-docs__head {
   display: flex;
@@ -145,17 +158,6 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 1rem;
   margin-bottom: 1.5rem;
-}
-.my-docs__eyebrow {
-  margin: 0 0 0.25rem;
-  font-size: 0.7rem;
-  color: var(--iwiki-muted-fg);
-  letter-spacing: 0.06em;
-}
-.my-docs__title {
-  margin: 0;
-  font-size: 1.65rem;
-  color: var(--iwiki-fg);
 }
 .my-docs__subtitle {
   margin: 0.45rem 0 0;
@@ -264,6 +266,11 @@ onMounted(async () => {
   color: var(--iwiki-muted-fg);
 }
 .my-docs__mode { text-align: center; }
+.my-docs__pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+}
 .my-docs__empty {
   padding: 2rem;
   text-align: center;

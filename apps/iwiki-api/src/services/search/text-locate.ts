@@ -1,11 +1,12 @@
 /** 码点偏移 → (line, col) 换算与命中行 snippet 提取。
 
- * 坐标约定：文本先小写化（与 AC 自动机一致）；偏移按码点计数；
- * line/col 为 1-based。码点与 UTF-16 双偏移表并行维护，emoji 不劈开。 */
+ * 坐标约定：偏移按**原文**的码点计数——AC 命中的偏移与之同坐标系（AC 内部做
+ * 「码点数不变」的大小写折叠，见 ac-automaton.foldCase），所以 snippet 能原样
+ * 保留原文大小写；line/col 为 1-based。码点与 UTF-16 双偏移表并行维护，emoji 不劈开。 */
 
 /** 行索引：一次构建反复查询（构建 O(n)，定位 O(log 行数)） */
 export type LineIndex = {
-  text: string; // 小写化后的原文（snippet 从这里切片）
+  text: string; // 原文（snippet 从这里切片，故保留原始大小写）
   lineStartsCp: number[]; // 每行首字符的码点偏移
   lineStartsU16: number[]; // 每行首字符的 UTF-16 偏移（与上行平行）
   charCount: number; // 全文码点总数

@@ -3,6 +3,8 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
+import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
+import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
 const route = useRoute();
 const router = useRouter();
@@ -19,22 +21,42 @@ const childSpacesAll = computed(() =>
 
 const rootPagesAll = computed(() =>
   wiki
-    .getPagesBySpace(spaceId.value)
-    .filter((p) => !p.parentId && wiki.canViewPage(p))
+    .getChildPages(spaceId.value, null)
+    .slice()
     .sort((a, b) => a.title.localeCompare(b.title, 'zh'))
 );
 
+/** 文档分页：空间文档多时不再一次性罗列 */
+const page = ref(1);
+const PAGE_SIZE = 12;
+const rootPages = computed(() =>
+  rootPagesAll.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
+);
+
 const childSpaces = computed(() => childSpacesAll.value);
-const rootPages = computed(() => rootPagesAll.value);
+
+const totalPages = computed(() => wiki.catalogTotalOf(spaceId.value, null));
+const hasMore = computed(() => wiki.catalogHasMoreEntries(spaceId.value, null));
+const loadingMore = ref(false);
+
+async function loadMore() {
+  loadingMore.value = true;
+  try {
+    await wiki.loadMoreSpaceCatalog(spaceId.value, null);
+  } finally {
+    loadingMore.value = false;
+  }
+}
 
 const hasEntries = computed(() => childSpacesAll.value.length > 0 || rootPagesAll.value.length > 0);
 
 async function loadSpace() {
   loading.value = true;
   notFound.value = false;
+  page.value = 1;
   try {
-    const ok = await wiki.loadSpaceTree(spaceId.value);
-    if (!ok || !wiki.getSpace(spaceId.value)) {
+    await wiki.ensureCatalog(spaceId.value, null);
+    if (!wiki.getSpace(spaceId.value)) {
       notFound.value = true;
     }
   } finally {
@@ -52,10 +74,6 @@ function openSpace(id: string) {
   router.push({ name: 'space', params: { spaceId: id } });
 }
 
-function openSpaceCatalog(id: string) {
-  router.push({ name: 'space-catalog', params: { spaceId: id } });
-}
-
 function openPage(pageSpaceId: string, pageId: string) {
   router.push({ name: 'page', params: { spaceId: pageSpaceId, pageId } });
 }
@@ -71,21 +89,120 @@ function openTemplateLibrary() {
 }
 
 async function createPage() {
-  const id = await wiki.createPage(
-    spaceId.value,
-    '未命名页面',
-    null,
-    undefined,
-    [],
-    '',
-    [],
-    'rich'
-  );
-  router.push({
-    name: 'page-edit',
-    params: { spaceId: spaceId.value, pageId: id },
-    query: { new: '1', mode: 'rich' },
-  });
+  try {
+    const id = await wiki.createPage(
+      spaceId.value,
+      '未命名页面',
+      null,
+      undefined,
+      [],
+      '',
+      [],
+      'rich'
+    );
+    router.push({
+      name: 'page-edit',
+      params: { spaceId: spaceId.value, pageId: id },
+      query: { new: '1', mode: 'rich' },
+    });
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '创建文档失败');
+  }
+}
+
+/* ---- 内容区右键：对标资源管理器主窗格的「新建」 ---- */
+const ctxOpen = ref(false);
+const ctxX = ref(0);
+const ctxY = ref(0);
+const ctxItems = ref<TreeContextMenuItem[]>([]);
+
+function buildCtxItems(): TreeContextMenuItem[] {
+  const s = space.value;
+  if (!s) return [];
+  const items: TreeContextMenuItem[] = [];
+  if (wiki.canCreatePageInSpace(s)) {
+    items.push({ id: 'create-page-rich', label: '新建富文本文档' });
+    items.push({ id: 'create-page-md', label: '新建 Markdown 文档' });
+  }
+  if (wiki.canCreateSubSpace(s)) {
+    items.push({ id: 'create-sub-space', label: '新建子空间', dividerBefore: items.length > 0 });
+  }
+  if (!s.isPersonal && s.visibility === 'team' && s.teamId) {
+    items.push({ id: 'open-templates', label: '打开模板库', dividerBefore: items.length > 0 });
+  }
+  return items;
+}
+
+function onContentContextMenu(e: MouseEvent) {
+  // 文档/子空间条目有自己的操作，不覆盖
+  if ((e.target as HTMLElement).closest('.space-view__item')) return;
+  const items = buildCtxItems();
+  if (!items.length) return;
+  e.preventDefault();
+  ctxItems.value = items;
+  ctxX.value = e.clientX;
+  ctxY.value = e.clientY;
+  ctxOpen.value = true;
+}
+
+function closeCtx() {
+  ctxOpen.value = false;
+}
+
+const showSubSpace = ref(false);
+const subSpaceName = ref('');
+
+async function handleCtxSelect(id: string) {
+  closeCtx();
+  if (id === 'create-page-rich' || id === 'create-page-md') {
+    await createPageOfMode(id === 'create-page-md' ? 'markdown' : 'rich');
+    return;
+  }
+  if (id === 'create-sub-space') {
+    subSpaceName.value = '';
+    showSubSpace.value = true;
+    return;
+  }
+  if (id === 'open-templates') {
+    openTemplateLibrary();
+  }
+}
+
+async function createPageOfMode(mode: 'rich' | 'markdown') {
+  try {
+    const id = await wiki.createPage(
+      spaceId.value,
+      '未命名文档',
+      null,
+      undefined,
+      [],
+      '',
+      [],
+      mode
+    );
+    router.push({
+      name: 'page-edit',
+      params: { spaceId: spaceId.value, pageId: id },
+      query: { new: '1', mode },
+    });
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '创建文档失败');
+  }
+}
+
+async function submitSubSpace() {
+  const name = subSpaceName.value.trim();
+  const s = space.value;
+  if (!name || !s || !wiki.canCreateSubSpace(s)) return;
+  try {
+    await wiki.createSpace(name, '', spaceId.value);
+    showSubSpace.value = false;
+    subSpaceName.value = '';
+    // 与资源管理器一致：留在当前空间，新子空间即刻出现在列表中
+    await wiki.ensureCatalog(spaceId.value, null);
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '创建子空间失败');
+  }
 }
 </script>
 
@@ -95,15 +212,18 @@ async function createPage() {
       title="空间不存在"
       description="该空间不存在、已被删除，或您无权访问。"
     >
-      <SlButton @click="goSpaces">返回文档首页</SlButton>
+      <SlButton @click="goSpaces">返回知识库</SlButton>
     </ResourceNotFound>
   </div>
-  <div v-else-if="space" class="space-view">
+  <div v-else-if="space" class="space-view" @contextmenu="onContentContextMenu">
     <div class="space-view__inner">
       <header class="space-view__header">
-        <p class="space-view__eyebrow">空间</p>
-        <div class="space-view__title-row">
-          <h1 class="space-view__title">{{ space.name }}</h1>
+        <div class="space-view__heading">
+          <p class="iwiki-eyebrow">知识库</p>
+          <h1 class="iwiki-page-title">{{ space.name }}</h1>
+          <p class="space-view__desc">{{ space.description || '从左侧目录选择文档开始阅读。' }}</p>
+        </div>
+        <div class="space-view__actions">
           <SlButton
             v-if="!space.isPersonal && space.visibility === 'team' && space.teamId"
             size="sm"
@@ -113,56 +233,52 @@ async function createPage() {
             模板库
           </SlButton>
         </div>
-        <p class="space-view__desc">{{ space.description || '点击下方子空间或文档进入。' }}</p>
       </header>
 
-      <p v-if="loading" class="space-view__more">目录加载中…</p>
+      <p v-if="loading" class="space-view__hint">目录加载中…</p>
 
       <section v-if="childSpaces.length" class="space-view__section">
         <h2 class="space-view__section-title">子空间</h2>
         <ul class="space-view__list">
-          <li v-for="child in childSpaces" :key="child.id" class="space-view__space-card">
+          <li v-for="child in childSpaces" :key="child.id">
             <button
               type="button"
-              class="space-view__space-main"
-              :aria-label="`进入子空间 ${child.name}`"
+              class="space-view__item"
+              :title="child.name"
               @click="openSpace(child.id)"
             >
               <span class="space-view__item-icon" aria-hidden="true">
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7">
                   <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z" />
                 </svg>
               </span>
-              <span class="space-view__space-copy">
+              <span class="space-view__item-copy">
                 <span class="space-view__item-label">{{ child.name }}</span>
-                <span class="space-view__space-desc">{{ child.description || '浏览该子空间的文档' }}</span>
+                <span class="space-view__item-desc">{{ child.description || '浏览该子空间的文档' }}</span>
               </span>
-            </button>
-            <button
-              type="button"
-              class="space-view__focus-button"
-              :aria-label="`以 ${child.name} 为根独立浏览`"
-              @click="openSpaceCatalog(child.id)"
-            >
-              独立浏览
-              <span aria-hidden="true">↗</span>
+              <span class="space-view__item-arrow" aria-hidden="true">→</span>
             </button>
           </li>
         </ul>
       </section>
 
       <section v-if="rootPages.length" class="space-view__section">
-        <h2 class="space-view__section-title">文档</h2>
+        <div class="space-view__section-head">
+          <h2 class="space-view__section-title">文档</h2>
+          <span class="space-view__section-count">
+            {{ rootPagesAll.length }}<template v-if="totalPages > rootPagesAll.length"> / {{ totalPages }}</template> 篇
+          </span>
+        </div>
         <ul class="space-view__list">
           <li v-for="p in rootPages" :key="p.id">
             <button
               type="button"
-              class="space-view__item space-view__item--page"
+              class="space-view__item"
               :title="p.title"
               @click="openPage(p.spaceId, p.id)"
             >
-              <span class="space-view__item-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
+              <span class="space-view__item-icon space-view__item-icon--doc" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
                   <path d="M14 2v6h6" />
                 </svg>
@@ -172,11 +288,28 @@ async function createPage() {
             </button>
           </li>
         </ul>
+        <div v-if="rootPagesAll.length > PAGE_SIZE" class="space-view__pager">
+          <SlPagination
+            :page="page"
+            :page-size="PAGE_SIZE"
+            :total="rootPagesAll.length"
+            @update:page="(p: number) => (page = p)"
+          />
+        </div>
+        <button
+          v-else-if="hasMore"
+          type="button"
+          class="space-view__more"
+          :disabled="loadingMore"
+          @click="loadMore"
+        >
+          {{ loadingMore ? '加载中…' : '加载更多' }}
+        </button>
       </section>
 
       <div v-if="!loading && !hasEntries" class="space-view__empty">
         <p>此空间下暂无子空间或文档</p>
-        <SlButton @click="createPage">创建第一篇文档</SlButton>
+        <SlButton size="sm" @click="createPage">创建第一篇文档</SlButton>
       </div>
     </div>
   </div>
@@ -185,65 +318,72 @@ async function createPage() {
   </div>
   <div v-else class="space-view space-view--missing">
     <ResourceNotFound title="空间不存在">
-      <SlButton @click="goSpaces">返回文档首页</SlButton>
+      <SlButton @click="goSpaces">返回知识库</SlButton>
     </ResourceNotFound>
   </div>
+
+  <WikiTreeContextMenu
+    v-if="ctxOpen"
+    :x="ctxX"
+    :y="ctxY"
+    :items="ctxItems"
+    @select="handleCtxSelect"
+    @close="closeCtx"
+  />
+
+  <SlModal v-model="showSubSpace" title="新建子空间" width="400px">
+    <p class="space-view__modal-hint">将在「{{ space?.name }}」下创建子空间。</p>
+    <SlInput v-model="subSpaceName" label="子空间名称" placeholder="例如：需求文档" />
+    <template #footer>
+      <SlButton variant="secondary" @click="showSubSpace = false">取消</SlButton>
+      <SlButton :disabled="!subSpaceName.trim()" @click="submitSubSpace">创建</SlButton>
+    </template>
+  </SlModal>
 </template>
 
 <style scoped>
 .space-view {
   min-height: calc(100vh - var(--iwiki-header-h));
-  border-left: 1px solid var(--iwiki-border-subtle);
-  background: var(--iwiki-bg, #f8fafc);
+  background: var(--iwiki-card);
 }
 .space-view__inner {
-  max-width: 40rem;
+  width: 100%;
+  max-width: var(--iwiki-content-wide);
   margin: 0 auto;
-  padding: 2.5rem 1.5rem 3rem;
+  padding: 1.5rem 1.75rem 3rem;
 }
 .space-view__header {
-  margin-bottom: 2rem;
-}
-.space-view__eyebrow {
-  margin: 0 0 0.4rem;
-  font-size: 0.7rem;
-  font-weight: 650;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
-  color: #94a3b8;
-}
-.space-view__title-row {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
-  margin-bottom: 0.5rem;
-}
-.space-view__title {
-  font-size: 1.5rem;
-  font-weight: 700;
-  margin: 0;
-  letter-spacing: -0.02em;
-  color: var(--iwiki-fg, #0f172a);
-}
-.space-view__desc {
-  color: var(--iwiki-muted-fg, #64748b);
-  font-size: 0.875rem;
-  margin: 0 0 0.85rem;
-  line-height: 1.6;
-}
-.space-view__actions {
-  display: flex;
-  gap: 0.5rem;
-}
-.space-view__section {
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 1rem;
   margin-bottom: 1.75rem;
 }
+.space-view__heading { min-width: 0; }
+.space-view__desc {
+  color: var(--iwiki-muted-fg);
+  font-size: 0.875rem;
+  margin: 0.5rem 0 0;
+  line-height: 1.6;
+}
+.space-view__actions { display: flex; gap: 0.5rem; flex-shrink: 0; }
+.space-view__hint { color: var(--iwiki-muted-fg); font-size: 0.8125rem; }
+
+.space-view__section { margin-bottom: 1.75rem; }
 .space-view__section-title {
-  margin: 0 0 0.65rem;
+  margin: 0 0 0.625rem;
   font-size: 0.75rem;
-  font-weight: 650;
-  color: #64748b;
-  letter-spacing: 0.02em;
+  font-weight: 600;
+  color: var(--iwiki-muted-fg);
+}
+.space-view__section-head {
+  display: flex;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+.space-view__section-count {
+  font-size: 0.6875rem;
+  color: var(--iwiki-muted-fg);
 }
 .space-view__list {
   list-style: none;
@@ -251,140 +391,89 @@ async function createPage() {
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: 0.35rem;
+  gap: 1px;
 }
 .space-view__item {
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 0.65rem;
-  padding: 0.7rem 0.85rem;
-  border: 1px solid var(--iwiki-border-subtle, #e2e8f0);
-  border-radius: 10px;
-  background: #fff;
-  text-align: left;
-  cursor: pointer;
-  color: inherit;
-}
-.space-view__item:hover {
-  border-color: #99f6e4;
-  background: #f0fdfa;
-}
-.space-view__space-card {
-  display: flex;
-  align-items: stretch;
-  gap: 0.75rem;
-  padding: 0.8rem 0.85rem;
-  border: 1px solid var(--iwiki-border-subtle, #e2e8f0);
-  border-radius: 12px;
-  background: #fff;
-  transition: border-color var(--iwiki-duration) var(--iwiki-ease),
-              box-shadow var(--iwiki-duration) var(--iwiki-ease),
-              transform var(--iwiki-duration) var(--iwiki-ease);
-}
-.space-view__space-card:hover {
-  border-color: var(--iwiki-primary-border, #99f6e4);
-  box-shadow: 0 8px 24px rgba(15, 23, 42, 0.06);
-  transform: translateY(-1px);
-}
-.space-view__space-main {
-  min-width: 0;
-  flex: 1;
-  display: flex;
-  align-items: center;
-  gap: 0.75rem;
-  padding: 0;
-  border: 0;
+  gap: 0.625rem;
+  padding: 0.625rem 0.75rem;
+  border: none;
+  border-radius: var(--iwiki-radius);
   background: transparent;
-  color: inherit;
   text-align: left;
   cursor: pointer;
-}
-.space-view__space-copy {
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-}
-.space-view__space-desc {
-  overflow: hidden;
-  color: var(--iwiki-muted-fg, #64748b);
-  font-size: 0.75rem;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.space-view__focus-button {
-  align-self: center;
-  flex-shrink: 0;
-  display: inline-flex;
-  align-items: center;
-  gap: 0.35rem;
-  padding: 0.45rem 0.7rem;
-  border: 1px solid var(--iwiki-primary-border, #99f6e4);
-  border-radius: 8px;
-  background: var(--iwiki-primary-soft, #f0fdfa);
-  color: var(--iwiki-primary, #0f766e);
-  font: inherit;
-  font-size: 0.75rem;
-  font-weight: 650;
-  cursor: pointer;
+  color: var(--iwiki-fg-secondary);
+  font-family: inherit;
   transition: background var(--iwiki-duration) var(--iwiki-ease),
               color var(--iwiki-duration) var(--iwiki-ease);
 }
-.space-view__focus-button:hover {
-  background: var(--iwiki-primary, #0f766e);
-  color: #fff;
-}
-.space-view__item-icon {
-  flex-shrink: 0;
-  color: #64748b;
-}
+.space-view__item:hover { background: var(--iwiki-muted); color: var(--iwiki-fg); }
+.space-view__item-icon { display: flex; flex-shrink: 0; color: var(--iwiki-primary); }
+.space-view__item-icon--doc { color: var(--iwiki-muted-fg); }
+.space-view__item-copy { min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 0.15rem; }
 .space-view__item-label {
-  flex: 1;
   min-width: 0;
-  font-size: 0.9rem;
-  font-weight: 560;
+  flex: 1;
+  font-size: 0.875rem;
+  font-weight: 500;
+  color: var(--iwiki-fg);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.space-view__item-arrow {
-  color: #94a3b8;
-}
-.space-view__more,
-.space-view__more-wrap {
-  margin: 0.5rem 0 1rem;
+.space-view__item-desc {
+  overflow: hidden;
+  color: var(--iwiki-muted-fg);
   font-size: 0.75rem;
-  color: #94a3b8;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.space-view__more-btn {
-  border: 0;
+.space-view__item-arrow { flex-shrink: 0; color: var(--iwiki-muted-fg); opacity: 0; transition: opacity var(--iwiki-duration) var(--iwiki-ease); }
+.space-view__item:hover .space-view__item-arrow { opacity: 1; }
+
+.space-view__pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
+}
+.space-view__more {
+  margin-top: 0.75rem;
+  padding: 0.4375rem 0.75rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: var(--iwiki-radius);
   background: transparent;
-  color: #0f766e;
+  font: inherit;
   font-size: 0.8125rem;
-  font-weight: 650;
+  color: var(--iwiki-fg-secondary);
   cursor: pointer;
-  padding: 0;
 }
+.space-view__more:hover:not(:disabled) { background: var(--iwiki-muted); }
+.space-view__more:disabled { opacity: 0.6; cursor: default; }
 .space-view__empty {
-  padding: 2rem 0;
+  padding: 2.5rem 0;
   text-align: center;
   color: var(--iwiki-muted-fg);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.875rem;
 }
 .space-view--missing {
   display: grid;
   place-items: center;
   color: var(--iwiki-muted-fg);
 }
-@media (max-width: 520px) {
-  .space-view__space-card {
-    align-items: center;
-  }
-  .space-view__space-desc {
-    display: none;
-  }
-  .space-view__focus-button {
-    padding-inline: 0.55rem;
-  }
+.space-view__modal-hint {
+  margin: 0 0 0.875rem;
+  font-size: 0.8125rem;
+  color: var(--iwiki-muted-fg);
+  line-height: 1.5;
+}
+@media (max-width: 560px) {
+  .space-view__inner { padding: 1.5rem 1rem 2rem; }
+  .space-view__header { flex-direction: column; }
+  .space-view__item-desc { display: none; }
 }
 </style>

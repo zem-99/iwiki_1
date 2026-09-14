@@ -12,6 +12,7 @@ import {
   computeCodeWikiDisplayProgress,
   computeCodeWikiStageLabel,
 } from '@/utils/code-wiki-progress';
+import { FONT_PREFS, loadFontPref, saveFontPref, type FontPref } from '@/services/font-pref';
 
 const router = useRouter();
 const {
@@ -67,6 +68,26 @@ const {
 const avatarUrl = useUserAvatar();
 const showCodeWikiModal = ref(false);
 const showQuotaRequestModal = ref(false);
+
+/* ---- 外观：字体偏好 ---- */
+const fontPref = ref<FontPref>(loadFontPref());
+function setFontPref(pref: FontPref) {
+  fontPref.value = pref;
+  saveFontPref(pref);
+}
+
+/** 卡片示例字的渲染栈（与 CSS 档位一致，仅用于预览） */
+const FONT_PREVIEW_STACKS: Record<FontPref, string> = {
+  system:
+    "'Inter', -apple-system, BlinkMacSystemFont, 'PingFang SC', 'Microsoft YaHei', sans-serif",
+  yahei: "'Microsoft YaHei', 'PingFang SC', sans-serif",
+  kai: "'Kaiti SC', 'STKaiti', KaiTi, '楷体', serif",
+  song: "'Songti SC', 'STSong', SimSun, '宋体', serif",
+  hei: "'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+};
+function fontStackFor(pref: FontPref) {
+  return FONT_PREVIEW_STACKS[pref];
+}
 const codeWikis = ref<CodeWikiItem[]>([]);
 const codeWikiQuota = ref<number | null>(10);
 const codeWikiUnlimited = ref(false);
@@ -531,6 +552,30 @@ onBeforeUnmount(() => {
     </section>
 
     <section class="profile-section">
+      <h2 class="iwiki-section-label">外观设置</h2>
+      <div class="profile-appearance iwiki-surface">
+        <p class="profile-appearance__desc">选择界面与正文使用的字体，仅对本浏览器生效。</p>
+        <div class="font-grid" role="radiogroup" aria-label="字体偏好">
+          <button
+            v-for="p in FONT_PREFS"
+            :key="p.value"
+            type="button"
+            class="font-card"
+            :class="{ 'font-card--active': fontPref === p.value }"
+            :style="{ fontFamily: fontStackFor(p.value) }"
+            role="radio"
+            :aria-checked="fontPref === p.value"
+            @click="setFontPref(p.value)"
+          >
+            <span class="font-card__sample">{{ p.sample }}</span>
+            <span class="font-card__name">{{ p.label }}</span>
+            <span class="font-card__desc">{{ p.desc }}</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section class="profile-section">
       <h2 class="iwiki-section-label">API Token</h2>
       <div class="profile-tokens iwiki-surface">
         <p class="profile-tokens__desc">
@@ -884,6 +929,53 @@ onBeforeUnmount(() => {
   opacity: 0;
   transition: opacity var(--iwiki-duration) var(--iwiki-ease),
               transform var(--iwiki-duration) var(--iwiki-ease);
+}
+/* ---- 外观：字体偏好 ---- */
+.profile-appearance { padding: 1rem 1.125rem; }
+.profile-appearance__desc {
+  margin: 0 0 0.75rem;
+  font-size: 0.8125rem;
+  color: var(--iwiki-fg-secondary);
+}
+.font-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.625rem;
+}
+.font-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 0.125rem;
+  padding: 0.75rem 0.875rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: var(--iwiki-radius-lg);
+  background: var(--iwiki-card);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color var(--iwiki-duration) var(--iwiki-ease),
+              background var(--iwiki-duration) var(--iwiki-ease);
+}
+.font-card:hover { border-color: var(--iwiki-primary-border); }
+.font-card--active {
+  border-color: var(--iwiki-primary);
+  background: var(--iwiki-primary-soft);
+  box-shadow: 0 0 0 1px var(--iwiki-primary) inset;
+}
+.font-card__sample {
+  font-size: 1.25rem;
+  line-height: 1.4;
+  color: var(--iwiki-fg);
+}
+.font-card__name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--iwiki-fg);
+}
+.font-card--active .font-card__name { color: var(--iwiki-primary); }
+.font-card__desc {
+  font-size: 0.6875rem;
+  color: var(--iwiki-muted-fg);
 }
 .profile-tokens { padding: 1rem 1.125rem; }
 .profile-tokens__desc {

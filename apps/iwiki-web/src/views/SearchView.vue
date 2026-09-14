@@ -1,16 +1,18 @@
 <script setup lang="ts">
 /**
- * 搜索结果页 —— AC 搜索引擎版。
+ * 搜索结果页 —— 筛选器 + AC 引擎命中列表（合流版）。
  *
- * 与旧版的差异：
- *  - results 是 SearchHit[]（带 line/col/snippet/matchCount），不再是完整 WikiPage；
- *  - 结果行渲染首个命中的 snippet，关键词用 <mark class="search-hl"> 高亮
- *    （splitSnippet 产出片段数组，**不拼 HTML 字符串**，无 XSS 面）；
- *  - 点击结果跳转阅读页并携带 ?q=<查询词>，阅读页据此做文档内高亮（Task 9 接线）。
+ * 上游的「空间/作者/更新时间筛选 + 作者下拉」与本次的「命中断片 <mark> 高亮 + 命中数」
+ * 在这里合一：服务端先按筛选条件裁剪候选，再交给 AC 引擎定位命中，
+ * 所以两种能力互不冲突（引擎只吃 candidates，不碰权限与筛选）。
+ * 响应是瘦身结果（SearchHit，无全文 content）；空关键词 + 有筛选时服务端返回
+ * 按更新时间倒序的浏览列表，形状一致（matches 为空）。
  */
-import { ref, watch } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+
 import { useWikiStore } from '@/stores/wiki';
+import { api } from '@/services/api';
 import type { SearchHit } from '@/types/search';
 import { splitSnippet, tokenizeQuery, type SnippetSeg } from '@/utils/search-highlight';
 
@@ -20,32 +22,97 @@ const wiki = useWikiStore();
 
 const query = ref((route.query.q as string) || '');
 const results = ref<SearchHit[]>([]);
+/** 作者候选（服务端按「权限 + 空间范围」返回，保证下拉稳定） */
+const authors = ref<{ id: string; name: string }[]>([]);
+
+// 筛选条件（from/to 为 datetime-local 本地时间字符串）
+const fSpaceId = ref('');
+const fAuthorId = ref('');
+const fFrom = ref('');
+const fTo = ref('');
+
 let timer: ReturnType<typeof setTimeout> | null = null;
 
-watch(
-  () => route.query.q,
-  (q) => {
-    query.value = (q as string) || '';
-  }
+const spaceOptions = computed(() =>
+  wiki.spaces
+    .filter((s) => wiki.canViewSpace(s))
+    .sort((a, b) => a.name.localeCompare(b.name, 'zh'))
 );
+
+const hasActiveFilters = computed(() =>
+  Boolean(fSpaceId.value || fAuthorId.value || fFrom.value || fTo.value)
+);
+
+const showResults = computed(() => Boolean(query.value.trim() || hasActiveFilters.value));
+
+function toIsoParam(value: string): string | undefined {
+  // datetime-local 无时区，按本地时间解释后转 ISO，避免跨时区漂移
+  return value ? new Date(value).toISOString() : undefined;
+}
+
+async function runSearch() {
+  const text = query.value.trim();
+  const filter = {
+    spaceId: fSpaceId.value || undefined,
+    authorId: fAuthorId.value || undefined,
+    from: toIsoParam(fFrom.value),
+    to: toIsoParam(fTo.value),
+  };
+  if (!text && !hasActiveFilters.value) {
+    results.value = [];
+    authors.value = [];
+    return;
+  }
+  try {
+    const data = await api.searchPages(text, filter);
+    results.value = data.pages;
+    authors.value = data.authors ?? [];
+  } catch {
+    results.value = [];
+  }
+}
 
 watch(
   query,
-  (q) => {
+  () => {
     if (timer) clearTimeout(timer);
-    timer = setTimeout(async () => {
-      const text = q.trim();
-      results.value = text ? await wiki.searchPages(text) : [];
-    }, 300);
+    timer = setTimeout(() => void runSearch(), 300);
   },
   { immediate: true }
 );
 
-function search() {
-  router.replace({ name: 'search', query: { q: query.value } });
+function onFilterChange() {
+  if (timer) clearTimeout(timer);
+  void runSearch();
 }
 
-/** 跳转阅读页：带 q 参数 → 阅读页内高亮 + 定位首个命中 */
+function resetFilters() {
+  fSpaceId.value = '';
+  fAuthorId.value = '';
+  fFrom.value = '';
+  fTo.value = '';
+  void runSearch();
+}
+
+function search() {
+  const nextQ = query.value.trim();
+  const existing = (route.query.q as string) ?? '';
+  if (nextQ === existing) {
+    void runSearch();
+    return;
+  }
+  router.replace({ name: 'search', query: { ...route.query, q: nextQ } });
+}
+
+watch(
+  () => route.query.q,
+  (q) => {
+    const nq = (q as string) || '';
+    if (nq !== query.value) query.value = nq;
+  }
+);
+
+/** 跳转阅读页：带 q 参数 → 阅读页内高亮并滚动定位首个命中 */
 function go(hit: SearchHit) {
   router.push({
     name: 'page',
@@ -54,15 +121,22 @@ function go(hit: SearchHit) {
   });
 }
 
-/** 当前查询的关键词（snippet 高亮用），随 query 联动 */
+/** snippet → 高亮片段序列（与 WikiInlineSearch 共用工具；不拼 HTML 字符串，无 XSS 面） */
 function kwSegs(snippet: string | undefined): SnippetSeg[] {
   if (!snippet) return [];
   return splitSnippet(snippet, tokenizeQuery(query.value));
 }
+
+/** 结果行更新时间（空关键词浏览时更需要） */
+function fmtTime(iso: string): string {
+  if (!iso) return '';
+  const d = new Date(iso);
+  return Number.isNaN(d.getTime()) ? '' : d.toLocaleString('zh-CN', { hour12: false });
+}
 </script>
 
 <template>
-  <div class="iwiki-container search-page">
+  <div class="iwiki-container iwiki-container--wide search-page">
     <h1 class="search-page__title">搜索</h1>
 
     <div class="docs-search">
@@ -78,12 +152,31 @@ function kwSegs(snippet: string | undefined): SnippetSeg[] {
       <SlButton size="sm" @click="search">搜索</SlButton>
     </div>
 
-    <p v-if="query && results.length" class="search-page__count">
-      找到 {{ results.length }} 篇文档
-    </p>
+    <div class="search-filters">
+      <select v-model="fSpaceId" class="search-filters__select" title="按空间筛选" @change="onFilterChange">
+        <option value="">全部空间</option>
+        <option v-for="s in spaceOptions" :key="s.id" :value="s.id">{{ s.name }}</option>
+      </select>
 
-    <!-- 结果列表：标题 + 首个命中片段（高亮）+ 命中数 -->
-    <ul v-if="query && results.length" class="search-result-list">
+      <select v-model="fAuthorId" class="search-filters__select" title="按作者筛选" @change="onFilterChange">
+        <option value="">全部作者</option>
+        <option v-for="a in authors" :key="a.id" :value="a.id">{{ a.name }}</option>
+      </select>
+
+      <div class="search-filters__time">
+        <span class="search-filters__label">更新时间</span>
+        <input v-model="fFrom" type="datetime-local" class="search-filters__date" @change="onFilterChange" />
+        <span class="search-filters__tilde">~</span>
+        <input v-model="fTo" type="datetime-local" class="search-filters__date" @change="onFilterChange" />
+      </div>
+
+      <button v-if="hasActiveFilters" class="search-filters__reset" @click="resetFilters">重置</button>
+    </div>
+
+    <p v-if="showResults" class="search-page__count">找到 {{ results.length }} 篇文档</p>
+
+    <!-- 结果列表：标题 + 首个命中片段（<mark> 高亮）+ 空间 / 命中数 / 更新时间 -->
+    <ul v-if="showResults && results.length" class="search-result-list">
       <li v-for="hit in results" :key="hit.pageId">
         <button type="button" class="search-result" @click="go(hit)">
           <span class="search-result__title">{{ hit.title }}</span>
@@ -96,25 +189,29 @@ function kwSegs(snippet: string | undefined): SnippetSeg[] {
           <span class="search-result__meta">
             <span class="search-result__space">{{ wiki.getSpace(hit.spaceId)?.name }}</span>
             <span v-if="hit.matchCount" class="search-result__count">{{ hit.matchCount }} 处命中</span>
+            <span v-if="fmtTime(hit.updatedAt)" class="search-result__time">{{ fmtTime(hit.updatedAt) }}</span>
           </span>
         </button>
       </li>
     </ul>
 
-    <div v-else-if="query" class="search-empty">
-      <p>未找到「{{ query }}」相关文档</p>
+    <div v-else-if="showResults" class="search-empty">
+      <p>没有符合条件的文档，试试更换关键词或筛选条件</p>
     </div>
 
     <div v-else class="search-empty">
-      <p>输入关键词开始全文搜索</p>
+      <p>输入关键词开始全文搜索，也可按空间 / 作者 / 更新时间筛选</p>
     </div>
   </div>
 </template>
 
 <style scoped>
 .search-page { padding-bottom: 3rem; }
+
 .search-page__title { font-size: 1.75rem; font-weight: 700; margin: 0 0 1.5rem; letter-spacing: -0.02em; }
+
 .search-page__count { font-size: 0.875rem; color: var(--iwiki-muted-fg); margin: 0 0 1rem; }
+
 .docs-search {
   display: flex;
   align-items: center;
@@ -123,9 +220,11 @@ function kwSegs(snippet: string | undefined): SnippetSeg[] {
   background: #fff;
   border: 1px solid var(--iwiki-border);
   border-radius: var(--iwiki-radius);
-  margin-bottom: 1.5rem;
+  margin-bottom: 0.75rem;
 }
+
 .docs-search__icon { color: var(--iwiki-muted-fg); }
+
 .docs-search__input {
   flex: 1;
   border: none;
@@ -134,6 +233,50 @@ function kwSegs(snippet: string | undefined): SnippetSeg[] {
   font-size: 0.9375rem;
   background: transparent;
 }
+
+.search-filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem 0.75rem;
+  padding: 0.625rem 0.75rem;
+  background: #fff;
+  border: 1px solid var(--iwiki-border);
+  border-radius: var(--iwiki-radius);
+  margin-bottom: 1.5rem;
+}
+
+.search-filters__select,
+.search-filters__date {
+  font-family: inherit;
+  font-size: 0.875rem;
+  color: var(--iwiki-fg, #333);
+  background: #fff;
+  border: 1px solid var(--iwiki-border);
+  border-radius: calc(var(--iwiki-radius) - 2px);
+  padding: 0.3rem 0.5rem;
+  outline: none;
+}
+
+.search-filters__select:hover,
+.search-filters__date:hover { border-color: var(--iwiki-accent, #4a6cf7); }
+
+.search-filters__time { display: inline-flex; align-items: center; gap: 0.35rem; }
+
+.search-filters__label { font-size: 0.8125rem; color: var(--iwiki-muted-fg); }
+
+.search-filters__tilde { color: var(--iwiki-muted-fg); }
+
+.search-filters__reset {
+  border: none;
+  background: transparent;
+  color: var(--iwiki-muted-fg);
+  font-size: 0.8125rem;
+  cursor: pointer;
+  padding: 0.2rem 0.4rem;
+}
+
+.search-filters__reset:hover { color: var(--iwiki-danger, #d9534f); }
 
 /* 结果列表 */
 .search-result-list {
@@ -160,7 +303,7 @@ function kwSegs(snippet: string | undefined): SnippetSeg[] {
   transition: background 0.15s ease;
 }
 .search-result-list li:last-child .search-result { border-bottom: none; }
-.search-result:hover { background: var(--iwiki-muted); }
+.search-result:hover { background: var(--iwiki-muted-hover); }
 .search-result__title {
   font-size: 0.9375rem;
   font-weight: 600;
@@ -185,13 +328,7 @@ function kwSegs(snippet: string | undefined): SnippetSeg[] {
 .search-result__space { color: var(--iwiki-primary); }
 .search-result__count { opacity: 0.85; }
 
-/* 关键词高亮（结果行与阅读页共用视觉） */
-.search-hl {
-  background: #fff1a8;
-  color: inherit;
-  padding: 0.05em 0.1em;
-  border-radius: 0.2rem;
-}
+/* 关键词高亮样式定义在 @sse/ui 的 styles/markdown.css（全局一份，mark.search-hl） */
 
 .search-empty {
   text-align: center;

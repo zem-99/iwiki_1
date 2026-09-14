@@ -54,21 +54,47 @@ export function getAccessiblePages(userId: string) {
     });
 }
 
+/** 全局复用中文词级分词器（ICU），不可用（旧运行时）时返回 null 以便走 bigram 兜底 */
+const zhSegmenter: Intl.Segmenter | null = (() => {
+  try {
+    return new Intl.Segmenter('zh', { granularity: 'word' });
+  } catch {
+    return null;
+  }
+})();
+
+/**
+ * 混合分词：
+ * - 拉丁/数字：2+ 长度整词；
+ * - 中文：长度 ≤2 保持原样；≥3 优先 Intl.Segmenter 词级切分（丢弃单字噪声），
+ *   若 ICU 把整段当一个词（未真正切分）则退回 2-gram，保证召回不劣化。
+ */
 function tokenize(text: string): string[] {
   const lower = text.toLowerCase();
-  const latin = lower.match(/[a-z0-9]{2,}/g) ?? [];
-  const cjk = lower.match(/[\u4e00-\u9fff]+/g) ?? [];
-  const cjkTokens: string[] = [];
-  for (const seg of cjk) {
+  const tokens = new Set<string>();
+  for (const m of lower.match(/[a-z0-9]{2,}/g) ?? []) tokens.add(m);
+
+  for (const seg of lower.match(/[\u4e00-\u9fff]+/g) ?? []) {
     if (seg.length <= 2) {
-      cjkTokens.push(seg);
+      tokens.add(seg);
       continue;
     }
+    if (zhSegmenter) {
+      const words = [...zhSegmenter.segment(seg)]
+        .filter((s) => s.isWordLike && s.segment.length >= 2)
+        .map((s) => s.segment);
+      // ICU 退化（整段未拆开）：退回 bigram
+      const fellBack = words.length === 0 || (words.length === 1 && words[0] === seg);
+      if (!fellBack) {
+        for (const w of words) tokens.add(w);
+        continue;
+      }
+    }
     for (let i = 0; i < seg.length - 1; i++) {
-      cjkTokens.push(seg.slice(i, i + 2));
+      tokens.add(seg.slice(i, i + 2));
     }
   }
-  return [...new Set([...latin, ...cjkTokens])];
+  return [...tokens];
 }
 
 function countOccurrences(hay: string, needle: string): number {

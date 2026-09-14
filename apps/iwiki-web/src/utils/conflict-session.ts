@@ -8,6 +8,7 @@ export type ConflictSession = {
   title: string;
   visibility: string;
   allowedUserIds: string[];
+  allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
 };
 
 export function saveConflictSession(session: ConflictSession) {

@@ -175,12 +175,9 @@ onBeforeUnmount(() => {
   padding: 0.25rem 0.125rem;
   color: var(--iwiki-fg, inherit);
 }
+/* 文档流内展开：弹窗正文可滚动后，绝对定位浮层会被裁切 */
 .user-select__dropdown {
-  position: absolute;
-  z-index: 20;
-  top: calc(100% + 4px);
-  left: 0;
-  right: 0;
+  margin-top: 0.375rem;
   max-height: 14rem;
   overflow-y: auto;
   background: var(--iwiki-bg, #fff);

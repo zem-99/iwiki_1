@@ -5,6 +5,7 @@
 import MarkdownIt from 'markdown-it';
 import { normalizeMarkdownContent } from './normalize';
 import { applyHighlightPlugin } from './highlight';
+import { codeCopyButtonHtml } from '../utils/code-copy';
 
 type Md = InstanceType<typeof MarkdownIt>;
 
@@ -30,7 +31,7 @@ function isInternalHref(href: string) {
       return false;
     }
   }
-  return href.startsWith('/');
+  return href.startsWith('/') || href.startsWith('./') || href.startsWith('../');
 }
 
 function headingId(title: string) {
@@ -158,10 +159,12 @@ function createMd(): Md {
         `</figure>\n`
       );
     }
-    const langLabel = lang ? `<span class="sl-md-code-lang">${escapeAttr(lang)}</span>` : '';
+    // 语言条始终渲染：即使没写语言，复制按钮也需要落点
+    const langLabel = `<span class="sl-md-code-lang">${escapeAttr(lang || 'text')}</span>`;
     const code = md.utils.escapeHtml(token.content);
     return (
-      `<div class="sl-md-codeblock">${langLabel}` +
+      `<div class="sl-md-codeblock">` +
+      `<div class="sl-md-codeblock__bar">${langLabel}${codeCopyButtonHtml()}</div>` +
       `<pre><code class="language-${escapeAttr(lang || 'text')}">${code}</code></pre>` +
       `</div>\n`
     );

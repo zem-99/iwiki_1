@@ -24,8 +24,8 @@ export function ensurePersonalSpace(userId: string, userName: string) {
   }
 
   db.prepare(
-    `INSERT INTO spaces (id, team_id, name, description, visibility, updated_at, owner_id, is_personal)
-     VALUES (?, ?, ?, ?, ?, ?, ?, 1)`
+    `INSERT INTO spaces (id, team_id, name, description, visibility, updated_at, owner_id, is_personal, is_root)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1)`
   ).run(id, getDefaultTeamId(), displayName, '个人私密文稿', 'private', now, userId);
   setAllowedUsers('space', id, [userId]);
   return id;

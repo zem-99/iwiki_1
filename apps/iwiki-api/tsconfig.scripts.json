@@ -1,0 +1,8 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["seed-huge.ts", "setup-demo.ts", "src/services/search/bench.ts"]
+}

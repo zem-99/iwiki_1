@@ -16,7 +16,9 @@ export function useCreateSpace() {
 
   async function submit() {
     if (!name.value.trim()) return;
-    await wiki.createSpace(name.value.trim());
+    // 多根空间：普通用户创建的是「私密个人知识库」；管理员创建共享知识库
+    const visibility = wiki.isPlatformAdmin ? 'public' : 'private';
+    await wiki.createSpace(name.value.trim(), '', null, { visibility, isRoot: true });
     closeModal();
     name.value = '';
   }

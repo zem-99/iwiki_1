@@ -85,7 +85,8 @@ export function initSchema() {
       visibility TEXT NOT NULL DEFAULT 'public',
       editor_id TEXT NOT NULL REFERENCES users(id),
       view_count INTEGER NOT NULL DEFAULT 0,
-      updated_at TEXT NOT NULL
+      updated_at TEXT NOT NULL,
+      published INTEGER NOT NULL DEFAULT 1
     );
 
     CREATE TABLE IF NOT EXISTS page_allowed_users (
@@ -154,11 +155,13 @@ export function initSchema() {
   ensurePlatformAdminsTable();
   ensurePlatformSettingsTable();
   ensureSpacePersonalColumns();
+  ensureSpaceIsRootColumn();
   ensureTeamAccessTables();
   ensureSpaceParentColumn();
   backfillPersonalSubSpaces();
   ensurePageEditorsTable();
   ensurePageEditorModeColumn();
+  ensurePageDraftTeamsColumn();
   ensurePageRagChunksTable();
   ensureWikiCollabTables();
   ensureAccessRequestColumns();
@@ -167,6 +170,56 @@ export function initSchema() {
   ensureCodeWikiTables();
   ensureCodeWikiQuotaRequestTable();
   ensureCodeWikiProUsageTable();
+  ensureTeamJoinTables();
+}
+
+/**
+ * 团队加入机制：
+ * - teams.join_mode：open=免审批直接加入 / approval=需管理员审批 / closed=仅管理员添加
+ * - team_invites：邀请码（可指定角色、有效期、使用次数）
+ * - team_join_requests：自助申请入组记录
+ * - spaces.member_access：团队成员（role=member）在该空间的写权限：editor=可编辑 / viewer=只读
+ */
+function ensureTeamJoinTables() {
+  const teamCols = db.prepare('PRAGMA table_info(teams)').all() as { name: string }[];
+  if (!teamCols.some((c) => c.name === 'join_mode')) {
+    // 默认「需审批」：存量团队保持保守策略，由管理员显式开放
+    db.exec(`ALTER TABLE teams ADD COLUMN join_mode TEXT NOT NULL DEFAULT 'approval'`);
+  }
+
+  const spaceCols = db.prepare('PRAGMA table_info(spaces)').all() as { name: string }[];
+  if (!spaceCols.some((c) => c.name === 'member_access')) {
+    // 默认「可编辑」：团队空间面向协作，成员进来就能写（原先硬性只读不符合直觉）
+    db.exec(`ALTER TABLE spaces ADD COLUMN member_access TEXT NOT NULL DEFAULT 'editor'`);
+  }
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS team_invites (
+      code TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      role TEXT NOT NULL DEFAULT 'member' CHECK (role IN ('owner', 'admin', 'member')),
+      created_by TEXT NOT NULL REFERENCES users(id),
+      created_at TEXT NOT NULL,
+      expires_at TEXT,
+      max_uses INTEGER,
+      used_count INTEGER NOT NULL DEFAULT 0,
+      revoked INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_team_invites_team ON team_invites(team_id, created_at DESC);
+
+    CREATE TABLE IF NOT EXISTS team_join_requests (
+      id TEXT PRIMARY KEY,
+      team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      message TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected')),
+      created_at TEXT NOT NULL,
+      decided_at TEXT,
+      decided_by TEXT REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_team_join_requests_team ON team_join_requests(team_id, status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_team_join_requests_user ON team_join_requests(user_id, created_at DESC);
+  `);
 }
 
 function ensureTeamAccessTables() {
@@ -194,6 +247,16 @@ function ensureTeamAccessTables() {
       PRIMARY KEY (space_id, team_id)
     );
     CREATE INDEX IF NOT EXISTS idx_space_allowed_teams_team ON space_allowed_teams(team_id, space_id);
+
+    -- 文档级「用户组授权」：以用户组（team）为主体整组授权，组成员动态生效
+    -- （新入组成员自动获得对应权限，退出自动失去）。与空间级 space_allowed_teams 同一套语义。
+    CREATE TABLE IF NOT EXISTS page_allowed_teams (
+      page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+      team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      access_role TEXT NOT NULL DEFAULT 'viewer' CHECK (access_role IN ('viewer', 'editor')),
+      PRIMARY KEY (page_id, team_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_page_allowed_teams_team ON page_allowed_teams(team_id, page_id);
   `);
 }
 
@@ -202,6 +265,19 @@ function ensurePageEditorModeColumn() {
   const cols = db.prepare('PRAGMA table_info(pages)').all() as { name: string }[];
   if (!cols.some((c) => c.name === 'editor_mode')) {
     db.exec(`ALTER TABLE pages ADD COLUMN editor_mode TEXT NOT NULL DEFAULT 'rich'`);
+  }
+  // 草稿态：0=未发布（仅创建者可见的草稿），1=已发布。
+  // 旧数据全部视为已发布，避免存量文档突然消失。
+  if (!cols.some((c) => c.name === 'published')) {
+    db.exec(`ALTER TABLE pages ADD COLUMN published INTEGER NOT NULL DEFAULT 1`);
+  }
+}
+
+/** 云草稿里的用户组授权（JSON 数组），与 allowed_user_ids 同寿命 */
+function ensurePageDraftTeamsColumn() {
+  const cols = db.prepare('PRAGMA table_info(page_drafts)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'allowed_teams')) {
+    db.exec(`ALTER TABLE page_drafts ADD COLUMN allowed_teams TEXT NOT NULL DEFAULT '[]'`);
   }
 }
 
@@ -483,6 +559,20 @@ function ensureSpacePersonalColumns() {
   }
 }
 
+/** 多根空间：1=根知识库（出现在左侧知识库列表/首页），0=挂在某根下的子空间。旧数据缺省时由一次性回填修正。 */
+function ensureSpaceIsRootColumn() {
+  const cols = db.prepare('PRAGMA table_info(spaces)').all() as { name: string }[];
+  if (cols.some((c) => c.name === 'is_root')) return;
+
+  db.exec(`ALTER TABLE spaces ADD COLUMN is_root INTEGER NOT NULL DEFAULT 0`);
+
+  // 一次性回填（仅迁移时执行，之后 is_root 以显式配置为准，重启不覆盖管理员手动调整）：
+  // 兼容旧模式——旧模式只有「顶级空间」这一层概念，parent_id 为空的全部视为根知识库，
+  // 有父空间的全部视为子空间。
+  db.exec(`UPDATE spaces SET is_root = 1 WHERE parent_id IS NULL`);
+  db.exec(`UPDATE spaces SET is_root = 0 WHERE parent_id IS NOT NULL`);
+}
+
 /** 旧版本创建个人子空间时没有继承个人空间标记，启动时自动修正整棵子树。 */
 function backfillPersonalSubSpaces() {
   db.exec(`
@@ -570,12 +660,18 @@ export function resetDatabase() {
     'page_rag_chunks',
     'page_editors',
     'page_allowed_users',
+    'page_allowed_teams',
     'pages',
     'space_allowed_users',
+    'space_allowed_teams',
     'spaces',
     'user_posts',
     'platform_admins',
     'platform_settings',
+    'team_join_requests',
+    'team_invites',
+    'team_members',
+    'document_templates',
     'teams',
     'users',
   ];

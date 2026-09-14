@@ -34,8 +34,8 @@ const emit = defineEmits<{
   gap: 0.65rem;
   padding: 0.65rem 0.85rem;
   border-radius: 10px;
-  background: #0f172a;
-  color: #f8fafc;
+  background: var(--iwiki-fg);
+  color: var(--iwiki-card);
   box-shadow: 0 10px 30px rgba(15, 23, 42, 0.22);
   font-size: 0.8125rem;
   max-width: min(22rem, calc(100vw - 2rem));
@@ -58,7 +58,7 @@ const emit = defineEmits<{
 .stale-banner__close {
   border: 0;
   background: transparent;
-  color: #94a3b8;
+  color: var(--iwiki-muted-fg);
   font-size: 1rem;
   line-height: 1;
   cursor: pointer;

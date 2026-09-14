@@ -17,3 +17,21 @@ declare module '*.vue' {
 }
 
 declare module '@sse/ui/style.css';
+
+declare module 'sm-crypto' {
+  interface Sm2 {
+    generateKeyPairHex: () => { privateKey: string; publicKey: string };
+    getPublicKeyFromPrivateKey: (privateKey: string) => string;
+    doEncrypt: (data: string, publicKey: string, cipherMode?: number) => string;
+    doDecrypt: (data: string, privateKey: string, cipherMode?: number) => string;
+  }
+  const smCrypto: {
+    sm2: Sm2;
+    sm3: (data: string | number[]) => string;
+    sm4: {
+      encrypt: (data: string, key: string, options?: Record<string, unknown>) => string;
+      decrypt: (data: string, key: string, options?: Record<string, unknown>) => string;
+    };
+  };
+  export default smCrypto;
+}

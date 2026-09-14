@@ -42,11 +42,23 @@ const router = createRouter({
         { path: 'spaces', name: 'spaces', component: () => import('@/views/SpacesView.vue') },
         { path: 'my-docs', name: 'my-documents', component: () => import('@/views/MyDocumentsView.vue') },
         {
+          // 全文搜索页（筛选 + 命中断片高亮）。此前 SearchView.vue 没有路由，
+          // 视图永远渲染不到；顶栏内嵌搜索面板也会跳这里看全部结果
+          path: 'search',
+          name: 'search',
+          component: () => import('@/views/SearchView.vue'),
+        },
+        {
           path: 'team/:teamId/templates',
           name: 'team-templates',
           component: () => import('@/views/TeamTemplatesView.vue'),
         },
         { path: 'teams', name: 'teams', component: () => import('@/views/TeamsView.vue') },
+        {
+          path: 'join/:code',
+          name: 'team-join',
+          component: () => import('@/views/TeamJoinView.vue'),
+        },
         { path: 'me', name: 'profile', component: () => import('@/views/ProfileView.vue') },
         {
           path: 'notifications',

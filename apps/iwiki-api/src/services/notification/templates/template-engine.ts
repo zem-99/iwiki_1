@@ -197,6 +197,34 @@ export class TeamRoleChangeTemplate extends BaseNotificationTemplate {
 }
 
 /**
+ * 入组申请通知模板（发给团队管理员）
+ */
+export class TeamJoinRequestTemplate extends BaseNotificationTemplate {
+  id = 'team_join_request';
+  type = 'team_join_request';
+  titleTemplate = '入组申请';
+  contentTemplate = '{{requester_name}} 申请加入团队 "{{team_name}}"{{request_message}}';
+
+  protected getRequiredVariables(): string[] {
+    return ['requester_name', 'team_name'];
+  }
+}
+
+/**
+ * 入组申请结果通知模板（发给申请人）
+ */
+export class TeamJoinResultTemplate extends BaseNotificationTemplate {
+  id = 'team_join_result';
+  type = 'team_join_result';
+  titleTemplate = '入组申请结果';
+  contentTemplate = '您加入团队 "{{team_name}}" 的申请{{result_text}}';
+
+  protected getRequiredVariables(): string[] {
+    return ['team_name', 'result_text'];
+  }
+}
+
+/**
  * 模板引擎
  */
 export class NotificationTemplateEngine {
@@ -220,6 +248,8 @@ export class NotificationTemplateEngine {
     this.registerTemplate(new AccessGrantedTemplate());
     this.registerTemplate(new AccessRejectedTemplate());
     this.registerTemplate(new TeamRoleChangeTemplate());
+    this.registerTemplate(new TeamJoinRequestTemplate());
+    this.registerTemplate(new TeamJoinResultTemplate());
   }
   
   /**

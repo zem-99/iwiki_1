@@ -21,8 +21,10 @@ import SlMarkdownView from './components/SlMarkdownView.vue';
 import SlMarkdownEditor from './components/SlMarkdownEditor.vue';
 import SlMarkdownSplitEditor from './components/SlMarkdownSplitEditor.vue';
 import SlSpinner from './components/SlSpinner.vue';
+import SlPagination from './components/SlPagination.vue';
 
 import './styles/tokens.css';
+import './styles/markdown.css';
 
 export {
   SlAppShell,
@@ -46,6 +48,7 @@ export {
   SlMarkdownEditor,
   SlMarkdownSplitEditor,
   SlSpinner,
+  SlPagination,
 };
 
 export { normalizeMarkdownContent } from './markdown/normalize';
@@ -77,6 +80,7 @@ const components = {
   SlMarkdownEditor,
   SlMarkdownSplitEditor,
   SlSpinner,
+  SlPagination,
 };
 
 export default {

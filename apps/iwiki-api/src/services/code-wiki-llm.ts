@@ -37,7 +37,7 @@ export function resolveCodeWikiModelId(
   const fallback = pickCodeWikiDefaultModel({ forUser: !isAdmin && !opts?.bypassUserAccess });
   if (!fallback) {
     throw Object.assign(
-      new Error('未配置可用的 AI 模型（请在平台管理或 .env 中设置 DeepSeek / MiMo API Key）'),
+      new Error('未配置可用的 AI 模型（请管理员在「平台管理 → AI 问答」配置 API Key）'),
       { status: 400 }
     );
   }
@@ -55,7 +55,7 @@ export async function completeChat(
 ): Promise<string> {
   const id = modelId ?? pickConfiguredModelId();
   if (!id) {
-    throw new Error('未配置可用的 AI 模型（请在平台管理或 .env 中设置 DeepSeek / MiMo API Key）');
+    throw new Error('未配置可用的 AI 模型（请管理员在「平台管理 → AI 问答」配置 API Key）');
   }
   let content = '';
   await streamChatCompletion(

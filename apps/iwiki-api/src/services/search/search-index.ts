@@ -30,6 +30,7 @@ export type SearchHit = {
   score: number;
   matchCount: number; // 正文命中总次数
   matches: SearchMatch[];
+  updatedAt: string; // 供结果行展示更新时间 / 空关键词浏览排序
 };
 
 /** 正文加载器：返回 null 按空正文处理（标题仍可命中） */
@@ -43,7 +44,7 @@ export type SearchEngineOptions = {
 };
 
 type PageText = {
-  idx: LineIndex; // 含小写正文，不另存文本
+  idx: LineIndex; // 含原文，不另存文本
   updatedAt: string;
   bytes: number;
 };
@@ -125,6 +126,7 @@ export class SearchEngine {
         score,
         matchCount: totalContentHits,
         matches: this.selectMatches(pt.idx, byToken, tokens),
+        updatedAt: page.updatedAt,
       });
     }
 
@@ -134,13 +136,14 @@ export class SearchEngine {
 
   /** 直接写入/更新正文缓存（保存钩子用） */
   upsertText(entry: { id: string; title?: string; content: string; updatedAt: string }): void {
-    const lower = entry.content.toLowerCase();
     this.evictOnInsert();
     this.store.delete(entry.id);
     this.store.set(entry.id, {
-      idx: buildLineIndex(lower),
+      // 索引建在原文上：匹配的大小写折叠由 AC 内部完成（且保证码点数不变），
+      // snippet 因此能原样保留 API / RetryPolicy 这类原始大小写
+      idx: buildLineIndex(entry.content),
       updatedAt: entry.updatedAt,
-      bytes: lower.length * 2,
+      bytes: entry.content.length * 2,
     });
   }
 
@@ -185,11 +188,10 @@ export class SearchEngine {
 
     const loaded = this.loader(pageId);
     if (loaded && loaded.updatedAt === updatedAt) {
-      const lower = loaded.content.toLowerCase();
       const entry: PageText = {
-        idx: buildLineIndex(lower),
+        idx: buildLineIndex(loaded.content), // 同上：索引建在原文上，保留大小写
         updatedAt,
-        bytes: lower.length * 2,
+        bytes: loaded.content.length * 2,
       };
       this.evictOnInsert();
       this.store.set(pageId, entry);
@@ -248,6 +250,9 @@ export class SearchEngine {
 
     while (picked.length < this.opts.maxPerPage && takeRound(true));
     while (picked.length < this.opts.maxPerPage && takeRound(false));
+
+    // 按文档位置排序再输出：轮转配额决定了「取哪些」，但展示顺序应当跟行号一致
+    picked.sort((a, b) => a.start - b.start);
 
     return picked.map((h) => {
       const { line, col } = locateLineCol(idx, h.start);

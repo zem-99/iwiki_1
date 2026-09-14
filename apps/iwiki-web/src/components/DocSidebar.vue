@@ -61,6 +61,7 @@ const flatTree = computed(() => flatten(tree.value));
   position: sticky;
   top: var(--iwiki-header-h);
   height: calc(100vh - var(--iwiki-header-h));
+  height: calc(100dvh - var(--iwiki-header-h));
   overflow-y: auto;
 }
 .doc-sidebar__label {
