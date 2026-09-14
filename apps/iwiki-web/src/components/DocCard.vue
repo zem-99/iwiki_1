@@ -1,12 +1,24 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import type { WikiPage, WikiSpace } from '@/stores/wiki';
+import { buildSnippet, highlightSegments } from '@/utils/search-highlight';
 
-defineProps<{
+const props = defineProps<{
   page: WikiPage;
   space?: WikiSpace;
+  /** 传入搜索关键词时，标题与正文摘要命中关键词会高亮 */
+  query?: string;
 }>();
 
 defineEmits<{ click: [] }>();
+
+const titleParts = computed(() => highlightSegments(props.page.title, props.query ?? ''));
+
+const snippet = computed(() =>
+  props.query?.trim() ? buildSnippet(props.page.content ?? '', props.query, 100) : []
+);
+
+const hasSnippet = computed(() => snippet.value.some((seg) => seg.hit));
 </script>
 
 <template>
@@ -19,8 +31,13 @@ defineEmits<{ click: [] }>();
       </div>
     </div>
     <div class="doc-card__body">
-      <h3 class="doc-card__title">{{ page.title }}</h3>
+      <h3 class="doc-card__title">
+        <span v-for="(seg, i) in titleParts" :key="i" :class="{ 'doc-card__hit': seg.hit }">{{ seg.text }}</span>
+      </h3>
       <p v-if="space" class="doc-card__space">{{ space.name }}</p>
+      <p v-if="hasSnippet" class="doc-card__snippet">
+        <span v-for="(seg, i) in snippet" :key="i" :class="{ 'doc-card__hit': seg.hit }">{{ seg.text }}</span>
+      </p>
       <div class="doc-card__meta">
         <span>{{ page.editor }}</span>
         <span class="doc-card__dot">·</span>
@@ -67,6 +84,21 @@ defineEmits<{ click: [] }>();
   font-size: 0.75rem;
   color: var(--iwiki-primary);
   margin: 0 0 0.5rem;
+}
+.doc-card__snippet {
+  font-size: 0.75rem;
+  color: var(--iwiki-muted-fg);
+  margin: 0 0 0.5rem;
+  line-height: 1.5;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.doc-card__hit {
+  background: rgba(250, 204, 21, 0.35);
+  border-radius: 2px;
+  color: inherit;
 }
 .doc-card__meta {
   font-size: 0.75rem;

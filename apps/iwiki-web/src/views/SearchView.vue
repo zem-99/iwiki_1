@@ -23,6 +23,8 @@ const fFrom = ref('');
 const fTo = ref('');
 
 let timer: ReturnType<typeof setTimeout> | null = null;
+/** 请求序号：快速输入时丢弃过期响应，避免旧结果覆盖新结果 */
+let requestSeq = 0;
 
 const spaceOptions = computed(() =>
   wiki.spaces
@@ -52,11 +54,14 @@ async function runSearch() {
     authors.value = [];
     return;
   }
+  const seq = ++requestSeq;
   try {
     const data = await api.searchPages(text, filter);
+    if (seq !== requestSeq) return;
     results.value = data.pages;
     authors.value = data.authors ?? [];
   } catch {
+    if (seq !== requestSeq) return;
     results.value = [];
   }
 }
@@ -152,6 +157,7 @@ const showResults = computed(
         :key="page.id"
         :page="page"
         :space="wiki.getSpace(page.spaceId)"
+        :query="query"
         @click="go(page)"
       />
     </div>
