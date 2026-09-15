@@ -151,7 +151,13 @@ export function usePageEditor() {
     void refreshTeamNames();
 
     // 1) 云草稿（服务端「暂存」）：显式暂存过才存在
-    const draft = await wiki.loadDraft(pageId.value);
+    // 草稿接口失败（如 token 失效 / 权限不足）不能中断正文加载，否则编辑页会一直卡在「正在载入正文」
+    let draft: Awaited<ReturnType<typeof wiki.loadDraft>> = null;
+    try {
+      draft = await wiki.loadDraft(pageId.value);
+    } catch {
+      draft = null;
+    }
     // 草稿可能来自历史脏数据（例如组件误挂载时写入的空草稿）：正文为空时直接忽略，
     // 否则会把已经加载好的正式正文清空，表现为「重新进编辑页内容消失」。
     if (draft && (draft.content ?? '').trim()) {
