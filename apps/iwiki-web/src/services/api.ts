@@ -604,6 +604,14 @@ export const api = {
     });
   },
 
+  /** 显式设置文档可编辑成员（覆盖式，允许移除；创建者与操作者始终保留） */
+  setPageMembers(pageId: string, editorUserIds: string[]) {
+    return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}/members`, {
+      method: 'PUT',
+      body: JSON.stringify({ editorUserIds }),
+    });
+  },
+
   /** 移动文档（目录树拖拽）：改父文档 / 跨空间移动 */
   movePage(pageId: string, body: { targetSpaceId?: string | null; targetParentPageId?: string | null }) {
     return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}/move`, {

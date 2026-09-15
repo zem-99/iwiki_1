@@ -440,7 +440,9 @@ export function recordPageEditors(
   publishingUserId: string,
   explicitIds?: string[]
 ) {
-  if (explicitIds) {
+  // 空数组视为「不显式覆盖」：走累积路径保留现有编辑者。
+  // 否则发布者未携带成员列表（前端 filter 掉创建者后为 []）时会误删其他协同编辑者。
+  if (explicitIds && explicitIds.length) {
     setPageEditors(pageId, [...new Set([creatorId, publishingUserId, ...explicitIds])]);
     return;
   }

@@ -942,6 +942,13 @@ export const useWikiStore = defineStore('wiki', () => {
     return { conflict: false as const, newRevNo: r.newRevNo };
   }
 
+  /** 显式设置可编辑成员（成员管理 UI「完成」调用；覆盖式，允许移除） */
+  async function setPageMembers(pageId: string, editorUserIds: string[]) {
+    const { page: updated } = await api.setPageMembers(pageId, editorUserIds);
+    if (updated) upsertPage(updated);
+    return updated;
+  }
+
   async function resolveWikiConflict(
     pageId: string,
     finalContent: string,
@@ -1242,6 +1249,7 @@ export const useWikiStore = defineStore('wiki', () => {
     deleteDraft: collabStore.deleteDraft,
     loadWikiEditInfo: collabStore.loadWikiEditInfo,
     saveWikiPageCollab,
+    setPageMembers,
     getWikiConflictDraft: collabStore.getWikiConflictDraft,
     resolveWikiConflict,
     createPage,

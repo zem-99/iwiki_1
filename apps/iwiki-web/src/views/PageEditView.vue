@@ -37,6 +37,9 @@ const {
   viewerMembers,
   editorMembers,
   pageTeams,
+  savingMembers,
+  saveMembers,
+  refreshMembers,
   visibilityOptions,
   saveDraftNow,
   publish,
@@ -94,6 +97,16 @@ onBeforeUnmount(() => document.removeEventListener('selectionchange', onSelectio
 const showPermModal = ref(false);
 const deleting = ref(false);
 const savingDraft = ref(false);
+
+async function openPermModal() {
+  await refreshMembers();
+  showPermModal.value = true;
+}
+
+async function confirmPermModal() {
+  await saveMembers();
+  showPermModal.value = false;
+}
 
 async function saveDraft() {
   savingDraft.value = true;
@@ -256,7 +269,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <span class="doc-edit__mode" title="协作方式在创建时确定，不可更改">
           {{ page.collabMode === 'normal' ? '普通文档' : '共享文档' }}
         </span>
-        <SlButton variant="secondary" size="sm" @click="showPermModal = true">
+        <SlButton variant="secondary" size="sm" @click="openPermModal">
           权限 · {{ wiki.visibilityLabel(visibility) }}
         </SlButton>
         <SlButton variant="secondary" size="sm" :loading="savingDraft" @click="saveDraft">暂存</SlButton>
@@ -395,7 +408,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         </div>
       </div>
       <template #footer>
-        <SlButton size="sm" @click="showPermModal = false">完成</SlButton>
+        <SlButton size="sm" :loading="savingMembers" @click="confirmPermModal">完成</SlButton>
       </template>
     </SlModal>
   </div>

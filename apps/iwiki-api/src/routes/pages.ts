@@ -17,6 +17,7 @@ import {
   mapSpace,
   setAllowedPageTeams,
   setAllowedUsers,
+  setPageEditors,
   recordPageEditors,
   withCreatorAllowed,
   getTeamMemberRole,
@@ -653,6 +654,42 @@ router.post('/', authMiddleware, (req, res) => {
   // 通知其他在线客户端刷新该空间的文档列表/目录树
   broadcastCatalogChange(page.spaceId, page.parentId ?? null);
   res.status(201).json({ page });
+});
+
+/**
+ * 显式设置文档可编辑成员（成员管理 UI「完成」时调用）。
+ * 与发布路径不同：这里是覆盖式写入，允许移除成员。始终保留创建者与本次操作者。
+ */
+router.put('/:pageId/members', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canEditPage(page, space, req.user!.id, req.user!.role)) {
+    res.status(403).json({ error: '无权管理该文档成员' });
+    return;
+  }
+  const { editorUserIds } = req.body as { editorUserIds?: unknown };
+  if (!Array.isArray(editorUserIds)) {
+    res.status(400).json({ error: '缺少 editorUserIds' });
+    return;
+  }
+  const ids = [...new Set([page.editorId, req.user!.id, ...editorUserIds.filter((x): x is string => typeof x === 'string' && Boolean(x))])];
+  setPageEditors(page.id, ids);
+  const updated = mapPage(
+    db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
+  );
+  res.json({ page: updated });
 });
 
 router.put('/:pageId', authMiddleware, (req, res) => {

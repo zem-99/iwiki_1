@@ -1,5 +1,6 @@
 import { db } from '../../db/init.js';
 import {
+  addPageEditor,
   canEditPage,
   getSpaceRow,
   mapPage,
@@ -166,7 +167,11 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       );
     }
 
-    recordPageEditors(input.pageId, page.editorId, input.userId, input.editorUserIds);
+    // 发布路径的编辑者只增不删：携带的编辑者仅做新增，绝不移除既有协同者。
+    // 原因：发布者本地快照可能不含「打开编辑器后被审批加入」的协同者，覆盖式写入会误删他们。
+    // 成员移除/管理走专门的 PUT /pages/:pageId/members 接口。
+    recordPageEditors(input.pageId, page.editorId, input.userId);
+    for (const uid of input.editorUserIds ?? []) addPageEditor(input.pageId, uid);
     db.prepare('DELETE FROM page_drafts WHERE page_id = ? AND user_id = ?').run(
       input.pageId,
       input.userId

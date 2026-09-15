@@ -111,6 +111,35 @@ export function usePageEditor() {
     return editorMembers.value.map((u) => u.id).filter((id) => id !== creatorId.value);
   }
 
+  const savingMembers = ref(false);
+
+  /** 打开权限弹窗前刷新一次成员：避免本地快照过旧，保存时误删刚被加入的协同者 */
+  async function refreshMembers() {
+    if (!pageId.value) return;
+    try {
+      const p = await wiki.loadPageContent(pageId.value, { force: true });
+      if (p) editorMembers.value = toMembers([p.editorId, ...(p.editorUserIds ?? [])]);
+    } catch {
+      /* 刷新失败沿用当前列表 */
+    }
+  }
+
+  /** 保存成员管理（覆盖式，允许移除）：创建者与操作者由后端始终保留 */
+  async function saveMembers() {
+    if (!pageId.value) return;
+    savingMembers.value = true;
+    try {
+      const updated = await wiki.setPageMembers(pageId.value, editorMemberIds());
+      if (updated) {
+        editorMembers.value = toMembers([updated.editorId, ...(updated.editorUserIds ?? [])]);
+      }
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '保存成员失败');
+    } finally {
+      savingMembers.value = false;
+    }
+  }
+
   /**
    * 编辑模式在创建时二选一，此后锁定不可再切换。
    * 富文本（doc）与 Markdown 的渲染并不兼容，二者不能混用；这里只认创建时写入的 editorMode。
@@ -386,6 +415,9 @@ watch(
     editorMembers,
     viewerMembers,
     pageTeams,
+    savingMembers,
+    saveMembers,
+    refreshMembers,
     creatorId,
     draftSavedAt,
     published,
