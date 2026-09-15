@@ -87,8 +87,8 @@
           @click="markAsRead(notification.id)"
         >
           <div class="notification-content">
-            <div class="notification-title">{{ notification.title }}</div>
-            <div class="notification-text">{{ notification.content }}</div>
+            <div class="notification-title">{{ decodeHtmlEntities(notification.title) }}</div>
+            <div class="notification-text">{{ decodeHtmlEntities(notification.content) }}</div>
             <div class="notification-time">{{ formatTime(notification.created_at) }}</div>
           </div>
           <div
@@ -131,6 +131,8 @@ import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { NotificationAPI } from '@/services/notification-api';
 import { api } from '@/services/api';
 import { onNotification, onUnreadCountChange, wsConnected } from '@/services/websocket-client';
+import { useWikiStore } from '@/stores/wiki';
+import { decodeHtmlEntities } from '@/utils/html-entity';
 import type { Notification } from '@/types/notification';
 
 const props = defineProps<{
@@ -140,6 +142,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   // 可以添加事件
 }>();
+
+const wiki = useWikiStore();
 
 // 响应式数据
 const showDropdown = ref(false);
@@ -178,6 +182,10 @@ const handleAccessRequest = async (notification: Notification, approve: boolean)
     if (idx >= 0) notifications.value.splice(idx, 1);
     await NotificationAPI.markAsRead(notification.id).catch(() => {});
     await updateUnreadCount();
+    // 审批落库后立即刷新权限：本端协作者列表即时更新，申请人端由 WS 通知触发刷新
+    const pageId =
+      (notification.related_id as string) || (notification.metadata?.page_id as string) || '';
+    await wiki.refreshPermissions(pageId || undefined);
   } catch (error) {
     console.error('处理访问申请失败:', error);
   } finally {
@@ -365,6 +373,12 @@ onMounted(async () => {
     showNotificationToast(notification);
     // 实时通知若缺少申请 id（旧格式），回填
     void enrichAccessRequestIds();
+    // 收到授权结果通知：刷新权限，申请人无需刷新页面即可获得编辑/查看权限
+    if (notification.type === 'access_granted' || notification.type === 'access_rejected') {
+      const pageId =
+        (notification.related_id as string) || (notification.metadata?.page_id as string) || '';
+      void wiki.refreshPermissions(pageId || undefined);
+    }
   });
 
   // 监听未读数量变化

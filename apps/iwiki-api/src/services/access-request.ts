@@ -7,14 +7,7 @@ import {
   mapPage,
   mapSpace,
 } from './permission.js';
-import {
-  buildApprovalRequestMail,
-  buildApprovalResultMail,
-  isMailConfigured,
-  mailConfig,
-  sendMail,
-} from './mailer.js';
-import { createEmailActionToken, invalidateRequestTokens } from './email-action.js';
+import { invalidateRequestTokens } from './email-action.js';
 
 export type AccessRequestType = 'view' | 'edit';
 
@@ -99,10 +92,6 @@ export function applyAccessRequestDecision(
   return getAccessRequestRow(request.id)!;
 }
 
-function pageWebUrl(spaceId: string, pageId: string): string {
-  return `${mailConfig.publicWebUrl}/space/${spaceId}/page/${pageId}`;
-}
-
 export type Approver = {
   id: string;
   name: string;
@@ -146,74 +135,3 @@ export function getPageApprovers(pageEditorId: string): Approver[] {
   return [...map.values()];
 }
 
-/**
- * 审批人邮箱（去重、有 email 的）。
- * - 传入 approverIds 时仅取其中合法的审批人（避免申请人指定任意邮箱）；
- * - 未指定时默认只发给文档创建人。
- */
-export function getApproverEmails(pageEditorId: string, approverIds?: string[]): string[] {
-  const approvers = getPageApprovers(pageEditorId);
-  // 未指定：默认只发给创建者
-  const allowIds = approverIds?.length ? new Set(approverIds) : new Set([pageEditorId]);
-  const emails = new Set<string>();
-  for (const a of approvers) {
-    if (!allowIds.has(a.id)) continue;
-    const user = getUserById(a.id);
-    if (user?.email?.trim()) emails.add(user.email.trim());
-  }
-  return [...emails].filter(Boolean);
-}
-
-/** 发送审批提醒邮件（含一键通过/拒绝链接），返回收件人数；approverIds 指定发给谁 */
-export async function sendApprovalRequestMail(
-  request: AccessRequestRow,
-  approverIds?: string[]
-): Promise<number> {
-  if (!isMailConfigured()) {
-    throw new Error('未配置邮件服务');
-  }
-  const detail = mapAccessRequestDetail(request);
-  const recipients = getApproverEmails(detail.approverId, approverIds);
-  if (!recipients.length) {
-    throw new Error('所选审批人均未设置邮箱，无法发送提醒');
-  }
-  const approveToken = createEmailActionToken(request.id, 'approve');
-  const rejectToken = createEmailActionToken(request.id, 'reject');
-  const actionBase = `${mailConfig.publicApiUrl}/permissions/email-action?token=`;
-
-  const { subject, html } = buildApprovalRequestMail({
-    applicantName: detail.userName,
-    pageTitle: detail.pageTitle,
-    requestType: detail.type,
-    message: detail.message,
-    createdAt: detail.createdAt,
-    approveUrl: `${actionBase}${approveToken}`,
-    rejectUrl: `${actionBase}${rejectToken}`,
-    detailUrl: `${mailConfig.publicWebUrl}/me?tab=approvals`,
-  });
-  await sendMail(recipients, subject, html);
-  db.prepare('UPDATE access_requests SET last_notified_at = ? WHERE id = ?').run(
-    new Date().toISOString(),
-    request.id
-  );
-  return recipients.length;
-}
-
-/** 审批结果通知申请人（无邮箱 / 未配置 SMTP 时静默跳过） */
-export function notifyApplicantResult(request: AccessRequestRow, approved: boolean) {
-  if (!isMailConfigured()) return;
-  const applicant = getUserById(request.user_id);
-  const email = applicant?.email?.trim();
-  if (!email) return;
-  const detail = mapAccessRequestDetail(request);
-  const { subject, html } = buildApprovalResultMail({
-    applicantName: detail.userName,
-    pageTitle: detail.pageTitle,
-    requestType: detail.type,
-    approved,
-    pageUrl: pageWebUrl(detail.spaceId, detail.pageId),
-  });
-  sendMail(email, subject, html).catch((e) => {
-    console.error('[mail] 审批结果邮件发送失败:', e instanceof Error ? e.message : e);
-  });
-}

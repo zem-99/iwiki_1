@@ -796,6 +796,11 @@ export const api = {
     );
   },
 
+  /** 我已获授权的文档 id 列表（权限变更后用于即时刷新前端判权） */
+  getMyGrants() {
+    return request<{ grantedPageIds: string[] }>('/permissions/me/grants');
+  },
+
   /** 经后端上传图片，返回可写入 Markdown 的本地或图床 URL */
   async uploadImage(
     file: File,

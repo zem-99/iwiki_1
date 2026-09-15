@@ -36,8 +36,8 @@ export class DatabaseNotificationStorage implements INotificationStorage {
       id,
       data.user_id,
       data.type,
-      this.sanitizeHtml(data.title ?? ''),
-      this.sanitizeHtml(data.content ?? ''),
+      data.title ?? '',
+      data.content ?? '',
       data.related_id || null,
       data.related_type || null,
       now,
@@ -72,8 +72,8 @@ export class DatabaseNotificationStorage implements INotificationStorage {
           ids[i],
           data.user_id,
           data.type,
-          this.sanitizeHtml(data.title ?? ''),
-          this.sanitizeHtml(data.content ?? ''),
+          data.title ?? '',
+          data.content ?? '',
           data.related_id || null,
           data.related_type || null,
           now,
@@ -395,20 +395,5 @@ export class DatabaseNotificationStorage implements INotificationStorage {
       expires_at: row.expires_at,
       status: row.status
     };
-  }
-  
-  /**
-   * HTML转义，防止XSS攻击
-   */
-  private sanitizeHtml(text: string): string {
-    const map: Record<string, string> = {
-      '&': '&amp;',
-      '<': '&lt;',
-      '>': '&gt;',
-      '"': '&quot;',
-      "'": '&#039;'
-    };
-    
-    return text.replace(/[&<>"']/g, (char) => map[char]);
   }
 }

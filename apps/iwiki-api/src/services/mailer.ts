@@ -134,19 +134,6 @@ function escapeHtml(text: string): string {
     .replace(/"/g, '&quot;');
 }
 
-const REQUEST_TYPE_LABEL: Record<string, string> = { view: '查看', edit: '编辑' };
-
-export type ApprovalMailData = {
-  applicantName: string;
-  pageTitle: string;
-  requestType: string;
-  message: string;
-  createdAt: string;
-  approveUrl: string;
-  rejectUrl: string;
-  detailUrl: string;
-};
-
 function mailShell(title: string, bodyHtml: string): string {
   return `<!DOCTYPE html>
 <html lang="zh-CN">
@@ -178,57 +165,6 @@ function infoTable(rows: [string, string][]): string {
     )
     .join('');
   return `<table style="border-collapse:collapse;margin:12px 0;font-size:14px;">${tr}</table>`;
-}
-
-/** 审批请求邮件（发给文档创建人 / 平台管理员） */
-export function buildApprovalRequestMail(data: ApprovalMailData): { subject: string; html: string } {
-  const typeLabel = REQUEST_TYPE_LABEL[data.requestType] ?? data.requestType;
-  const subject = `[iWiki] ${data.applicantName} 申请${typeLabel}权限：${data.pageTitle}`;
-  const rows: [string, string][] = [
-    ['申请人', data.applicantName],
-    ['文档', data.pageTitle],
-    ['申请类型', `${typeLabel}权限`],
-    ['申请时间', data.createdAt],
-  ];
-  if (data.message.trim()) rows.push(['留言', data.message.trim()]);
-
-  const body = `
-    <p style="margin:0 0 4px;"><strong>${escapeHtml(data.applicantName)}</strong> 请求获得文档的<strong>${escapeHtml(typeLabel)}权限</strong>，等待你的审批。</p>
-    ${infoTable(rows)}
-    <div style="margin:20px 0 8px;">
-      <a href="${data.approveUrl}" style="display:inline-block;padding:10px 28px;background:#059669;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;margin-right:12px;">通过</a>
-      <a href="${data.rejectUrl}" style="display:inline-block;padding:10px 28px;background:#dc2626;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">拒绝</a>
-    </div>
-    <p style="margin:16px 0 0;color:#6b7280;font-size:12px;">
-      按钮 72 小时内有效，点击后无需登录即可完成审批；也可以登录 iWiki 在
-      <a href="${data.detailUrl}" style="color:#1d4ed8;">「待我审批」</a>中处理。
-    </p>`;
-  return { subject, html: mailShell('权限申请待审批', body) };
-}
-
-/** 审批结果邮件（发给申请人） */
-export function buildApprovalResultMail(data: {
-  applicantName: string;
-  pageTitle: string;
-  requestType: string;
-  approved: boolean;
-  pageUrl: string;
-}): { subject: string; html: string } {
-  const typeLabel = REQUEST_TYPE_LABEL[data.requestType] ?? data.requestType;
-  const verdict = data.approved ? '已通过' : '已被拒绝';
-  const subject = `[iWiki] 你的${typeLabel}权限申请${verdict}：${data.pageTitle}`;
-  const body = `
-    <p style="margin:0 0 4px;">${escapeHtml(data.applicantName)}，你好：</p>
-    <p style="margin:0 0 4px;">你对文档 <strong>${escapeHtml(data.pageTitle)}</strong> 的<strong>${escapeHtml(typeLabel)}权限</strong>申请
-      <strong style="color:${data.approved ? '#059669' : '#dc2626'};">${verdict}</strong>。</p>
-    ${
-      data.approved
-        ? `<div style="margin:20px 0 8px;">
-             <a href="${data.pageUrl}" style="display:inline-block;padding:10px 28px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">打开文档</a>
-           </div>`
-        : `<p style="margin:12px 0 0;color:#6b7280;">如有疑问可联系文档创建人。</p>`
-    }`;
-  return { subject, html: mailShell(`权限申请${verdict}`, body) };
 }
 
 /** CodeWiki 配额申请邮件（发给平台管理员） */

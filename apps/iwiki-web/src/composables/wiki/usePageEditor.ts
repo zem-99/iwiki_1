@@ -345,6 +345,16 @@ export function usePageEditor() {
     router.push({ name: 'page', params: { spaceId: spaceId.value, pageId: pageId.value } });
   }
 
+  // 权限变更（如审批通过）后 page.editorUserIds 变化时，同步「可编辑成员」列表，无需刷新页面
+  watch(
+    () => page.value?.editorUserIds,
+    (ids) => {
+      const p = page.value;
+      if (!p || !ids) return;
+      editorMembers.value = toMembers([p.editorId, ...ids]);
+    }
+  );
+
   watch(pageId, loadEditor, { immediate: true });
 watch(
   [title, content, visibility, viewerMembers, editorMembers, pageTeams],

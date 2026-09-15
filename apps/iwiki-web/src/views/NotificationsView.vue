@@ -66,11 +66,11 @@
         
         <div class="notification-content">
           <div class="notification-header">
-            <h4 class="notification-title">{{ notification.title }}</h4>
+            <h4 class="notification-title">{{ decodeHtmlEntities(notification.title) }}</h4>
             <span class="notification-time">{{ formatTime(notification.createdAt) }}</span>
           </div>
           
-          <p class="notification-text">{{ notification.content }}</p>
+          <p class="notification-text">{{ decodeHtmlEntities(notification.content) }}</p>
           
           <div v-if="displayMeta(notification).length" class="notification-meta">
             <span 
@@ -78,7 +78,7 @@
               :key="entry.key"
               class="meta-tag"
             >
-              {{ entry.label }}: {{ entry.value }}
+              {{ entry.label }}: {{ decodeHtmlEntities(entry.value) }}
             </span>
           </div>
           
@@ -128,6 +128,8 @@ import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { NotificationAPI } from '@/services/notification-api';
 import { api } from '@/services/api';
 import { onNotification, onUnreadCountChange } from '@/services/websocket-client';
+import { useWikiStore } from '@/stores/wiki';
+import { decodeHtmlEntities } from '@/utils/html-entity';
 import type { Notification } from '@/types/notification';
 
 /** 视图使用的通知行（由后端 snake_case 映射为 camelCase） */
@@ -160,6 +162,8 @@ function toRow(n: Notification): NotificationRow {
 }
 
 const PAGE_SIZE = 20;
+
+const wiki = useWikiStore();
 
 const loading = ref(true);
 const loadingMore = ref(false);
@@ -214,6 +218,9 @@ const handleAccessRequest = async (n: NotificationRow, approve: boolean) => {
     } catch {
       /* 未读数刷新失败不影响主流程 */
     }
+    // 审批落库后立即刷新权限：本端协作者列表即时更新，申请人端由 WS 通知触发刷新
+    const pageId = (n.relatedId as string) || (n.metadata?.page_id as string) || '';
+    await wiki.refreshPermissions(pageId || undefined);
   } catch (e) {
     console.error('处理访问申请失败:', e);
   } finally {
@@ -272,6 +279,11 @@ onMounted(() => {
     notifications.value.unshift(toRow(n));
     unreadCount.value++;
     void enrichAccessRequestIds();
+    // 收到授权结果通知：刷新权限，申请人无需刷新页面即可获得编辑/查看权限
+    if (n.type === 'access_granted' || n.type === 'access_rejected') {
+      const pageId = (n.related_id as string) || (n.metadata?.page_id as string) || '';
+      void wiki.refreshPermissions(pageId || undefined);
+    }
   });
 
   // 实时未读数推送

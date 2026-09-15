@@ -29,7 +29,7 @@ async function loadApprovers() {
     const list = await wiki.loadPageApprovers(props.page.id);
     approvers.value = list;
     // 默认选中创建者（有邮箱时）
-    const creator = list.find((a) => a.roles.includes('creator') && a.hasEmail);
+    const creator = list.find((a) => a.roles.includes('creator'));
     selectedApproverIds.value = creator ? [creator.id] : [];
   } catch {
     approvers.value = [];
@@ -60,7 +60,7 @@ async function submitRequest() {
       type: 'edit',
       message: message.value.trim(),
     });
-    // 申请成功后，向所选审批人发送邮件提醒（best-effort，不阻断申请）
+    // 申请成功后，向所选审批人发送站内提醒（best-effort，不阻断申请）
     if (selectedApproverIds.value.length) {
       try {
         await wiki.remindAccessRequest(req.id, selectedApproverIds.value);
@@ -69,7 +69,7 @@ async function submitRequest() {
           remindState.value = 'idle';
         }, 3000);
       } catch (e) {
-        remindError.value = e instanceof Error ? e.message : '邮件发送失败，可稍后重试';
+        remindError.value = e instanceof Error ? e.message : '发送失败，可稍后重试';
       }
     }
     showModal.value = false;
@@ -121,7 +121,7 @@ async function sendRemind() {
         :disabled="remindState === 'sending'"
         @click="openRemind"
       >
-        {{ remindState === 'sending' ? '发送中…' : remindState === 'sent' ? '已发送提醒' : '发送邮件提醒' }}
+        {{ remindState === 'sending' ? '发送中…' : remindState === 'sent' ? '已发送提醒' : '提醒审批人' }}
       </SlButton>
       <span v-if="remindError && !showRemindModal" class="edit-req__error">{{ remindError }}</span>
     </template>
@@ -137,19 +137,14 @@ async function sendRemind() {
       <p v-if="approversLoading" class="edit-req__hint">加载审批人…</p>
       <ul v-else-if="approvers.length" class="edit-req__approvers">
         <li v-for="a in approvers" :key="a.id" class="edit-req__approver">
-          <label
-            class="edit-req__approver-label"
-            :class="{ 'edit-req__approver-label--disabled': !a.hasEmail }"
-          >
+          <label class="edit-req__approver-label">
             <input
               type="checkbox"
               :checked="selectedApproverIds.includes(a.id)"
-              :disabled="!a.hasEmail"
               @change="toggleApprover(a.id)"
             />
             <span class="edit-req__approver-name">{{ a.name }}</span>
             <span v-if="roleLabel(a)" class="edit-req__approver-role">{{ roleLabel(a) }}</span>
-            <span v-if="!a.hasEmail" class="edit-req__approver-noemail">未设置邮箱</span>
           </label>
         </li>
       </ul>
@@ -162,7 +157,7 @@ async function sendRemind() {
         :rows="3"
       />
       <p class="edit-req__hint">
-        勾选的审批人会收到邮件提醒；不勾选也可提交，审批人可在「待我审批」中处理。
+        勾选的审批人会收到站内提醒；不勾选也可提交，审批人可在「待我审批」中处理。
       </p>
       <SlAlert v-if="error" variant="error" class="edit-req__alert">{{ error }}</SlAlert>
       <template #footer>
@@ -174,24 +169,22 @@ async function sendRemind() {
     </SlModal>
 
     <SlModal v-model="showRemindModal" title="选择审批人" width="420px">
-      <p class="edit-req__modal-text">选择要发送邮件提醒的审批人（仅列出可审批本文档的用户）。</p>
+      <p class="edit-req__modal-text">选择要提醒的审批人（通过站内通知送达）。</p>
       <p v-if="approversLoading" class="edit-req__hint">加载审批人…</p>
       <ul v-else-if="approvers.length" class="edit-req__approvers">
         <li v-for="a in approvers" :key="a.id" class="edit-req__approver">
-          <label class="edit-req__approver-label" :class="{ 'edit-req__approver-label--disabled': !a.hasEmail }">
+          <label class="edit-req__approver-label">
             <input
               type="checkbox"
               :checked="selectedApproverIds.includes(a.id)"
-              :disabled="!a.hasEmail"
               @change="toggleApprover(a.id)"
             />
             <span class="edit-req__approver-name">{{ a.name }}</span>
             <span v-if="roleLabel(a)" class="edit-req__approver-role">{{ roleLabel(a) }}</span>
-            <span v-if="!a.hasEmail" class="edit-req__approver-noemail">未设置邮箱</span>
           </label>
         </li>
       </ul>
-      <p v-else class="edit-req__hint">未找到可发送邮件的审批人。</p>
+      <p v-else class="edit-req__hint">未找到可提醒的审批人。</p>
       <SlAlert v-if="remindError" variant="error" class="edit-req__alert">{{ remindError }}</SlAlert>
       <template #footer>
         <SlButton variant="secondary" @click="showRemindModal = false">取消</SlButton>

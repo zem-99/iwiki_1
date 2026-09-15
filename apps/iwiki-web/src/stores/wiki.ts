@@ -241,6 +241,29 @@ export const useWikiStore = defineStore('wiki', () => {
     }
   }
 
+  /** 重新拉取「我已获授权的文档」：审批通过 / 收到授权通知后调用，保证权限即时生效 */
+  async function refreshGrantedPageIds() {
+    try {
+      const { grantedPageIds: ids } = await api.getMyGrants();
+      grantedPageIds.value = ids ?? [];
+    } catch {
+      /* 拉取失败保留旧值，服务端仍会兜底判定 */
+    }
+  }
+
+  /**
+   * 权限变更后统一刷新：授权列表 + 指定文档元数据（含协作者）+ 我的申请 / 待审批。
+   * 审批人或申请人处理完审批后调用，避免必须刷新页面才能看到新权限。
+   */
+  async function refreshPermissions(pageId?: string) {
+    await Promise.allSettled([
+      refreshGrantedPageIds(),
+      pageId ? loadPageContent(pageId, { force: true }) : Promise.resolve(null),
+      accessRequestStore.loadMyAccessRequests(),
+      accessRequestStore.loadPendingApprovals(),
+    ]);
+  }
+
   function reset() {
     initialized.value = false;
     loading.value = false;
@@ -1135,6 +1158,8 @@ export const useWikiStore = defineStore('wiki', () => {
     grantedPageIds,
     myTeamIds,
     refreshMyTeamIds,
+    refreshGrantedPageIds,
+    refreshPermissions,
     reset,
     bootstrap,
     ensureInitialized,
