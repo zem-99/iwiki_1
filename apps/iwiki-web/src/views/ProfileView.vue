@@ -4,7 +4,7 @@ import { useRouter } from 'vue-router';
 import AddDocButton from '@/components/AddDocButton.vue';
 import CodeWikiRegisterModal from '@/components/CodeWikiRegisterModal.vue';
 import CodeWikiQuotaRequestModal from '@/components/CodeWikiQuotaRequestModal.vue';
-import { useProfilePage } from '@/composables/wiki/useProfilePage';
+import { useProfilePage, type ProfileTab } from '@/composables/wiki/useProfilePage';
 import { useApiTokens } from '@/composables/wiki/useApiTokens';
 import { useUserAvatar } from '@/composables/useUserAvatar';
 import { api, type CodeWikiItem } from '@/services/api';
@@ -26,7 +26,6 @@ const {
   handleRemindQuota,
   requestTypeLabel,
   myDocuments,
-  recentRead,
   myRequests,
   myQuotaRequests,
   pendingApprovals,
@@ -68,6 +67,27 @@ const {
 const avatarUrl = useUserAvatar();
 const showCodeWikiModal = ref(false);
 const showQuotaRequestModal = ref(false);
+
+/** 个人主页 6 个 tab */
+type ProfileTabDef = { key: ProfileTab; label: string; badge?: number; warn?: boolean };
+const profileTabs = computed<ProfileTabDef[]>(() => [
+  { key: 'documents', label: '我的文档' },
+  { key: 'requests', label: '我的申请', badge: pendingRequestCount.value },
+  { key: 'approvals', label: '待我审批', badge: pendingApprovalCount.value, warn: true },
+  { key: 'codewiki', label: 'CodeWiki' },
+  { key: 'tokens', label: 'API Token' },
+  { key: 'appearance', label: '外观设置' },
+]);
+
+/** 我的文档分页：默认只渲染一页，避免文档多时整屏铺满 */
+const docPage = ref(1);
+const DOC_PAGE_SIZE = 10;
+const pagedDocuments = computed(() =>
+  myDocuments.value.slice(
+    (docPage.value - 1) * DOC_PAGE_SIZE,
+    docPage.value * DOC_PAGE_SIZE
+  )
+);
 
 /* ---- 外观：字体偏好 ---- */
 const fontPref = ref<FontPref>(loadFontPref());
@@ -255,33 +275,67 @@ onBeforeUnmount(() => {
       <button type="button" class="profile-head__logout" @click="logout">退出</button>
     </header>
 
-    <section class="profile-section">
-      <div class="profile-section__tabs">
-        <button
-          type="button"
-          class="profile-tab"
-          :class="{ 'profile-tab--active': activeTab === 'requests' }"
-          @click="switchTab('requests')"
+    <div class="profile-tabs iwiki-surface" role="tablist" aria-label="个人主页">
+      <button
+        v-for="t in profileTabs"
+        :key="t.key"
+        type="button"
+        role="tab"
+        class="profile-tab"
+        :class="{ 'profile-tab--active': activeTab === t.key }"
+        @click="switchTab(t.key)"
+      >
+        {{ t.label }}
+        <span
+          v-if="t.badge"
+          class="profile-tab__badge"
+          :class="{ 'profile-tab__badge--warn': t.warn }"
         >
-          我的申请
-          <span v-if="pendingRequestCount" class="profile-tab__badge">
-            {{ pendingRequestCount }}
-          </span>
-        </button>
-        <button
-          type="button"
-          class="profile-tab"
-          :class="{ 'profile-tab--active': activeTab === 'approvals' }"
-          @click="switchTab('approvals')"
-        >
-          待我审批
-          <span v-if="pendingApprovalCount" class="profile-tab__badge profile-tab__badge--warn">
-            {{ pendingApprovalCount }}
-          </span>
-        </button>
-      </div>
+          {{ t.badge }}
+        </span>
+      </button>
+    </div>
 
-      <div v-if="activeTab === 'requests'">
+    <!-- 我的文档 -->
+    <div v-if="activeTab === 'documents'">
+      <section class="profile-section">
+        <div class="my-docs__section-head">
+          <h2 class="iwiki-section-label">全部文档</h2>
+          <span class="my-docs__count">{{ myDocuments.length }} 篇</span>
+        </div>
+        <ul v-if="pagedDocuments.length" class="profile-docs">
+          <li
+            v-for="doc in pagedDocuments"
+            :key="doc.id"
+            class="profile-doc iwiki-surface"
+            @click="openDoc(doc.spaceId, doc.id)"
+          >
+            <div class="profile-doc__body">
+              <h3 class="profile-doc__title">{{ doc.title }}</h3>
+              <p class="profile-doc__content">{{ excerpt(doc.content) }}</p>
+              <span class="profile-doc__meta">
+                {{ wiki.getSpace(doc.spaceId)?.name }} · {{ wiki.visibilityLabel(doc.visibility) }} · {{ doc.updatedAt }}
+              </span>
+            </div>
+            <svg class="profile-doc__arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M9 18l6-6-6-6"/>
+            </svg>
+          </li>
+        </ul>
+        <p v-else class="iwiki-empty">还没有文档，点击右上角 + 添加</p>
+        <div v-if="myDocuments.length > DOC_PAGE_SIZE" class="my-docs__pager">
+          <SlPagination
+            :page="docPage"
+            :page-size="DOC_PAGE_SIZE"
+            :total="myDocuments.length"
+            @update:page="(p: number) => (docPage = p)"
+          />
+        </div>
+      </section>
+    </div>
+
+    <!-- 我的申请 -->
+    <div v-else-if="activeTab === 'requests'">
         <ul v-if="myRequests.length || myQuotaRequests.length" class="profile-access">
           <li v-for="req in myQuotaRequests" :key="req.id" class="profile-access__item iwiki-surface">
             <div class="profile-access__main">
@@ -384,7 +438,8 @@ onBeforeUnmount(() => {
         <p v-else class="iwiki-empty">暂无申请记录</p>
       </div>
 
-      <div v-else>
+      <!-- 待我审批 -->
+    <div v-else-if="activeTab === 'approvals'">
         <ul
           v-if="pendingApprovals.length || pendingQuotaApprovals.length"
           class="profile-access"
@@ -470,8 +525,9 @@ onBeforeUnmount(() => {
         </ul>
         <p v-else class="iwiki-empty">暂无待审批申请</p>
       </div>
-    </section>
 
+    <!-- CodeWiki -->
+    <div v-else-if="activeTab === 'codewiki'">
     <section class="profile-section">
       <div class="profile-cw__head">
         <h2 class="iwiki-section-label">我的 CodeWiki</h2>
@@ -526,31 +582,10 @@ onBeforeUnmount(() => {
       </ul>
       <p v-else-if="!codeWikiLoading" class="iwiki-empty">还没有 CodeWiki，点击「新建」粘贴 Git 地址开始生成</p>
     </section>
+    </div>
 
-    <section class="profile-section">
-      <h2 class="iwiki-section-label">我的文档</h2>
-      <ul v-if="myDocuments.length" class="profile-docs">
-        <li
-          v-for="doc in myDocuments"
-          :key="doc.id"
-          class="profile-doc iwiki-surface"
-          @click="openDoc(doc.spaceId, doc.id)"
-        >
-          <div class="profile-doc__body">
-            <h3 class="profile-doc__title">{{ doc.title }}</h3>
-            <p class="profile-doc__content">{{ excerpt(doc.content) }}</p>
-            <span class="profile-doc__meta">
-              {{ wiki.getSpace(doc.spaceId)?.name }} · {{ wiki.visibilityLabel(doc.visibility) }} · {{ doc.updatedAt }}
-            </span>
-          </div>
-          <svg class="profile-doc__arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M9 18l6-6-6-6"/>
-          </svg>
-        </li>
-      </ul>
-      <p v-else class="iwiki-empty">还没有文档，点击右上角 + 添加</p>
-    </section>
-
+    <!-- 外观设置 -->
+    <div v-else-if="activeTab === 'appearance'">
     <section class="profile-section">
       <h2 class="iwiki-section-label">外观设置</h2>
       <div class="profile-appearance iwiki-surface">
@@ -574,7 +609,10 @@ onBeforeUnmount(() => {
         </div>
       </div>
     </section>
+    </div>
 
+    <!-- API Token -->
+    <div v-else-if="activeTab === 'tokens'">
     <section class="profile-section">
       <h2 class="iwiki-section-label">API Token</h2>
       <div class="profile-tokens iwiki-surface">
@@ -616,26 +654,7 @@ onBeforeUnmount(() => {
         <p v-else-if="!tokensLoading" class="profile-tokens__empty">暂无 Token</p>
       </div>
     </section>
-
-    <section v-if="recentRead.length" class="profile-section">
-      <h2 class="iwiki-section-label">最近阅读</h2>
-      <ul class="iwiki-list">
-        <li
-          v-for="{ page, space } in recentRead"
-          :key="page!.id"
-          class="iwiki-list__item"
-          @click="openDoc(page!.spaceId, page!.id)"
-        >
-          <div class="iwiki-list__body">
-            <span class="iwiki-list__title">{{ page!.title }}</span>
-            <span class="iwiki-list__meta">{{ space!.name }}</span>
-          </div>
-          <svg class="iwiki-list__arrow" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M9 18l6-6-6-6"/>
-          </svg>
-        </li>
-      </ul>
-    </section>
+    </div>
 
     <SlModal :model-value="showTokenModal" title="Token 创建成功" width="480px" @update:model-value="closeTokenModal">
       <template v-if="createdToken">
@@ -772,6 +791,29 @@ onBeforeUnmount(() => {
   display: flex;
   gap: 0.375rem;
   margin-bottom: 1rem;
+}
+.profile-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
+  padding: 0.75rem;
+  margin-bottom: 1.5rem;
+}
+.my-docs__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.625rem;
+}
+.my-docs__section-head .iwiki-section-label { margin: 0; }
+.my-docs__count {
+  font-size: 0.75rem;
+  color: var(--iwiki-muted-fg);
+}
+.my-docs__pager {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 0.75rem;
 }
 .profile-tab {
   display: inline-flex;
