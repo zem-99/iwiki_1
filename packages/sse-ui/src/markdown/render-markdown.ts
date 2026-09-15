@@ -32,6 +32,24 @@ function isInternalHref(href: string) {
   return href.startsWith('/') || href.startsWith('./') || href.startsWith('../');
 }
 
+/**
+ * 附件/上传文件链接：dev 为 `/api/uploads/files/...`，
+ * 生产为 `https://<host>/iwiki-api/uploads/files/...`（同源绝对地址）。
+ * 仅凭 `/api/uploads/` 前缀判断会漏掉生产地址，故统一按路径片段识别。
+ */
+function isUploadHref(href: string) {
+  if (!href) return false;
+  let path = href;
+  if (/^https?:\/\//i.test(href)) {
+    try {
+      path = new URL(href).pathname;
+    } catch {
+      return false;
+    }
+  }
+  return path.startsWith('/api/uploads/') || path.includes('/uploads/files/');
+}
+
 function headingId(title: string) {
   return title
     .toLowerCase()
@@ -106,7 +124,7 @@ function createMd(): Md {
     const token = tokens[idx];
     const href = attrStr(token.attrGet('href'));
     // 附件/上传文件下载链接：直接走浏览器下载，不走 SPA 路由
-    if (href.startsWith('/api/uploads/')) {
+    if (isUploadHref(href)) {
       token.attrSet('download', '');
       return defaultLinkOpen(tokens, idx, options, env, self);
     }

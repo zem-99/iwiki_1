@@ -207,7 +207,8 @@ function openChild(child: { spaceId: string; id: string }) {
 function onMarkdownNavigate(path: string) {
   const clean = path.split('?')[0].split('#')[0];
   // 附件/上传文件下载链接：直接走浏览器下载，不走 SPA 路由
-  if (clean.startsWith('/api/uploads/')) {
+  // （生产环境路径带 /iwiki-api 前缀，故按 /uploads/files/ 片段识别）
+  if (clean.startsWith('/api/uploads/') || clean.includes('/uploads/files/')) {
     window.location.href = clean;
     return;
   }
