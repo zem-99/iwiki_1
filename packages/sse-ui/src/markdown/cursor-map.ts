@@ -36,7 +36,104 @@ const RESYNC_WINDOW = 200;
 
 const SKIP_TAGS = new Set(['script', 'style']);
 
-/** 采集 contenteditable 根节点下的可见文本及其 DOM 来源（document order） */
+/** 块级元素：与编辑器 getClosestBlock 的判定保持一致 */
+const BLOCK_TAGS = new Set([
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'li',
+  'pre',
+  'blockquote',
+  'td',
+  'th',
+]);
+
+/** 是否为块级锚点元素（块边界光标贴附到块末尾时使用） */
+export function isBlockElement(node: Node): boolean {
+  if (node.nodeType !== Node.ELEMENT_NODE) return false;
+  const el = node as Element;
+  const tag = el.tagName.toLowerCase();
+  if (BLOCK_TAGS.has(tag)) return true;
+  return tag === 'div' && el.classList.contains('sl-md-table-wrap');
+}
+
+function isSkippedElement(el: Element): boolean {
+  const tag = el.tagName.toLowerCase();
+  if (SKIP_TAGS.has(tag)) return true;
+  if (el.getAttribute('contenteditable') === 'false') return true;
+  if (el.getAttribute('aria-hidden') === 'true') return true;
+  return false;
+}
+
+/** 元素内部（含非块级包装 div）是否存在块级后代 */
+function hasBlockDescendant(el: Element): boolean {
+  for (const child of Array.from(el.children)) {
+    if (isSkippedElement(child)) continue;
+    if (isBlockElement(child) || hasBlockDescendant(child)) return true;
+  }
+  return false;
+}
+
+/** br 之前在同一块内是否存在可见内容（用于区分软换行与空块占位 br） */
+function hasInlineContentBefore(node: Node): boolean {
+  let cur: Node | null = node;
+  while (cur) {
+    let sib: Node | null = cur.previousSibling;
+    while (sib) {
+      if (sib.nodeType === Node.TEXT_NODE) {
+        if ((sib.textContent || '').replace(/\u00a0/g, ' ').trim()) return true;
+      } else if (sib.nodeType === Node.ELEMENT_NODE) {
+        const el = sib as Element;
+        if (!isSkippedElement(el)) {
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'img') return true;
+          if (tag !== 'br' && (el.textContent || '').trim()) return true;
+        }
+      }
+      sib = sib.previousSibling;
+    }
+    cur = cur.parentNode;
+    if (cur && cur.nodeType === Node.ELEMENT_NODE && isBlockElement(cur)) break;
+  }
+  return false;
+}
+
+/** br 之后在同一块内是否存在可见内容 */
+function hasInlineContentAfter(node: Node): boolean {
+  let cur: Node | null = node;
+  while (cur) {
+    let sib: Node | null = cur.nextSibling;
+    while (sib) {
+      if (sib.nodeType === Node.TEXT_NODE) {
+        if ((sib.textContent || '').replace(/\u00a0/g, ' ').trim()) return true;
+      } else if (sib.nodeType === Node.ELEMENT_NODE) {
+        const el = sib as Element;
+        if (!isSkippedElement(el)) {
+          const tag = el.tagName.toLowerCase();
+          if (tag === 'img') return true;
+          if (tag !== 'br' && (el.textContent || '').trim()) return true;
+        }
+      }
+      sib = sib.nextSibling;
+    }
+    cur = cur.parentNode;
+    if (cur && cur.nodeType === Node.ELEMENT_NODE && isBlockElement(cur)) break;
+  }
+  return false;
+}
+
+/**
+ * 采集 contenteditable 根节点下的可见文本及其 DOM 来源（document order）。
+ *
+ * 关键点：只有「有内容的块级叶子」才计入，块之间用一个 '\n' 分隔，空块
+ * （如 `<p><br></p>`）不产出字符。这样 `markdownToEditableHtml` 与
+ * `editableHtmlToMarkdown` 往返产生的不同 DOM 结构（相邻 `<p>` vs 夹空 `<p>`）
+ * 会归一化成同一份可见文本，避免各端对齐结果不一致。
+ */
 export function collectDomText(root: HTMLElement): DomTextMap {
   const chars: string[] = [];
   const nodes: (Text | null)[] = [];
@@ -50,42 +147,70 @@ export function collectDomText(root: HTMLElement): DomTextMap {
     markers.push(marker);
   };
 
-  const walker = document.createTreeWalker(root, NodeFilter.SHOW_ALL, {
-    acceptNode(node: Node) {
-      if (node.nodeType === Node.TEXT_NODE) return NodeFilter.FILTER_ACCEPT;
-      if (node.nodeType === Node.ELEMENT_NODE) {
-        const el = node as HTMLElement;
-        // 行号 / 语言标签 / 工具栏等非正文内容不参与映射
-        if (el.getAttribute('contenteditable') === 'false') return NodeFilter.FILTER_REJECT;
-        if (el.getAttribute('aria-hidden') === 'true') return NodeFilter.FILTER_REJECT;
-        const tag = el.tagName.toLowerCase();
-        if (SKIP_TAGS.has(tag)) return NodeFilter.FILTER_REJECT;
-        if (tag === 'br' || tag === 'img') return NodeFilter.FILTER_ACCEPT;
-        return NodeFilter.FILTER_SKIP;
-      }
-      return NodeFilter.FILTER_SKIP;
-    },
-  });
+  const pushTextNode = (textNode: Text) => {
+    const data = (textNode.data || '').replace(/\u00a0/g, ' ');
+    for (let i = 0; i < data.length; i += 1) pushChar(data[i], textNode, i, null);
+  };
 
-  let node = walker.nextNode();
-  while (node) {
-    if (node.nodeType === Node.TEXT_NODE) {
-      const textNode = node as Text;
-      const data = (textNode.data || '').replace(/\u00a0/g, ' ');
-      for (let i = 0; i < data.length; i += 1) pushChar(data[i], textNode, i, null);
-    } else if (node.nodeType === Node.ELEMENT_NODE) {
-      const el = node as HTMLElement;
-      const tag = el.tagName.toLowerCase();
-      if (tag === 'br') {
-        pushChar('\n', null, 0, el);
-      } else if (tag === 'img') {
-        const alt = el.getAttribute('alt') || '';
-        for (let i = 0; i < alt.length; i += 1) pushChar(alt[i], null, i, el);
+  // 上一个「有内容」的块级叶子：块间插入 '\n'，并作为“块末尾”光标锚点
+  let prevLeaf: Element | null = null;
+
+  const appendInline = (container: Node) => {
+    for (const child of Array.from(container.childNodes)) {
+      if (child.nodeType === Node.TEXT_NODE) {
+        pushTextNode(child as Text);
+      } else if (child.nodeType === Node.ELEMENT_NODE) {
+        const el = child as Element;
+        if (isSkippedElement(el)) continue;
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'br') {
+          // 仅真正的软换行（两侧都有内容）记作 '\n'；空块占位 / 末尾补位 br 忽略
+          if (hasInlineContentBefore(el) && hasInlineContentAfter(el)) {
+            pushChar('\n', null, 0, el);
+          }
+        } else if (tag === 'img') {
+          const alt = el.getAttribute('alt') || '';
+          for (let i = 0; i < alt.length; i += 1) pushChar(alt[i], null, i, el);
+        } else if (isBlockElement(el)) {
+          appendBlock(el);
+        } else {
+          appendInline(el);
+        }
       }
     }
-    node = walker.nextNode();
-  }
+  };
 
+  const appendBlock = (el: Element) => {
+    if (isSkippedElement(el)) return;
+    if (hasBlockDescendant(el)) {
+      for (const child of Array.from(el.childNodes)) {
+        if (child.nodeType === Node.TEXT_NODE) {
+          pushTextNode(child as Text);
+        } else if (child.nodeType === Node.ELEMENT_NODE) {
+          const c = child as Element;
+          if (isSkippedElement(c)) continue;
+          if (isBlockElement(c)) appendBlock(c);
+          else appendInline(c);
+        }
+      }
+      return;
+    }
+    // 块级叶子：先试产出，若为空则回撤（含边界），避免空块制造多余换行
+    const mark = chars.length;
+    if (prevLeaf) pushChar('\n', null, 0, prevLeaf);
+    const contentStart = chars.length;
+    appendInline(el);
+    if (chars.length === contentStart) {
+      chars.length = mark;
+      nodes.length = mark;
+      offsets.length = mark;
+      markers.length = mark;
+    } else {
+      prevLeaf = el;
+    }
+  };
+
+  appendInline(root);
   return { text: chars.join(''), nodes, offsets, markers };
 }
 

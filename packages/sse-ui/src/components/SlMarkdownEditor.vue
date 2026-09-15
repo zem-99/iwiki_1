@@ -14,6 +14,7 @@ import {
   alignMarkdownToDom,
   collectDomText,
   domIndexToMdOffset,
+  isBlockElement,
   mdOffsetToDomIndex,
   type DomTextMap,
   type MdDomAlignment,
@@ -117,7 +118,8 @@ function getAlignment(): AlignmentCache | null {
   const textIdxAt = new Int32Array(dom.text.length + 1);
   textIdxAt[dom.text.length] = -1;
   for (let k = dom.text.length - 1; k >= 0; k -= 1) {
-    textIdxAt[k] = dom.nodes[k] ? k : textIdxAt[k + 1];
+    // 文本字符与块/br/img 锚点都可作为选区锚点
+    textIdxAt[k] = dom.nodes[k] || dom.markers[k] ? k : textIdxAt[k + 1];
   }
   alignCache = { rev: domRev, md, dom, mdToDom, domToMd, nodeStart, textIdxAt };
   return alignCache;
@@ -144,6 +146,10 @@ function domRangeAt(alignment: AlignmentCache, index: number): Range | null {
       try {
         if (marker.nodeType === Node.ELEMENT_NODE && (marker as Element).tagName.toLowerCase() === 'img') {
           range.selectNode(marker);
+          range.collapse(false);
+        } else if (isBlockElement(marker)) {
+          // 块边界锚点：贴到该块内容的末尾
+          range.selectNodeContents(marker);
           range.collapse(false);
         } else {
           range.setStartBefore(marker);
@@ -203,10 +209,11 @@ function domVisibleIndex(alignment: AlignmentCache, node: Node | null, offset: n
       hi = mid;
       continue;
     }
-    const t = dom.nodes[ti] as Text;
-    const r = document.createRange();
-    r.setStart(t, dom.offsets[ti]);
-    r.collapse(true);
+    const r = domRangeAt(alignment, ti);
+    if (!r) {
+      lo = mid + 1;
+      continue;
+    }
     if (caret.compareBoundaryPoints(Range.START_TO_START, r) <= 0) hi = mid;
     else lo = mid + 1;
   }
