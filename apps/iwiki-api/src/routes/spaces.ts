@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { nanoid } from 'nanoid';
 import { db } from '../db/init.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { getDefaultTeamId } from '../services/default-team.js';
 import {
   canCreateSubSpace,
@@ -441,6 +442,9 @@ router.delete('/:spaceId', authMiddleware, (req, res) => {
   // 级联删除：空间本身 + 全部后代子空间 + 各空间内全部文档（含子文档）。
   // 外键已开启 ON DELETE CASCADE，删 space 行会连带清掉 page 相关子表数据。
   const result = deleteSpaceCascade(space.id);
+  // 通知其他在线客户端刷新：被删空间本身与父级空间的目录
+  broadcastCatalogChange(space.id, null);
+  if (space.parentId) broadcastCatalogChange(space.parentId, null);
   res.json({
     ok: true,
     deletedSpaces: result.spaceIds.length,

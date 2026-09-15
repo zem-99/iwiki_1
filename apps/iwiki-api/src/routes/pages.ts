@@ -26,6 +26,7 @@ import {
 import { isPlatformAdmin } from '../services/platform-admin.js';
 import type { SpaceAccessRole, Visibility } from '../types.js';
 import { deleteOwnPage, publishPageToSpace } from '../services/page-publish.js';
+import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { indexPageAsync } from '../services/rag-index.js';
 import { setPublished } from '../services/page-state.js';
 import {
@@ -649,6 +650,8 @@ router.post('/', authMiddleware, (req, res) => {
   if (normalizedContent.trim()) {
     indexPageAsync(page.id, page.title, page.content);
   }
+  // 通知其他在线客户端刷新该空间的文档列表/目录树
+  broadcastCatalogChange(page.spaceId, page.parentId ?? null);
   res.status(201).json({ page });
 });
 
@@ -720,8 +723,12 @@ router.put('/:pageId', authMiddleware, (req, res) => {
 });
 
 router.delete('/:pageId', authMiddleware, (req, res) => {
+  const spaceRow = db
+    .prepare('SELECT space_id FROM pages WHERE id = ?')
+    .get(req.params.pageId) as { space_id: string } | undefined;
   try {
     const result = deleteOwnPage(req.params.pageId, req.user!.id);
+    if (spaceRow) broadcastCatalogChange(spaceRow.space_id, null);
     res.json(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : '删除失败';
@@ -820,6 +827,9 @@ router.patch('/:pageId/move', authMiddleware, (req, res) => {
   const updated = mapPage(
     db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
   );
+  // 源空间与目标空间都要刷新目录
+  broadcastCatalogChange(page.spaceId, null);
+  if (nextSpaceId !== page.spaceId) broadcastCatalogChange(nextSpaceId, null);
   res.json({ page: updated });
 });
 

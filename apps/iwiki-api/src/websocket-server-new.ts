@@ -196,6 +196,7 @@ export class WebSocketServerManager {
     this.registerNotificationSender();
     this.setupHeartbeat();
     this.setupCleanup();
+    wsServerInstance = this;
   }
   
   /**
@@ -461,7 +462,14 @@ export class WebSocketServerManager {
   getStats() {
     return this.connectionManager.getStats();
   }
-  
+
+  /**
+   * 目录变更广播：通知所有在线客户端刷新对应空间的文档列表/目录树
+   */
+  broadcastCatalogChange(spaceId: string, parentId: string | null = null): void {
+    this.connectionManager.broadcast({ type: 'catalog_change', spaceId, parentId });
+  }
+
   /**
    * 关闭服务器
    */
@@ -469,4 +477,11 @@ export class WebSocketServerManager {
     this.connectionManager.closeAll();
     this.wss.close();
   }
+}
+
+/** 进程内单例：供路由在创建/删除/移动文档后广播目录变更 */
+let wsServerInstance: WebSocketServerManager | null = null;
+
+export function broadcastCatalogChange(spaceId: string, parentId: string | null = null): void {
+  wsServerInstance?.broadcastCatalogChange(spaceId, parentId);
 }

@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
+import { onCatalogChange } from '@/services/websocket-client';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
 const route = useRoute();
@@ -67,6 +68,25 @@ async function loadSpace() {
 }
 
 watch(spaceId, loadSpace, { immediate: true });
+
+/* ---- 自动刷新：其他人在此空间增删文档时实时刷新；tab 切回时兜底刷新 ---- */
+function refreshCatalog() {
+  if (spaceId.value) void wiki.ensureCatalog(spaceId.value, null, { force: true });
+}
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') refreshCatalog();
+}
+let unsubCatalog: (() => void) | null = null;
+onMounted(() => {
+  unsubCatalog = onCatalogChange((changedSpaceId) => {
+    if (changedSpaceId === spaceId.value) refreshCatalog();
+  });
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+onBeforeUnmount(() => {
+  unsubCatalog?.();
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+});
 
 function goSpaces() {
   router.push({ name: 'spaces' });

@@ -638,11 +638,15 @@ export const useWikiStore = defineStore('wiki', () => {
     });
   }
 
-  /** 确保某层目录已加载（幂等，供侧栏渲染） */
-  async function ensureCatalog(spaceId: string, parentPageId: string | null = null) {
+  /** 确保某层目录已加载（幂等，供侧栏渲染）；force=true 时跳过缓存强制重拉 */
+  async function ensureCatalog(
+    spaceId: string,
+    parentPageId: string | null = null,
+    opts?: { force?: boolean }
+  ) {
     if (!spaceId) return false;
-    if (catalogLoaded.value.has(catalogKey(spaceId, parentPageId))) return true;
-    await loadSpaceCatalog(spaceId, { parentPageId });
+    if (!opts?.force && catalogLoaded.value.has(catalogKey(spaceId, parentPageId))) return true;
+    await loadSpaceCatalog(spaceId, { parentPageId, force: opts?.force });
     return true;
   }
 

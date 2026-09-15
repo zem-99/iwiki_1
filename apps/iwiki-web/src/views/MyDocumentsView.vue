@@ -1,8 +1,9 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
+import { onCatalogChange } from '@/services/websocket-client';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
@@ -104,6 +105,26 @@ onMounted(async () => {
   } finally {
     loading.value = false;
   }
+});
+
+/* ---- 自动刷新：个人文档增删时实时刷新；tab 切回时兜底刷新 ---- */
+function refreshCatalog() {
+  const space = personalSpace.value;
+  if (space) void wiki.ensureCatalog(space.id, null, { force: true });
+}
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') refreshCatalog();
+}
+let unsubCatalog: (() => void) | null = null;
+onMounted(() => {
+  unsubCatalog = onCatalogChange((changedSpaceId) => {
+    if (changedSpaceId === personalSpace.value?.id) refreshCatalog();
+  });
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+onBeforeUnmount(() => {
+  unsubCatalog?.();
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 </script>
 
