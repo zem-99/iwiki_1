@@ -164,6 +164,7 @@ export function markdownToEditableHtml(src: string): string {
   let listItems: string[] = [];
   let tableBuf: string[] = [];
   let quoteBuf: string[] = [];
+  let paraBuf: string[] = [];
 
   const flushList = () => {
     if (!listType) return;
@@ -189,6 +190,16 @@ export function markdownToEditableHtml(src: string): string {
     quoteBuf = [];
   };
 
+  // 普通段落：连续的非空行合并为同一个 <p>，行间软换行记作 <br>。
+  // 空行是「段间分隔符」而非空段落 —— 与 editableHtmlToMarkdown 用空行分隔块
+  // 互为逆运算，保证同一段 markdown 在各端渲染出相同段落结构（否则会多出空 <p>）。
+  const flushPara = () => {
+    if (!paraBuf.length) return;
+    const body = paraBuf.map((t) => inlineMd(t)).join('<br>');
+    out.push(`<p>${body || '<br>'}</p>`);
+    paraBuf = [];
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
@@ -205,6 +216,7 @@ export function markdownToEditableHtml(src: string): string {
     }
 
     if (line.startsWith('```')) {
+      flushPara();
       flushList();
       flushTable();
       flushQuote();
@@ -215,6 +227,7 @@ export function markdownToEditableHtml(src: string): string {
 
     // 表格：连续 | 行（含分隔行）
     if (isTableRow(line) || (tableBuf.length && isTableSep(line))) {
+      flushPara();
       flushList();
       flushQuote();
       tableBuf.push(line);
@@ -228,6 +241,7 @@ export function markdownToEditableHtml(src: string): string {
 
     const quote = line.match(/^>\s?(.*)$/);
     if (quote) {
+      flushPara();
       flushList();
       quoteBuf.push(quote[1]);
       const next = lines[i + 1];
@@ -239,6 +253,7 @@ export function markdownToEditableHtml(src: string): string {
     const ol = line.match(/^\d+\.\s+(.*)$/);
     const ul = line.match(/^[-*+]\s+(.*)$/);
     if (ol || ul) {
+      flushPara();
       const nextType = ol ? 'ol' : 'ul';
       const text = (ol ? ol[1] : ul![1]) as string;
       if (listType && listType !== nextType) flushList();
@@ -250,30 +265,34 @@ export function markdownToEditableHtml(src: string): string {
 
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
+      flushPara();
       const lv = heading[1].length;
       out.push(`<h${lv}>${inlineMd(heading[2])}</h${lv}>`);
       continue;
     }
     if (/^---+$/.test(line.trim()) || /^\*\*\*+$/.test(line.trim())) {
+      flushPara();
       out.push('<hr>');
       continue;
     }
     const imgOnly = line.trim().match(/^!\[(.*)\]\(([^)\s]+)\)$/);
     if (imgOnly) {
+      flushPara();
       out.push(
         `<p><img src="${escapeAttr(imgOnly[2])}" alt="${escapeAttr(imgOnly[1])}"></p>`
       );
       continue;
     }
     if (!line.trim()) {
-      out.push('<p><br></p>');
+      flushPara();
       continue;
     }
-    out.push(`<p>${inlineMd(line)}</p>`);
+    paraBuf.push(line);
   }
   flushList();
   flushTable();
   flushQuote();
+  flushPara();
   if (inCode) {
     out.push(renderCodeBlockHtml(codeLang, codeBuf.join('\n')));
   }

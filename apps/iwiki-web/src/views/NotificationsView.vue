@@ -221,6 +221,35 @@ const handleAccessRequest = async (n: NotificationRow, approve: boolean) => {
   }
 };
 
+/**
+ * 兼容旧通知：部分历史 access_request 通知的 metadata 里没有 access_request_id，
+ * 用「待我审批」列表按页面 + 申请人回填，保证「允许/拒绝」按钮始终可用。
+ */
+async function enrichAccessRequestIds() {
+  const pending = notifications.value.filter(
+    (n) => n.type === 'access_request' && !n.metadata?.access_request_id
+  );
+  if (!pending.length) return;
+  try {
+    const { requests } = await api.getPendingApprovals();
+    for (const n of pending) {
+      const requesterId = n.metadata?.requester_id;
+      const match = requests.find(
+        (r) => r.pageId === n.relatedId && (!requesterId || r.userId === requesterId)
+      );
+      if (match) {
+        n.metadata = {
+          ...(n.metadata || {}),
+          access_request_id: match.id,
+          request_type: n.metadata?.request_type ?? match.type,
+        };
+      }
+    }
+  } catch (e) {
+    console.error('回填访问申请通知失败:', e);
+  }
+}
+
 const filters = computed(() => [
   { label: '全部', value: 'all', count: notifications.value.length },
   { label: '未读', value: 'unread', count: notifications.value.filter(n => n.isRead === 0).length }
@@ -242,6 +271,7 @@ onMounted(() => {
   offNotification = onNotification((n) => {
     notifications.value.unshift(toRow(n));
     unreadCount.value++;
+    void enrichAccessRequestIds();
   });
 
   // 实时未读数推送
@@ -269,6 +299,7 @@ const loadNotifications = async () => {
     const res = await NotificationAPI.getNotifications({ limit: PAGE_SIZE, offset: 0 });
     notifications.value = (res.data || []).map(toRow);
     hasMore.value = notifications.value.length < (res.pagination?.total ?? notifications.value.length);
+    await enrichAccessRequestIds();
   } catch (e) {
     console.error('加载通知失败:', e);
   } finally {

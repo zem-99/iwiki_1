@@ -185,6 +185,35 @@ const handleAccessRequest = async (notification: Notification, approve: boolean)
   }
 };
 
+/**
+ * 兼容旧通知：部分历史 access_request 通知的 metadata 里没有 access_request_id，
+ * 用「待我审批」列表按页面 + 申请人回填，保证「允许/拒绝」按钮始终可用。
+ */
+const enrichAccessRequestIds = async () => {
+  const pending = notifications.value.filter(
+    (n) => n.type === 'access_request' && !n.metadata?.access_request_id
+  );
+  if (!pending.length) return;
+  try {
+    const { requests } = await api.getPendingApprovals();
+    for (const n of pending) {
+      const requesterId = n.metadata?.requester_id;
+      const match = requests.find(
+        (r) => r.pageId === n.related_id && (!requesterId || r.userId === requesterId)
+      );
+      if (match) {
+        n.metadata = {
+          ...(n.metadata || {}),
+          access_request_id: match.id,
+          request_type: n.metadata?.request_type ?? match.type,
+        };
+      }
+    }
+  } catch (error) {
+    console.error('回填访问申请通知失败:', error);
+  }
+};
+
 // 方法
 const toggleDropdown = () => {
   showDropdown.value = !showDropdown.value;
@@ -210,6 +239,7 @@ const loadNotifications = async () => {
         total: response.pagination?.total || 0
       };
       hasMoreNotifications.value = pagination.value.offset + pagination.value.limit < pagination.value.total;
+      await enrichAccessRequestIds();
     }
   } catch (error) {
     console.error('加载通知失败:', error);
@@ -333,6 +363,8 @@ onMounted(async () => {
     }
     // 显示通知提示
     showNotificationToast(notification);
+    // 实时通知若缺少申请 id（旧格式），回填
+    void enrichAccessRequestIds();
   });
 
   // 监听未读数量变化
