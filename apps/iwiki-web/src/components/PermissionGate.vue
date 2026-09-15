@@ -70,19 +70,9 @@ async function confirmRequest() {
     const req = await wiki.requestAccess(props.page.id, {
       type: 'view',
       message: message.value.trim(),
+      approverIds: selectedApproverIds.value,
     });
     lastRequest.value = req;
-    if (selectedApproverIds.value.length) {
-      try {
-        await wiki.remindAccessRequest(req.id, selectedApproverIds.value);
-        remindState.value = 'sent';
-        setTimeout(() => {
-          remindState.value = 'idle';
-        }, 3000);
-      } catch (e) {
-        remindError.value = e instanceof Error ? e.message : '发送失败，可稍后重试';
-      }
-    }
     submitted.value = true;
     showConfirm.value = false;
   } catch (e) {

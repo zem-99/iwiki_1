@@ -56,22 +56,11 @@ async function submitRequest() {
   submitting.value = true;
   error.value = '';
   try {
-    const req = await wiki.requestAccess(props.page.id, {
+    await wiki.requestAccess(props.page.id, {
       type: 'edit',
       message: message.value.trim(),
+      approverIds: selectedApproverIds.value,
     });
-    // 申请成功后，向所选审批人发送站内提醒（best-effort，不阻断申请）
-    if (selectedApproverIds.value.length) {
-      try {
-        await wiki.remindAccessRequest(req.id, selectedApproverIds.value);
-        remindState.value = 'sent';
-        setTimeout(() => {
-          remindState.value = 'idle';
-        }, 3000);
-      } catch (e) {
-        remindError.value = e instanceof Error ? e.message : '发送失败，可稍后重试';
-      }
-    }
     showModal.value = false;
     message.value = '';
   } catch (e) {

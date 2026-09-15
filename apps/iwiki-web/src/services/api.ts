@@ -747,7 +747,10 @@ export const api = {
     }>(`/wiki/page/${pageId}/resolve-conflict`, { method: 'POST', body: JSON.stringify(body) });
   },
 
-  requestAccess(pageId: string, body: { type?: 'view' | 'edit'; message?: string } = {}) {
+  requestAccess(
+    pageId: string,
+    body: { type?: 'view' | 'edit'; message?: string; approverIds?: string[] } = {}
+  ) {
     return request<{ request: import('@/stores/wiki').AccessRequest }>(
       `/permissions/${pageId}/access-requests`,
       { method: 'POST', body: JSON.stringify(body) }

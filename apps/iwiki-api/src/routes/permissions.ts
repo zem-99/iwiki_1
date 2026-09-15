@@ -108,9 +108,14 @@ router.post('/:pageId/access-requests', authMiddleware, (req, res) => {
     res.status(404).json({ error: '页面不存在' });
     return;
   }
-  const { type = 'view', message = '' } = req.body as {
+  const {
+    type = 'view',
+    message = '',
+    approverIds,
+  } = req.body as {
     type?: AccessRequestType;
     message?: string;
+    approverIds?: string[];
   };
   if (type !== 'view' && type !== 'edit') {
     res.status(400).json({ error: 'type 仅支持 view / edit' });
@@ -147,11 +152,16 @@ router.post('/:pageId/access-requests', authMiddleware, (req, res) => {
 
   const created = getAccessRequestRow(id)!;
 
-  // 站内通知：告知所有审批人（文档创建人 + 平台管理员），排除申请人自己
+  // 站内通知：默认告知所有审批人（文档创建人 + 平台管理员），排除申请人自己；
+  // 指定 approverIds 时只通知所选审批人，避免与提交后再次提醒造成重复通知。
   const requester = req.user!;
   const requestMessage = String(message ?? '').slice(0, 500);
-  for (const approver of getPageApprovers(page.editorId)) {
-    if (approver.id === requester.id) continue;
+  const allApprovers = getPageApprovers(page.editorId).filter((a) => a.id !== requester.id);
+  const selected =
+    Array.isArray(approverIds) && approverIds.length
+      ? allApprovers.filter((a) => approverIds.includes(a.id))
+      : allApprovers;
+  for (const approver of selected.length ? selected : allApprovers) {
     NotificationIntegration.sendAccessRequestNotification(
       approver.id,
       requester.id,
@@ -215,6 +225,11 @@ router.post('/access-requests/:requestId/remind', authMiddleware, (req, res) => 
   const targets = (cleanIds?.length ? cleanIds : getPageApprovers(page.editorId).map((a) => a.id))
     .filter((id) => id !== request.user_id);
   for (const approverId of targets) {
+    // 先清掉该审批人对本申请的旧通知，保证「一个申请对一个审批人只有一条待办通知」
+    db.prepare(
+      `DELETE FROM notifications
+         WHERE user_id = ? AND type = 'access_request' AND instr(metadata, ?) > 0`
+    ).run(approverId, `"access_request_id":"${request.id}"`);
     NotificationIntegration.sendAccessRequestNotification(
       approverId,
       request.user_id,
