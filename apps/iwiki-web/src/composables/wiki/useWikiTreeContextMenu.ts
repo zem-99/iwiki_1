@@ -3,6 +3,7 @@ import { useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import type { PageVisibility } from '@/stores/wiki';
 import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
+import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import type { TreeContextMenuItem, TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
 export function useWikiTreeContextMenu(options: {
@@ -12,6 +13,7 @@ export function useWikiTreeContextMenu(options: {
   const router = useRouter();
   const wiki = useWikiStore();
   const collabChoice = useCollabModeChoice();
+  const { startNewDocument } = useStartNewDocument();
 
   const menuOpen = ref(false);
   const menuX = ref(0);
@@ -167,31 +169,8 @@ export function useWikiTreeContextMenu(options: {
     parentId: string | null = null,
     editorMode: 'rich' | 'markdown' = 'rich'
   ) {
-    // 先选择协作方式：共享在线文档（实时协作）或普通文档（三路合并）
-    const collabMode = await collabChoice.choose(editorMode === 'markdown' ? 'Markdown' : '富文本');
-    if (!collabMode) return;
-    try {
-      const pageId = await wiki.createPage(
-        spaceId,
-        '未命名文档',
-        parentId,
-        undefined,
-        [],
-        '',
-        [],
-        editorMode,
-        collabMode
-      );
-      // 先让侧栏把父级展开并刷新子级，再跳转，避免新建后目录里看不到
-      options.onPageCreated?.(spaceId, pageId, parentId);
-      await router.push({
-        name: 'page-edit',
-        params: { spaceId, pageId },
-        query: { new: '1', mode: editorMode },
-      });
-    } catch (e) {
-      window.alert(e instanceof Error ? e.message : '创建文档失败');
-    }
+    // 走统一的「新建草稿」流程：不立即入库，发布时才创建页面
+    await startNewDocument(spaceId, parentId, editorMode);
   }
 
   async function handleMenuSelect(id: string) {

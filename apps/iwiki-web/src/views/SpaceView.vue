@@ -5,6 +5,7 @@ import { useWikiStore } from '@/stores/wiki';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
+import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import { onCatalogChange } from '@/services/websocket-client';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
@@ -12,6 +13,7 @@ const route = useRoute();
 const router = useRouter();
 const wiki = useWikiStore();
 const collabChoice = useCollabModeChoice();
+const { startNewDocument } = useStartNewDocument();
 
 const spaceId = computed(() => route.params.spaceId as string);
 const space = computed(() => wiki.getSpace(spaceId.value));
@@ -111,28 +113,8 @@ function openTemplateLibrary() {
 }
 
 async function createPage() {
-  const collabMode = await collabChoice.choose('富文本');
-  if (!collabMode) return;
-  try {
-    const id = await wiki.createPage(
-      spaceId.value,
-      '未命名页面',
-      null,
-      undefined,
-      [],
-      '',
-      [],
-      'rich',
-      collabMode
-    );
-    router.push({
-      name: 'page-edit',
-      params: { spaceId: spaceId.value, pageId: id },
-      query: { new: '1', mode: 'rich' },
-    });
-  } catch (e) {
-    window.alert(e instanceof Error ? e.message : '创建文档失败');
-  }
+  // 统一走「新建草稿」流程：不立即入库，发布时才创建页面
+  await startNewDocument(spaceId.value, null, 'rich');
 }
 
 /* ---- 内容区右键：对标资源管理器主窗格的「新建」 ---- */
@@ -232,28 +214,7 @@ async function handleCtxSelect(id: string) {
 }
 
 async function createPageOfMode(mode: 'rich' | 'markdown') {
-  const collabMode = await collabChoice.choose(mode === 'markdown' ? 'Markdown' : '富文本');
-  if (!collabMode) return;
-  try {
-    const id = await wiki.createPage(
-      spaceId.value,
-      '未命名文档',
-      null,
-      undefined,
-      [],
-      '',
-      [],
-      mode,
-      collabMode
-    );
-    router.push({
-      name: 'page-edit',
-      params: { spaceId: spaceId.value, pageId: id },
-      query: { new: '1', mode },
-    });
-  } catch (e) {
-    window.alert(e instanceof Error ? e.message : '创建文档失败');
-  }
+  await startNewDocument(spaceId.value, null, mode);
 }
 
 async function submitSubSpace() {

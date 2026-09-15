@@ -4,6 +4,7 @@ import { useRouter, onBeforeRouteLeave } from 'vue-router';
 import { usePageEditor } from '@/composables/wiki/usePageEditor';
 import type { DocumentTemplate } from '@/stores/wiki';
 import { api } from '@/services/api';
+import { removeLocalDraft } from '@/services/local-draft';
 import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlSpinner } from '@sse/ui';
 import UserMultiSelect from '@/components/UserMultiSelect.vue';
 import TeamAccessSelect from '@/components/TeamAccessSelect.vue';
@@ -19,6 +20,7 @@ const {
   spaceId,
   pageId,
   isNew,
+  isDraftNew,
   ready,
   hasDraft,
   hasLocalDraft,
@@ -31,6 +33,7 @@ const {
   creatorId,
   wiki,
   editorMode,
+  collabMode,
   title,
   content,
   visibility,
@@ -43,6 +46,7 @@ const {
   visibilityOptions,
   saveDraftNow,
   publish,
+  discardNewDraft,
   goBack,
   goToReader,
   collabConnected,
@@ -99,16 +103,28 @@ const deleting = ref(false);
 const savingDraft = ref(false);
 
 async function openPermModal() {
-  await refreshMembers();
+  // 新建草稿尚未入库：权限仅编辑本地状态，发布时随创建一并落地
+  if (!isDraftNew.value) await refreshMembers();
   showPermModal.value = true;
 }
 
 async function confirmPermModal() {
-  await saveMembers();
+  if (!isDraftNew.value) await saveMembers();
   showPermModal.value = false;
 }
 
+async function onDiscardNewDraft() {
+  if (!window.confirm('确认删除这篇未发布的草稿？删除后不可恢复。')) return;
+  await discardNewDraft();
+}
+
 async function saveDraft() {
+  // 新建草稿尚未入库：暂存只写本浏览器（自动保存），不请求服务端
+  if (isDraftNew.value) {
+    await saveDraftNow();
+    draftSavedAt.value = localDraftSavedAt.value;
+    return;
+  }
   savingDraft.value = true;
   try {
     // 「暂存」= 云草稿：写服务端，跨设备可恢复（自动保存走的是本地草稿）
@@ -147,13 +163,23 @@ async function deletePage() {
   }
 }
 
-/** 新建文档但未输入实质内容就离开时，自动删除空文档 */
+/** 新建文档但未输入实质内容就离开时，自动清理；有内容则保留草稿 */
 async function discardEmptyPage() {
-  if (!isNew.value || !page.value) return false;
+  if (!isNew.value) return false;
   const hasContent = (content.value || '').trim() !== '';
   const titleChanged = (title.value || '').trim() !== '' &&
     title.value.trim() !== '未命名文档' &&
     title.value.trim() !== '未命名页面';
+
+  // 全新本地草稿（pageId='new'）：不涉及数据库，仅在「确实空白」时清理本浏览器草稿
+  if (isDraftNew.value) {
+    if (!hasContent && !titleChanged) {
+      removeLocalDraft('new', wiki.currentUser.id);
+    }
+    return true;
+  }
+
+  if (!page.value) return false;
   // 本地草稿也算「有内容」：有本地草稿说明用户真的输入过，不能静默删除
   if (!hasContent && !titleChanged && !hasDraft.value && !hasLocalDraft.value && !published.value) {
     try {
@@ -240,7 +266,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
 </script>
 
 <template>
-  <div v-if="page && canEdit" class="doc-edit iwiki-animate-in">
+  <div v-if="(page || isDraftNew) && canEdit" class="doc-edit iwiki-animate-in">
     <header class="doc-edit__top">
       <div class="doc-edit__top-left">
         <button type="button" class="doc-edit__back" @click="goBackOrDeleteEmpty">← 返回</button>
@@ -252,7 +278,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         </span>
         <span v-else-if="isNew" class="doc-edit__tag doc-edit__tag--new">未发布</span>
         <CollabPresence
-          v-if="canEdit && page.collabMode !== 'normal'"
+          v-if="canEdit && collabMode !== 'normal' && !isDraftNew"
           :connected="collabConnected"
           :synced="collabSynced"
           :peers="collabPeers"
@@ -267,14 +293,22 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           {{ editorMode === 'markdown' ? 'Markdown' : '富文本' }}
         </span>
         <span class="doc-edit__mode" title="协作方式在创建时确定，不可更改">
-          {{ page.collabMode === 'normal' ? '普通文档' : '共享文档' }}
+          {{ collabMode === 'normal' ? '普通文档' : '共享文档' }}
         </span>
         <SlButton variant="secondary" size="sm" @click="openPermModal">
           权限 · {{ wiki.visibilityLabel(visibility) }}
         </SlButton>
         <SlButton variant="secondary" size="sm" :loading="savingDraft" @click="saveDraft">暂存</SlButton>
         <SlButton size="sm" @click="publish">发布</SlButton>
-        <SlButton v-if="!isNew" variant="danger" size="sm" :loading="deleting" @click="deletePage">删除</SlButton>
+        <SlButton
+          v-if="isDraftNew"
+          variant="danger"
+          size="sm"
+          @click="onDiscardNewDraft"
+        >
+          删除草稿
+        </SlButton>
+        <SlButton v-else-if="!isNew" variant="danger" size="sm" :loading="deleting" @click="deletePage">删除</SlButton>
       </div>
     </header>
 
