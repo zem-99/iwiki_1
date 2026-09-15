@@ -72,19 +72,35 @@
           
           <p class="notification-text">{{ notification.content }}</p>
           
-          <div v-if="notification.metadata" class="notification-meta">
+          <div v-if="displayMeta(notification).length" class="notification-meta">
             <span 
-              v-for="(value, key) in notification.metadata" 
-              :key="key"
+              v-for="entry in displayMeta(notification)" 
+              :key="entry.key"
               class="meta-tag"
             >
-              {{ key }}: {{ value }}
+              {{ entry.label }}: {{ entry.value }}
             </span>
           </div>
           
           <div class="notification-actions">
+            <template v-if="isPendingAccessRequest(notification)">
+              <button
+                class="access-btn approve"
+                :disabled="actingId === notification.id"
+                @click="handleAccessRequest(notification, true)"
+              >
+                允许
+              </button>
+              <button
+                class="access-btn reject"
+                :disabled="actingId === notification.id"
+                @click="handleAccessRequest(notification, false)"
+              >
+                拒绝
+              </button>
+            </template>
             <button 
-              v-if="notification.isRead === 0"
+              v-else-if="notification.isRead === 0"
               class="mark-read-btn"
               @click="markAsRead(notification.id)"
             >
@@ -110,6 +126,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { NotificationAPI } from '@/services/notification-api';
+import { api } from '@/services/api';
 import { onNotification, onUnreadCountChange } from '@/services/websocket-client';
 import type { Notification } from '@/types/notification';
 
@@ -151,6 +168,58 @@ const unreadCount = ref(0);
 const currentFilter = ref('all');
 const currentPage = ref(0);
 const hasMore = ref(true);
+/** 正在处理的访问申请通知 id（禁用按钮防重复点击） */
+const actingId = ref('');
+
+/** metadata 展示：隐藏内部 id 字段，友好化标签 */
+const META_LABELS: Record<string, string> = {
+  requester_name: '申请人',
+  page_title: '文档',
+  request_message: '留言',
+  request_type: '类型'
+};
+const HIDDEN_META = new Set(['access_request_id', 'requester_id', 'page_id']);
+const displayMeta = (n: NotificationRow) => {
+  if (!n.metadata) return [];
+  return Object.entries(n.metadata)
+    .filter(([key, value]) => !HIDDEN_META.has(key) && value !== '' && value != null)
+    .map(([key, value]) => ({
+      key,
+      label: META_LABELS[key] ?? key,
+      value: key === 'request_type' ? (value === 'edit' ? '编辑' : '查看') : String(value)
+    }));
+};
+
+/** 是否为「待审批的访问申请」通知（metadata 里带 access_request_id） */
+const isPendingAccessRequest = (n: NotificationRow): boolean =>
+  n.type === 'access_request' && Boolean(n.metadata?.access_request_id);
+
+/** 就地允许 / 拒绝访问申请 */
+const handleAccessRequest = async (n: NotificationRow, approve: boolean) => {
+  const requestId = n.metadata?.access_request_id as string | undefined;
+  if (!requestId || actingId.value) return;
+  actingId.value = n.id;
+  try {
+    if (approve) {
+      await api.approveAccessRequest(requestId);
+    } else {
+      await api.rejectAccessRequest(requestId);
+    }
+    const idx = notifications.value.findIndex((item) => item.id === n.id);
+    if (idx >= 0) notifications.value.splice(idx, 1);
+    await NotificationAPI.markAsRead(n.id).catch(() => {});
+    try {
+      const res = await NotificationAPI.getUnreadCount();
+      if (res.code === 0) unreadCount.value = res.data.count;
+    } catch {
+      /* 未读数刷新失败不影响主流程 */
+    }
+  } catch (e) {
+    console.error('处理访问申请失败:', e);
+  } finally {
+    actingId.value = '';
+  }
+};
 
 const filters = computed(() => [
   { label: '全部', value: 'all', count: notifications.value.length },
@@ -535,6 +604,44 @@ const getNotificationIcon = (type: string) => {
 .notification-actions {
   display: flex;
   justify-content: flex-end;
+}
+
+.access-btn {
+  border: none;
+  padding: 6px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s;
+}
+
+.access-btn + .access-btn {
+  margin-left: 8px;
+}
+
+.access-btn.approve {
+  background: var(--iwiki-primary);
+  color: #fff;
+}
+
+.access-btn.approve:hover:not(:disabled) {
+  background: var(--iwiki-primary-hover);
+}
+
+.access-btn.reject {
+  background: #fff;
+  color: #ff4d4f;
+  border: 1px solid #ffccc7;
+}
+
+.access-btn.reject:hover:not(:disabled) {
+  background: #fff1f0;
+}
+
+.access-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .mark-read-btn {

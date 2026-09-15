@@ -179,7 +179,9 @@ router.post('/:pageId/access-requests', authMiddleware, (req, res) => {
       requester.name,
       page.id,
       page.title,
-      requestMessage
+      requestMessage,
+      id,
+      type
     ).catch((e) => console.error('[notify] 发送访问申请通知失败:', e));
   }
 

@@ -91,6 +91,26 @@
             <div class="notification-text">{{ notification.content }}</div>
             <div class="notification-time">{{ formatTime(notification.created_at) }}</div>
           </div>
+          <div
+            v-if="isPendingAccessRequest(notification)"
+            class="notification-actions"
+            @click.stop
+          >
+            <button
+              class="btn-approve"
+              :disabled="actingId === notification.id"
+              @click="handleAccessRequest(notification, true)"
+            >
+              允许
+            </button>
+            <button
+              class="btn-reject"
+              :disabled="actingId === notification.id"
+              @click="handleAccessRequest(notification, false)"
+            >
+              拒绝
+            </button>
+          </div>
         </div>
       </div>
 
@@ -109,6 +129,7 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { NotificationAPI } from '@/services/notification-api';
+import { api } from '@/services/api';
 import { onNotification, onUnreadCountChange, wsConnected } from '@/services/websocket-client';
 import type { Notification } from '@/types/notification';
 
@@ -131,9 +152,38 @@ const pagination = ref({
   total: 0
 });
 const hasMoreNotifications = ref(false);
+/** 正在处理的访问申请通知 id（禁用按钮防重复点击） */
+const actingId = ref('');
 
 // 计算属性
 const hasUnreadNotifications = computed(() => unreadCount.value > 0);
+
+/** 是否为「待审批的访问申请」通知（metadata 里带 access_request_id） */
+const isPendingAccessRequest = (notification: Notification): boolean =>
+  notification.type === 'access_request' && Boolean(notification.metadata?.access_request_id);
+
+/** 就地允许 / 拒绝访问申请 */
+const handleAccessRequest = async (notification: Notification, approve: boolean) => {
+  const requestId = notification.metadata?.access_request_id as string | undefined;
+  if (!requestId || actingId.value) return;
+  actingId.value = notification.id;
+  try {
+    if (approve) {
+      await api.approveAccessRequest(requestId);
+    } else {
+      await api.rejectAccessRequest(requestId);
+    }
+    // 处理完成：从列表移除该通知并标记已读
+    const idx = notifications.value.findIndex((n) => n.id === notification.id);
+    if (idx >= 0) notifications.value.splice(idx, 1);
+    await NotificationAPI.markAsRead(notification.id).catch(() => {});
+    await updateUnreadCount();
+  } catch (error) {
+    console.error('处理访问申请失败:', error);
+  } finally {
+    actingId.value = '';
+  }
+};
 
 // 方法
 const toggleDropdown = () => {
@@ -462,6 +512,46 @@ const showNotificationToast = (notification: Notification) => {
 .notification-time {
   font-size: 12px;
   color: #999;
+}
+
+.notification-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.notification-actions button {
+  flex: 1;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.notification-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-approve {
+  background: #1890ff;
+  color: #fff;
+}
+
+.btn-approve:hover:not(:disabled) {
+  background: #40a9ff;
+}
+
+.btn-reject {
+  background: #fff;
+  color: #ff4d4f;
+  border-color: #ffccc7;
+}
+
+.btn-reject:hover:not(:disabled) {
+  background: #fff1f0;
 }
 
 .dropdown-footer {
