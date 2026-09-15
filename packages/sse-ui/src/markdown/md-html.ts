@@ -425,7 +425,7 @@ function blockToMd(el: HTMLElement): string {
     // 表格包装等
     const table = el.querySelector(':scope > table');
     if (table) return blockToMd(table as HTMLElement);
-    return Array.from(el.childNodes)
+    const inner = Array.from(el.childNodes)
       .map((n) => {
         if (n.nodeType === Node.ELEMENT_NODE) return blockToMd(n as HTMLElement);
         if (n.nodeType === Node.TEXT_NODE && n.textContent?.trim()) {
@@ -434,6 +434,8 @@ function blockToMd(el: HTMLElement): string {
         return '';
       })
       .join('');
+    // 空容器也视作空段落：contenteditable 换行时浏览器可能产生空 <div> 而非 <p>
+    return inner.trim() ? inner : '\n\n';
   }
   if (tag === 'img') {
     return `${textOf(el)}\n\n`;
