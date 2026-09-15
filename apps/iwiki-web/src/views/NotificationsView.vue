@@ -209,8 +209,18 @@ const handleAccessRequest = async (n: NotificationRow, approve: boolean) => {
     } else {
       await api.rejectAccessRequest(requestId);
     }
-    const idx = notifications.value.findIndex((item) => item.id === n.id);
-    if (idx >= 0) notifications.value.splice(idx, 1);
+    // 处理完成：就地更新为结果态（不再残留「允许/拒绝」），并标记已读
+    const resultText = approve
+      ? `您已通过 ${n.metadata?.requester_name ?? '对方'} 的申请：${n.metadata?.page_title ?? ''}`
+      : `您已拒绝 ${n.metadata?.requester_name ?? '对方'} 的申请：${n.metadata?.page_title ?? ''}`;
+    for (const item of notifications.value) {
+      if (item.metadata?.access_request_id === requestId || item.id === n.id) {
+        item.type = 'access_request_handled';
+        item.title = '审批结果';
+        item.content = resultText;
+        item.isRead = 1;
+      }
+    }
     await NotificationAPI.markAsRead(n.id).catch(() => {});
     try {
       const res = await NotificationAPI.getUnreadCount();
@@ -233,13 +243,23 @@ const handleAccessRequest = async (n: NotificationRow, approve: boolean) => {
  * 用「待我审批」列表按页面 + 申请人回填，保证「允许/拒绝」按钮始终可用。
  */
 async function enrichAccessRequestIds() {
-  const pending = notifications.value.filter(
-    (n) => n.type === 'access_request' && !n.metadata?.access_request_id
-  );
-  if (!pending.length) return;
+  const accessNotifs = notifications.value.filter((n) => n.type === 'access_request');
+  if (!accessNotifs.length) return;
   try {
     const { requests } = await api.getPendingApprovals();
-    for (const n of pending) {
+    const pendingIds = new Set(requests.map((r) => r.id));
+    for (const n of accessNotifs) {
+      const existingId = n.metadata?.access_request_id as string | undefined;
+      if (existingId) {
+        // 已有申请 id 但不在待审批列表：该申请已处理，收起「允许/拒绝」
+        if (!pendingIds.has(existingId)) {
+          n.type = 'access_request_handled';
+          n.title = '审批结果';
+          n.content = `该申请已处理：${n.metadata?.page_title ?? ''}`;
+          n.isRead = 1;
+        }
+        continue;
+      }
       const requesterId = n.metadata?.requester_id;
       const match = requests.find(
         (r) => r.pageId === n.relatedId && (!requesterId || r.userId === requesterId)

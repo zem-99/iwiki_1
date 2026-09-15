@@ -177,9 +177,18 @@ const handleAccessRequest = async (notification: Notification, approve: boolean)
     } else {
       await api.rejectAccessRequest(requestId);
     }
-    // 处理完成：从列表移除该通知并标记已读
-    const idx = notifications.value.findIndex((n) => n.id === notification.id);
-    if (idx >= 0) notifications.value.splice(idx, 1);
+    // 处理完成：就地更新为结果态（不再残留「允许/拒绝」），并标记已读
+    const resultText = approve
+      ? `您已通过 ${notification.metadata?.requester_name ?? '对方'} 的申请：${notification.metadata?.page_title ?? ''}`
+      : `您已拒绝 ${notification.metadata?.requester_name ?? '对方'} 的申请：${notification.metadata?.page_title ?? ''}`;
+    for (const item of notifications.value) {
+      if (item.metadata?.access_request_id === requestId || item.id === notification.id) {
+        item.type = 'access_request_handled';
+        item.title = '审批结果';
+        item.content = resultText;
+        item.is_read = 1;
+      }
+    }
     await NotificationAPI.markAsRead(notification.id).catch(() => {});
     await updateUnreadCount();
     // 审批落库后立即刷新权限：本端协作者列表即时更新，申请人端由 WS 通知触发刷新
@@ -198,13 +207,23 @@ const handleAccessRequest = async (notification: Notification, approve: boolean)
  * 用「待我审批」列表按页面 + 申请人回填，保证「允许/拒绝」按钮始终可用。
  */
 const enrichAccessRequestIds = async () => {
-  const pending = notifications.value.filter(
-    (n) => n.type === 'access_request' && !n.metadata?.access_request_id
-  );
-  if (!pending.length) return;
+  const accessNotifs = notifications.value.filter((n) => n.type === 'access_request');
+  if (!accessNotifs.length) return;
   try {
     const { requests } = await api.getPendingApprovals();
-    for (const n of pending) {
+    const pendingIds = new Set(requests.map((r) => r.id));
+    for (const n of accessNotifs) {
+      const existingId = n.metadata?.access_request_id as string | undefined;
+      if (existingId) {
+        // 已有申请 id 但不在待审批列表：该申请已处理，收起「允许/拒绝」
+        if (!pendingIds.has(existingId)) {
+          n.type = 'access_request_handled';
+          n.title = '审批结果';
+          n.content = `该申请已处理：${n.metadata?.page_title ?? ''}`;
+          n.is_read = 1;
+        }
+        continue;
+      }
       const requesterId = n.metadata?.requester_id;
       const match = requests.find(
         (r) => r.pageId === n.related_id && (!requesterId || r.userId === requesterId)
@@ -225,7 +244,8 @@ const enrichAccessRequestIds = async () => {
 // 方法
 const toggleDropdown = () => {
   showDropdown.value = !showDropdown.value;
-  if (showDropdown.value && notifications.value.length === 0) {
+  // 每次打开都拉取最新列表，避免在通知中心处理完审批后这里仍显示旧状态
+  if (showDropdown.value) {
     loadNotifications();
   }
 };

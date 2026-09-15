@@ -302,6 +302,18 @@ function handleDecision(action: 'approve' | 'reject') {
     }
     const updated = applyAccessRequestDecision(request, action);
 
+    // 审批完成后，把审批人收到的「访问请求」通知就地更新为结果态，避免残留「允许/拒绝」按钮
+    const applicantName = getUserById(request.user_id)?.name ?? request.user_id;
+    const resultText =
+      action === 'approve'
+        ? `您已通过 ${applicantName} 的申请：${page.title}`
+        : `您已拒绝 ${applicantName} 的申请：${page.title}`;
+    db.prepare(
+      `UPDATE notifications
+         SET type = 'access_request_handled', title = '审批结果', content = ?, is_read = 1, updated_at = ?
+       WHERE type = 'access_request' AND instr(metadata, ?) > 0`
+    ).run(resultText, new Date().toISOString(), `"access_request_id":"${request.id}"`);
+
     // 站内通知：告知申请人审批结果
     const approver = req.user!;
     const notifyResult =
