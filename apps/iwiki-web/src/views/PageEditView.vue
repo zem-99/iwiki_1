@@ -239,7 +239,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         </span>
         <span v-else-if="isNew" class="doc-edit__tag doc-edit__tag--new">未发布</span>
         <CollabPresence
-          v-if="canEdit"
+          v-if="canEdit && page.collabMode !== 'normal'"
           :connected="collabConnected"
           :synced="collabSynced"
           :peers="collabPeers"
@@ -252,6 +252,9 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           title="文档类型在创建时确定，不可更改"
         >
           {{ editorMode === 'markdown' ? 'Markdown' : '富文本' }}
+        </span>
+        <span class="doc-edit__mode" title="协作方式在创建时确定，不可更改">
+          {{ page.collabMode === 'normal' ? '普通文档' : '共享文档' }}
         </span>
         <SlButton variant="secondary" size="sm" @click="showPermModal = true">
           权限 · {{ wiki.visibilityLabel(visibility) }}

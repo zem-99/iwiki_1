@@ -50,11 +50,13 @@ export function usePageEditor() {
   /** 正文/元数据加载完成后才为 true —— 编辑区据此延迟挂载，避免先以默认模式渲染再切换造成正文丢失 */
   const ready = ref(false);
 
-  /** 实时协同编辑（Yjs）：正文与协作文档双向实时同步；不可编辑时不启用 */
+  /** 实时协同编辑（Yjs）：正文与协作文档双向实时同步；不可编辑或普通文档（normal）时不启用 */
   const collab = useYjsCollab({
     pageId,
     content,
-    enabled: computed(() => canEdit.value && Boolean(pageId.value)),
+    enabled: computed(
+      () => canEdit.value && Boolean(pageId.value) && page.value?.collabMode !== 'normal'
+    ),
     user: () => ({ id: wiki.currentUser.id, name: wiki.currentUser.name }),
   });
 

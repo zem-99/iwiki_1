@@ -584,6 +584,7 @@ router.post('/', authMiddleware, (req, res) => {
     editorUserIds = [],
     content = '',
     editorMode,
+    collabMode,
   } = req.body as {
     spaceId?: string;
     title?: string;
@@ -594,6 +595,7 @@ router.post('/', authMiddleware, (req, res) => {
     editorUserIds?: string[];
     content?: string;
     editorMode?: string;
+    collabMode?: string;
   };
   if (!spaceId || !title?.trim()) {
     res.status(400).json({ error: '缺少 spaceId 或 title' });
@@ -617,13 +619,14 @@ router.post('/', authMiddleware, (req, res) => {
   const rawContent = typeof content === 'string' ? content : '';
   const normalizedContent = normalizeMarkdownContent(rawContent);
   const mode = resolveCreateEditorMode(editorMode, normalizedContent);
+  const collab = collabMode === 'normal' ? 'normal' : 'collab';
   const id = `page-${nanoid(8)}`;
   const now = new Date().toISOString().slice(0, 10);
   // 新建即落库，但 published=0：这是创建者的「未发布草稿」，他人不可见；
   // 首次保存/发布时才置 published=1。带正文创建（模板/导入）同样按草稿处理。
   db.prepare(`
-    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)
+    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published, collab_mode)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)
   `).run(
     id,
     spaceId,
@@ -633,7 +636,8 @@ router.post('/', authMiddleware, (req, res) => {
     vis,
     req.user!.id,
     now,
-    mode
+    mode,
+    collab
   );
   setAllowedUsers('page', id, allowed);
   setAllowedPageTeams(id, normalizeTeamGrants(allowedTeams));

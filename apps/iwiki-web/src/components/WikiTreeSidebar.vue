@@ -256,6 +256,7 @@ function toPageNode(
     parentId: string | null;
     locked?: boolean;
     hasChildren?: boolean;
+    collabMode?: 'collab' | 'normal';
   }
 ): BranchNode {
   const loadedChildren = wiki.getChildPages(spaceId, p.id);
@@ -270,6 +271,7 @@ function toPageNode(
     editorId: p.editorId,
     isPersonal,
     hasChildren,
+    collabMode: p.collabMode,
     children: hasChildren ? buildPageNodes(spaceId, isPersonal, p.id) : undefined,
   };
 }

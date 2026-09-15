@@ -4,11 +4,13 @@ import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
+import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
 const route = useRoute();
 const router = useRouter();
 const wiki = useWikiStore();
+const collabChoice = useCollabModeChoice();
 
 const spaceId = computed(() => route.params.spaceId as string);
 const space = computed(() => wiki.getSpace(spaceId.value));
@@ -89,6 +91,8 @@ function openTemplateLibrary() {
 }
 
 async function createPage() {
+  const collabMode = await collabChoice.choose('富文本');
+  if (!collabMode) return;
   try {
     const id = await wiki.createPage(
       spaceId.value,
@@ -98,7 +102,8 @@ async function createPage() {
       [],
       '',
       [],
-      'rich'
+      'rich',
+      collabMode
     );
     router.push({
       name: 'page-edit',
@@ -169,6 +174,8 @@ async function handleCtxSelect(id: string) {
 }
 
 async function createPageOfMode(mode: 'rich' | 'markdown') {
+  const collabMode = await collabChoice.choose(mode === 'markdown' ? 'Markdown' : '富文本');
+  if (!collabMode) return;
   try {
     const id = await wiki.createPage(
       spaceId.value,
@@ -178,7 +185,8 @@ async function createPageOfMode(mode: 'rich' | 'markdown') {
       [],
       '',
       [],
-      mode
+      mode,
+      collabMode
     );
     router.push({
       name: 'page-edit',
@@ -284,6 +292,19 @@ async function submitSubSpace() {
                 </svg>
               </span>
               <span class="space-view__item-label">{{ p.title }}</span>
+              <span
+                v-if="p.collabMode === 'collab'"
+                class="space-view__item-badge"
+                title="共享在线文档（多人实时协作）"
+                aria-label="共享在线文档"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+              </span>
               <span class="space-view__item-arrow" aria-hidden="true">→</span>
             </button>
           </li>
@@ -432,6 +453,13 @@ async function submitSubSpace() {
 }
 .space-view__item-arrow { flex-shrink: 0; color: var(--iwiki-muted-fg); opacity: 0; transition: opacity var(--iwiki-duration) var(--iwiki-ease); }
 .space-view__item:hover .space-view__item-arrow { opacity: 1; }
+.space-view__item-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--iwiki-primary);
+  opacity: 0.7;
+}
 
 .space-view__pager {
   display: flex;

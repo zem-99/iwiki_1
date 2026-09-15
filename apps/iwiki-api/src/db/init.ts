@@ -508,6 +508,10 @@ function ensureWikiCollabTables() {
   if (!cols.some((c) => c.name === 'latest_rev_no')) {
     db.exec(`ALTER TABLE pages ADD COLUMN latest_rev_no INTEGER NOT NULL DEFAULT 0`);
   }
+  // 协作模式：collab=共享在线文档（Yjs 实时协作，最后发布者为准）；normal=普通文档（单人编辑，三路合并）
+  if (!cols.some((c) => c.name === 'collab_mode')) {
+    db.exec(`ALTER TABLE pages ADD COLUMN collab_mode TEXT NOT NULL DEFAULT 'collab'`);
+  }
 }
 
 function ensurePageRagChunksTable() {

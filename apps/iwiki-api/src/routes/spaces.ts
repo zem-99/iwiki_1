@@ -100,13 +100,13 @@ router.get('/:spaceId/catalog', authMiddleware, (req, res) => {
     parentPageId
       ? db
           .prepare(
-            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
              FROM pages WHERE space_id = ? AND parent_id = ? ORDER BY title COLLATE NOCASE ASC`
           )
           .all(space.id, parentPageId)
       : db
           .prepare(
-            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
              FROM pages WHERE space_id = ? AND parent_id IS NULL ORDER BY title COLLATE NOCASE ASC`
           )
           .all(space.id)
@@ -203,7 +203,7 @@ router.get('/:spaceId/tree', authMiddleware, (req, res) => {
   // 可见成员一次性批量读出，避免逐页 N+1 查询导致目录加载卡顿
   const pageRows = db
     .prepare(
-      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published FROM pages'
+      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode FROM pages'
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
   const allowedByPage = getAllowedUserIdsByPage();

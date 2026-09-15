@@ -175,10 +175,12 @@ export function mapPage(row: {
   updated_at: string;
   editor_mode?: string | null;
   published?: number | null;
+  collab_mode?: string | null;
 }): Page {
   const editor = getUserById(row.editor_id);
   const editorUserIds = getPageEditorIds(row.id);
   const editorMode = row.editor_mode === 'markdown' ? 'markdown' : 'rich';
+  const collabMode = row.collab_mode === 'normal' ? 'normal' : 'collab';
   return {
     id: row.id,
     spaceId: row.space_id,
@@ -195,6 +197,7 @@ export function mapPage(row: {
     editorUserIds,
     editors: getPageEditorsForDisplay(row.editor_id, row.id),
     editorMode,
+    collabMode,
     published: row.published === undefined || row.published === null ? true : Boolean(row.published),
   };
 }
@@ -211,6 +214,7 @@ export function mapPageTreeMeta(
     updated_at: string;
     editor_mode?: string | null;
     published?: number | null;
+    collab_mode?: string | null;
   },
   allowedUserIds: string[],
   allowedTeams: { teamId: string; role: SpaceAccessRole }[] = [],
@@ -236,6 +240,7 @@ export function mapPageTreeMeta(
     editors: [],
     viewCount: 0,
     editorMode: row.editor_mode === 'markdown' ? 'markdown' : 'rich',
+    collabMode: row.collab_mode === 'normal' ? 'normal' : 'collab',
     published:
       row.published === undefined || row.published === null ? true : Boolean(row.published),
   };

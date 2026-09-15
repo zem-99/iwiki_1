@@ -580,6 +580,7 @@ export const api = {
     editorUserIds?: string[];
     content?: string;
     editorMode?: 'rich' | 'markdown';
+    collabMode?: 'collab' | 'normal';
   }) {
     return request<{ page: import('@/stores/wiki').WikiPage }>('/pages', {
       method: 'POST',

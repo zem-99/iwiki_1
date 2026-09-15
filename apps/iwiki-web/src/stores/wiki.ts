@@ -22,6 +22,8 @@ import { useCollabStore } from './wiki/useCollabStore';
 
 export type PageVisibility = 'public' | 'private' | 'restricted' | 'team';
 export type EditorMode = 'rich' | 'markdown';
+/** collab=共享在线文档（多人实时协作，最后发布者为准）；normal=普通文档（单人编辑，三路合并） */
+export type CollabMode = 'collab' | 'normal';
 
 export interface WikiPage {
   id: string;
@@ -46,6 +48,8 @@ export interface WikiPage {
   published?: boolean;
   /** rich=所见即所得；markdown=源码双栏 */
   editorMode?: EditorMode;
+  /** 协作模式，缺省视为 collab（兼容历史数据） */
+  collabMode?: CollabMode;
 }
 
 export interface WikiSpace {
@@ -1059,7 +1063,8 @@ export const useWikiStore = defineStore('wiki', () => {
     allowedUserIds: string[] = [],
     content = '',
     editorUserIds: string[] = [],
-    editorMode?: EditorMode
+    editorMode?: EditorMode,
+    collabMode?: CollabMode
   ) {
     const space = getSpace(spaceId);
     const vis = visibility ?? (space?.isPersonal ? 'private' : 'public');
@@ -1072,6 +1077,7 @@ export const useWikiStore = defineStore('wiki', () => {
       editorUserIds,
       content,
       editorMode,
+      collabMode,
     });
     pages.value.set(page.id, page);
     return page.id;

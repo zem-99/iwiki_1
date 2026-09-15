@@ -2,6 +2,7 @@ import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import type { PageVisibility } from '@/stores/wiki';
+import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import type { TreeContextMenuItem, TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
 export function useWikiTreeContextMenu(options: {
@@ -10,6 +11,7 @@ export function useWikiTreeContextMenu(options: {
 } = {}) {
   const router = useRouter();
   const wiki = useWikiStore();
+  const collabChoice = useCollabModeChoice();
 
   const menuOpen = ref(false);
   const menuX = ref(0);
@@ -165,6 +167,9 @@ export function useWikiTreeContextMenu(options: {
     parentId: string | null = null,
     editorMode: 'rich' | 'markdown' = 'rich'
   ) {
+    // 先选择协作方式：共享在线文档（实时协作）或普通文档（三路合并）
+    const collabMode = await collabChoice.choose(editorMode === 'markdown' ? 'Markdown' : '富文本');
+    if (!collabMode) return;
     try {
       const pageId = await wiki.createPage(
         spaceId,
@@ -174,7 +179,8 @@ export function useWikiTreeContextMenu(options: {
         [],
         '',
         [],
-        editorMode
+        editorMode,
+        collabMode
       );
       // 先让侧栏把父级展开并刷新子级，再跳转，避免新建后目录里看不到
       options.onPageCreated?.(spaceId, pageId, parentId);

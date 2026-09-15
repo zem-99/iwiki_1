@@ -100,7 +100,9 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
 
     let finalText = input.draftContent;
 
-    if (input.baseRevNo < latestRevNo) {
+    // 共享在线文档（collab）：多端正文已由 Yjs 实时同步，发布直接以当前内容为准（最后发布者胜出），不做三路合并；
+    // 普通文档（normal）：沿用三路合并，冲突时返回 409 交给用户处理。
+    if (page.collabMode !== 'collab' && input.baseRevNo < latestRevNo) {
       let baseText: string;
       let theirsText: string;
       try {

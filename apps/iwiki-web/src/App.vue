@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { useRoute } from 'vue-router';
 import { useAppBootstrap } from '@/composables/auth/useAppBootstrap';
 import { isPublicPath, isOAuthCallbackLocation } from '@/composables/auth/oauth-guard';
+import CollabModeDialog from '@/components/CollabModeDialog.vue';
 
 const route = useRoute();
 const { wiki } = useAppBootstrap();
@@ -44,6 +45,7 @@ async function onRetryBootstrap() {
   </div>
   <div v-else class="sse-ui-root">
     <RouterView />
+    <CollabModeDialog />
   </div>
 </template>
 
