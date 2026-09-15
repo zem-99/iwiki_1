@@ -191,8 +191,8 @@ export function markdownToEditableHtml(src: string): string {
   };
 
   // 普通段落：连续的非空行合并为同一个 <p>，行间软换行记作 <br>。
-  // 空行是「段间分隔符」而非空段落 —— 与 editableHtmlToMarkdown 用空行分隔块
-  // 互为逆运算，保证同一段 markdown 在各端渲染出相同段落结构（否则会多出空 <p>）。
+  // 空行是「段间分隔符」；但连续两个空行 = 一个空段落（往返保留用户按两次
+  // Enter 产生的空段落），其与 blockToMd 的「空 <p> → '\n\n'」互逆。
   const flushPara = () => {
     if (!paraBuf.length) return;
     const body = paraBuf.map((t) => inlineMd(t)).join('<br>');
@@ -285,6 +285,17 @@ export function markdownToEditableHtml(src: string): string {
     }
     if (!line.trim()) {
       flushPara();
+      // 统计连续空行：每 2 个空行还原为 1 个空段落（与 blockToMd 的空 <p> → '\n\n' 互逆）。
+      // 末尾空行只是收尾，不算空段落。
+      let blanks = 1;
+      while (i + 1 < lines.length && !lines[i + 1].trim()) {
+        blanks += 1;
+        i += 1;
+      }
+      if (i < lines.length - 1) {
+        const emptyParas = Math.floor(blanks / 2);
+        for (let k = 0; k < emptyParas; k += 1) out.push('<p><br></p>');
+      }
       continue;
     }
     paraBuf.push(line);
@@ -347,7 +358,8 @@ function blockToMd(el: HTMLElement): string {
       }
     }
     const t = s.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').trim();
-    return t ? `${t}\n\n` : '';
+    // 空段落用 '\n\n' 占位（不返回空串），保证按两次 Enter 产生的空段落能往返保留
+    return t ? `${t}\n\n` : '\n\n';
   }
   if (tag === 'blockquote') {
     const inner = Array.from(el.children)
@@ -441,7 +453,10 @@ export function editableHtmlToMarkdown(root: HTMLElement): string {
       if (t) md += `${t}\n\n`;
     }
   }
-  return md.replace(/\n{3,}/g, '\n\n').trim() + (md.trim() ? '\n' : '');
+  // 保留段间空行（空段落 = 额外的空行），只去掉末尾多余换行；
+  // 不能再把 \n{3,} 压成 \n\n，否则空段落会在往返中丢失。
+  const body = md.replace(/\n+$/, '');
+  return body ? `${body}\n` : '';
 }
 
 /** 默认空代码块 */
