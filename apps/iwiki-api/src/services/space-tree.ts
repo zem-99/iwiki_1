@@ -4,7 +4,9 @@ import {
   mapSpace,
   mapPageTreeMeta,
   canViewPage,
+  getAllowedPageTeamsByPage,
   getAllowedUserIdsByPage,
+  getUserNameMap,
 } from './permission.js';
 
 /** 递归收集空间及其全部后代子空间 id（含自身，防环） */
@@ -89,6 +91,8 @@ export function countVisiblePagesByRoot(
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
   const allowedByPage = getAllowedUserIdsByPage();
+  const teamsByPage = getAllowedPageTeamsByPage();
+  const userNames = getUserNameMap();
   const spaceById = new Map(spaces.map((s) => [s.id, s] as const));
   const visibleBySpace = new Map<string, number>();
   for (const row of countRows) {
@@ -96,7 +100,12 @@ export function countVisiblePagesByRoot(
     if (!space) continue;
     if (
       !canViewPage(
-        mapPageTreeMeta(row, allowedByPage.get(row.id) ?? []),
+        mapPageTreeMeta(
+          row,
+          allowedByPage.get(row.id) ?? [],
+          teamsByPage.get(row.id) ?? [],
+          userNames
+        ),
         space as Parameters<typeof canViewPage>[1],
         userId,
         grantedPageIds

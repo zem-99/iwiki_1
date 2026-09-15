@@ -108,6 +108,8 @@ export interface Page {
   editorId: string;
   visibility: Visibility;
   allowedUserIds: string[];
+  /** 文档级用户组授权（组成员动态生效） */
+  allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
   editorUserIds?: string[];
   editors?: { id: string; name: string }[];
   viewCount: number;

@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import {
+  NAV_ICON_DOCUMENTS,
+  NAV_ICON_PROFILE,
+  NAV_ICON_SPACES,
+  NAV_ICON_STROKE_WIDTH,
+  NAV_ICON_TEAMS,
+  type NavIcon,
+} from '@/constants/nav-icons';
 
 /**
  * 移动端一级导航（对标飞书文档的底部标签栏）。
@@ -14,36 +22,16 @@ interface TabItem {
   key: string;
   label: string;
   to: string;
-  path: string;
+  icon: NavIcon;
 }
 
 const DOC_ROUTES = ['spaces', 'space', 'space-catalog', 'page', 'page-edit', 'page-conflict'];
 
 const items = computed<TabItem[]>(() => [
-  {
-    key: 'spaces',
-    label: '知识库',
-    to: 'spaces',
-    path: 'M3 9.5 12 3l9 6.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1V9.5z',
-  },
-  {
-    key: 'my-documents',
-    label: '我的文档',
-    to: 'my-documents',
-    path: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6',
-  },
-  {
-    key: 'teams',
-    label: '用户组',
-    to: 'teams',
-    path: 'M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2M9 7a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM23 21v-2a4 4 0 0 0-3-3.87M16 3.13a4 4 0 0 1 0 7.75',
-  },
-  {
-    key: 'profile',
-    label: '我的',
-    to: 'profile',
-    path: 'M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2M12 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8z',
-  },
+  { key: 'spaces', label: '知识库', to: 'spaces', icon: NAV_ICON_SPACES },
+  { key: 'my-documents', label: '我的文档', to: 'my-documents', icon: NAV_ICON_DOCUMENTS },
+  { key: 'teams', label: '用户组', to: 'teams', icon: NAV_ICON_TEAMS },
+  { key: 'profile', label: '我的', to: 'profile', icon: NAV_ICON_PROFILE },
 ]);
 
 function isActive(item: TabItem) {
@@ -69,8 +57,25 @@ function go(item: TabItem) {
       :aria-current="isActive(item) ? 'page' : undefined"
       @click="go(item)"
     >
-      <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-        <path :d="item.path" />
+      <svg
+        width="22"
+        height="22"
+        viewBox="0 0 24 24"
+        fill="none"
+        stroke="currentColor"
+        :stroke-width="NAV_ICON_STROKE_WIDTH"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+        aria-hidden="true"
+      >
+        <path v-for="(d, i) in item.icon.paths" :key="`p${i}`" :d="d" />
+        <circle
+          v-for="(c, i) in item.icon.circles ?? []"
+          :key="`c${i}`"
+          :cx="c.cx"
+          :cy="c.cy"
+          :r="c.r"
+        />
       </svg>
       <span class="mobile-tabbar__label">{{ item.label }}</span>
     </button>

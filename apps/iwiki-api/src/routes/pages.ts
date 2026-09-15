@@ -7,19 +7,24 @@ import {
   canEditPage,
   canViewPage,
   canViewSpace,
+  getAllowedPageTeamsByPage,
   getAllowedUserIdsByPage,
+  getUserNameMap,
   getGrantedPageIds,
   getSpaceRow,
   mapPage,
   mapPageTreeMeta,
   mapSpace,
+  setAllowedPageTeams,
   setAllowedUsers,
   recordPageEditors,
   withCreatorAllowed,
   getTeamMemberRole,
+  normalizeTeamGrants,
+  sanitizeUserName,
 } from '../services/permission.js';
 import { isPlatformAdmin } from '../services/platform-admin.js';
-import type { Visibility } from '../types.js';
+import type { SpaceAccessRole, Visibility } from '../types.js';
 import { deleteOwnPage, publishPageToSpace } from '../services/page-publish.js';
 import { indexPageAsync } from '../services/rag-index.js';
 import { setPublished } from '../services/page-state.js';
@@ -207,6 +212,8 @@ router.get('/picker', authMiddleware, (req, res) => {
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
   const allowedByPage = getAllowedUserIdsByPage();
+  const teamsByPage = getAllowedPageTeamsByPage();
+  const userNames = getUserNameMap();
   const spaceCache = new Map<string, ReturnType<typeof mapSpace>>();
   const out: {
     id: string;
@@ -225,7 +232,12 @@ router.get('/picker', authMiddleware, (req, res) => {
       space = mapSpace(spaceRow);
       spaceCache.set(row.space_id, space);
     }
-    if (!canViewPage(mapPageTreeMeta(row, allowedByPage.get(row.id) ?? []), space, userId, granted))
+    if (!canViewPage(mapPageTreeMeta(
+        row,
+        allowedByPage.get(row.id) ?? [],
+        teamsByPage.get(row.id) ?? [],
+        userNames
+      ), space, userId, granted))
       continue;
     if (q && !row.title.toLowerCase().includes(q)) continue;
     out.push({
@@ -250,6 +262,8 @@ router.get('/:pageId/path', authMiddleware, (req, res) => {
   const granted = getGrantedPageIds(userId);
   const spaceCache = new Map<string, ReturnType<typeof mapSpace>>();
   const allowedByPage = getAllowedUserIdsByPage();
+  const teamsByPage = getAllowedPageTeamsByPage();
+  const userNames = getUserNameMap();
 
   const chain: { id: string; title: string; spaceId: string }[] = [];
   let cursor: string | null = req.params.pageId;
@@ -271,7 +285,12 @@ router.get('/:pageId/path', authMiddleware, (req, res) => {
       spaceCache.set(row.space_id, space);
     }
     if (
-      !canViewPage(mapPageTreeMeta(row, allowedByPage.get(row.id) ?? []), space, userId, granted)
+      !canViewPage(mapPageTreeMeta(
+        row,
+        allowedByPage.get(row.id) ?? [],
+        teamsByPage.get(row.id) ?? [],
+        userNames
+      ), space, userId, granted)
     ) {
       // 祖先不可见时截断路径，避免泄露标题
       break;
@@ -379,6 +398,7 @@ router.post('/batch-content', authMiddleware, (req, res) => {
   }[];
 
   const allowedByPage = getAllowedUserIdsByPage();
+  const teamsByPage = getAllowedPageTeamsByPage();
   const spaceCache = new Map<string, ReturnType<typeof mapSpace>>();
   const out: { id: string; content: string; updatedAt: string }[] = [];
 
@@ -401,6 +421,7 @@ router.post('/batch-content', authMiddleware, (req, res) => {
       editorId: row.editor_id,
       visibility: row.visibility,
       allowedUserIds: allowedByPage.get(row.id) ?? [],
+      allowedTeams: teamsByPage.get(row.id) ?? [],
       editorUserIds: [] as string[],
       editors: [] as { id: string; name: string }[],
       viewCount: 0,
@@ -440,6 +461,13 @@ router.get('/:pageId/meta', authMiddleware, (req, res) => {
       title: page.title,
       updatedAt: page.updatedAt,
       visibility: page.visibility,
+      // 轻量详情：目录元数据只有创建者、没有协作者，弹窗（编辑人/权限）按需补全
+      editorId: page.editorId,
+      editor: page.editor,
+      editors: page.editors ?? [],
+      editorUserIds: page.editorUserIds ?? [],
+      allowedUserIds: page.allowedUserIds ?? [],
+      allowedTeams: page.allowedTeams ?? [],
     },
   });
 });
@@ -510,7 +538,7 @@ router.get('/:pageId/readers', authMiddleware, (req, res) => {
   res.json({
     readers: readers.map((r) => ({
       userId: r.user_id,
-      name: r.name ?? '未知用户',
+      name: sanitizeUserName(r.name),
       avatarUrl: r.avatar_url?.trim() || undefined,
       readAt: r.viewed_at,
     })),
@@ -552,6 +580,7 @@ router.post('/', authMiddleware, (req, res) => {
     parentId = null,
     visibility = 'public',
     allowedUserIds = [],
+    allowedTeams = [],
     editorUserIds = [],
     content = '',
     editorMode,
@@ -561,6 +590,7 @@ router.post('/', authMiddleware, (req, res) => {
     parentId?: string | null;
     visibility?: Visibility;
     allowedUserIds?: string[];
+    allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
     editorUserIds?: string[];
     content?: string;
     editorMode?: string;
@@ -606,6 +636,7 @@ router.post('/', authMiddleware, (req, res) => {
     mode
   );
   setAllowedUsers('page', id, allowed);
+  setAllowedPageTeams(id, normalizeTeamGrants(allowedTeams));
   recordPageEditors(id, userId, userId, editorUserIds);
   db.prepare('UPDATE spaces SET updated_at = ? WHERE id = ?').run(now, spaceId);
   const page = mapPage(
@@ -637,11 +668,12 @@ router.put('/:pageId', authMiddleware, (req, res) => {
     return;
   }
 
-  const { title, content, visibility, allowedUserIds, editorUserIds, editorMode } = req.body as {
+  const { title, content, visibility, allowedUserIds, allowedTeams, editorUserIds, editorMode } = req.body as {
     title?: string;
     content?: string;
     visibility?: Visibility;
     allowedUserIds?: string[];
+    allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
     editorUserIds?: string[];
     editorMode?: string;
   };
@@ -669,6 +701,7 @@ router.put('/:pageId', authMiddleware, (req, res) => {
     page.id
   );
   setAllowedUsers('page', page.id, allowed);
+  if (allowedTeams !== undefined) setAllowedPageTeams(page.id, normalizeTeamGrants(allowedTeams));
   recordPageEditors(page.id, page.editorId, req.user!.id, editorUserIds);
   db.prepare('DELETE FROM page_drafts WHERE page_id = ? AND user_id = ?').run(
     page.id,

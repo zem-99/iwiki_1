@@ -2,6 +2,35 @@ import { db } from '../db/init.js';
 import type { Page, Space, SpaceAccessRole, TeamMemberRole, User, Visibility } from '../types.js';
 import { isPlatformAdmin } from './platform-admin.js';
 
+/**
+ * 姓名清洗。
+ * OAuth 同步历史上会把源站的 "NULL"/"null"/空白落库（真实存在这样的行），
+ * 直接渲染会出现「名字是 NULL」或「编辑人：空」。这里统一兜底。
+ */
+export function sanitizeUserName(raw: string | null | undefined, fallback = '未知用户'): string {
+  const text = (raw ?? '').trim();
+  if (!text) return fallback;
+  if (/^(null|undefined|nil|none|-|--)$/i.test(text)) return fallback;
+  return text;
+}
+
+/**
+ * 用户 id → 显示名。目录/列表元数据一次要映射几十上百行，
+ * 逐行查 users 会造成 N+1，这里整表缓存（users 量级很小）。
+ */
+let userNameMapCache: Map<string, string> | null = null;
+
+export function invalidateUserNameMap(): void {
+  userNameMapCache = null;
+}
+
+export function getUserNameMap(): Map<string, string> {
+  if (userNameMapCache) return userNameMapCache;
+  const rows = db.prepare('SELECT id, name FROM users').all() as { id: string; name: string }[];
+  userNameMapCache = new Map(rows.map((r) => [r.id, sanitizeUserName(r.name)]));
+  return userNameMapCache;
+}
+
 function getPageEditorIds(pageId: string): string[] {
   return (
     db.prepare('SELECT user_id FROM page_editors WHERE page_id = ?').all(pageId) as {
@@ -23,8 +52,40 @@ export function getAllowedTeams(spaceId: string): { teamId: string; role: SpaceA
     .map((row) => ({ teamId: row.team_id, role: row.access_role }));
 }
 
+/** 文档级用户组授权列表 */
+export function getAllowedPageTeams(pageId: string): { teamId: string; role: SpaceAccessRole }[] {
+  return (db.prepare('SELECT team_id, access_role FROM page_allowed_teams WHERE page_id = ?').all(pageId) as { team_id: string; access_role: SpaceAccessRole }[])
+    .map((row) => ({ teamId: row.team_id, role: row.access_role }));
+}
+
+/**
+ * 当前用户在某个文档上「经由用户组」获得的最高权限。
+ * editor 优先于 viewer；无授权返回 undefined。
+ */
+export function getPageTeamAccess(pageId: string, userId: string): SpaceAccessRole | undefined {
+  return (db.prepare(`SELECT pat.access_role AS role FROM page_allowed_teams pat
+    JOIN team_members tm ON tm.team_id = pat.team_id
+    WHERE pat.page_id = ? AND tm.user_id = ?
+    ORDER BY CASE pat.access_role WHEN 'editor' THEN 0 ELSE 1 END LIMIT 1`)
+    .get(pageId, userId) as { role: SpaceAccessRole } | undefined)?.role;
+}
+
+/** 判定用户是否为某用户组成员（用于前端可见性判断/批量授权校验） */
+export function isTeamMember(teamId: string, userId: string): boolean {
+  return Boolean(getTeamMemberRole(teamId, userId));
+}
+
 export function getTeamMemberRole(teamId: string, userId: string): TeamMemberRole | undefined {
   return (db.prepare('SELECT role FROM team_members WHERE team_id = ? AND user_id = ?').get(teamId, userId) as { role: TeamMemberRole } | undefined)?.role;
+}
+
+/** 当前用户所在全部用户组 id（前端判断「文档级用户组授权」是否命中） */
+export function getMyTeamIds(userId: string): string[] {
+  return (
+    db.prepare('SELECT team_id FROM team_members WHERE user_id = ?').all(userId) as {
+      team_id: string;
+    }[]
+  ).map((r) => r.team_id);
 }
 
 function getExtraTeamAccess(space: Space, userId: string): SpaceAccessRole | undefined {
@@ -48,7 +109,7 @@ export function getUserById(id: string): User | undefined {
   if (!row) return undefined;
   return {
     id: row.id,
-    name: row.name,
+    name: sanitizeUserName(row.name),
     role: row.role,
     email: row.email,
     avatarUrl: row.avatar_url?.trim() || undefined,
@@ -126,10 +187,11 @@ export function mapPage(row: {
     content: row.content,
     visibility: row.visibility,
     editorId: row.editor_id,
-    editor: editor?.name ?? '未知',
+    editor: sanitizeUserName(editor?.name),
     viewCount: row.view_count,
     updatedAt: row.updated_at,
     allowedUserIds: getAllowedUserIds('page', row.id),
+    allowedTeams: getAllowedPageTeams(row.id),
     editorUserIds,
     editors: getPageEditorsForDisplay(row.editor_id, row.id),
     editorMode,
@@ -150,7 +212,13 @@ export function mapPageTreeMeta(
     editor_mode?: string | null;
     published?: number | null;
   },
-  allowedUserIds: string[]
+  allowedUserIds: string[],
+  allowedTeams: { teamId: string; role: SpaceAccessRole }[] = [],
+  /**
+   * 用户 id → 名称（调用方用 getUserNameMap() 批量传入，避免 N+1）。
+   * 不传则 editor 为空：前端「编辑人」会显示空白，所以各调用点都应传入。
+   */
+  userNames?: Map<string, string>
 ): Page {
   return {
     id: row.id,
@@ -159,10 +227,11 @@ export function mapPageTreeMeta(
     title: row.title,
     content: '',
     updatedAt: row.updated_at,
-    editor: '',
+    editor: userNames ? sanitizeUserName(userNames.get(row.editor_id)) : '',
     editorId: row.editor_id,
     visibility: row.visibility,
     allowedUserIds,
+    allowedTeams,
     editorUserIds: [],
     editors: [],
     viewCount: 0,
@@ -194,6 +263,20 @@ export function getAllowedUserIdsByPage(): Map<string, string[]> {
   for (const r of rows) {
     const list = map.get(r.page_id) ?? [];
     list.push(r.user_id);
+    map.set(r.page_id, list);
+  }
+  return map;
+}
+
+/** 一次性读取全部文档级用户组授权，避免目录树逐页 N+1 查询 */
+export function getAllowedPageTeamsByPage(): Map<string, { teamId: string; role: SpaceAccessRole }[]> {
+  const map = new Map<string, { teamId: string; role: SpaceAccessRole }[]>();
+  const rows = db
+    .prepare('SELECT page_id, team_id, access_role FROM page_allowed_teams')
+    .all() as { page_id: string; team_id: string; access_role: SpaceAccessRole }[];
+  for (const r of rows) {
+    const list = map.get(r.page_id) ?? [];
+    list.push({ teamId: r.team_id, role: r.access_role });
     map.set(r.page_id, list);
   }
   return map;
@@ -274,10 +357,14 @@ export function canViewPage(
   grantedIds: string[],
   _userRole?: string
 ): boolean {
+  // 用户组授权（动态）：editor 组视为编辑者，viewer/editor 组均可见
+  const teamAccess = getPageTeamAccess(page.id, userId);
   // 未发布草稿：仅创建者 / 协同编辑者可见（平台管理员也看不到别人的草稿，除非被加为编辑者）
   if (page.published === false) {
     const isDraftOwner =
-      page.editorId === userId || Boolean(page.editorUserIds?.includes(userId));
+      page.editorId === userId ||
+      Boolean(page.editorUserIds?.includes(userId)) ||
+      teamAccess === 'editor';
     if (!isDraftOwner) return false;
   }
   // 文档级授权：访问申请审批通过后写入 access_grants，
@@ -288,6 +375,7 @@ export function canViewPage(
   if (isPlatformAdmin(userId)) return true;
   if (page.editorId === userId) return true;
   if (page.editorUserIds?.includes(userId)) return true;
+  if (teamAccess) return true;
   if (granted) return true;
   if (page.visibility === 'public') return true;
   if (page.visibility === 'private') return page.allowedUserIds.includes(userId);
@@ -302,6 +390,7 @@ export function canEditPage(page: Page, space: Space, userId: string, _userRole?
   if (page.editorId === userId) return true;
   if (page.editorUserIds?.includes(userId)) return true;
   if (isPlatformAdmin(userId)) return true;
+  if (getPageTeamAccess(page.id, userId) === 'editor') return true;
   const teamRole = getTeamMemberRole(space.teamId, userId);
   if (teamRole === 'owner' || teamRole === 'admin') return true;
   if (getExtraTeamAccess(space, userId) === 'editor') return true;
@@ -359,10 +448,10 @@ export function getPageEditorsForDisplay(
   pageId: string
 ): { id: string; name: string }[] {
   const ids = [...new Set([creatorId, ...getPageEditorIds(pageId)])];
-  return ids.map((id) => {
-    const u = getUserById(id);
-    return { id, name: u?.name ?? '未知' };
-  });
+  const names = getUserNameMap();
+  return ids
+    .filter((id) => Boolean(id))
+    .map((id) => ({ id, name: sanitizeUserName(names.get(id)) }));
 }
 
 export function setAllowedUsers(table: 'space' | 'page', id: string, userIds: string[]) {
@@ -388,3 +477,37 @@ export function setAllowedTeams(spaceId: string, teams: { teamId: string; role: 
     insert.run(spaceId, item.teamId, item.role);
   }
 }
+
+/** 覆盖式写入文档级用户组授权（去重、只接受 viewer/editor） */
+export function setAllowedPageTeams(pageId: string, teams: { teamId: string; role: SpaceAccessRole }[]) {
+  db.prepare('DELETE FROM page_allowed_teams WHERE page_id = ?').run(pageId);
+  const insert = db.prepare('INSERT INTO page_allowed_teams (page_id, team_id, access_role) VALUES (?, ?, ?)');
+  const seen = new Set<string>();
+  for (const item of teams) {
+    if (!item.teamId || seen.has(item.teamId) || !['viewer', 'editor'].includes(item.role)) continue;
+    seen.add(item.teamId);
+    insert.run(pageId, item.teamId, item.role);
+  }
+}
+
+/**
+ * 规范化用户组授权入参：去重、role 仅允许 viewer/editor、过滤掉不存在的用户组
+ * （避免外键报错）。供创建/保存/协同保存三条入口复用。
+ */
+export function normalizeTeamGrants(
+  teams: { teamId: string; role: SpaceAccessRole }[] | undefined
+): { teamId: string; role: SpaceAccessRole }[] {
+  if (!teams?.length) return [];
+  const exists = db.prepare('SELECT 1 FROM teams WHERE id = ?');
+  const seen = new Set<string>();
+  const out: { teamId: string; role: SpaceAccessRole }[] = [];
+  for (const item of teams) {
+    if (!item?.teamId || seen.has(item.teamId)) continue;
+    if (item.role !== 'viewer' && item.role !== 'editor') continue;
+    if (!exists.get(item.teamId)) continue;
+    seen.add(item.teamId);
+    out.push({ teamId: item.teamId, role: item.role });
+  }
+  return out;
+}
+

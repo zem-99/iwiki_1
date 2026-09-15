@@ -10,6 +10,7 @@ import {
   markdownToEditableHtml,
   plainTextToEditableHtml,
 } from '../markdown/md-html';
+import { handleCodeCopyClick } from '../utils/code-copy';
 import {
   alignMarkdownToDom,
   collectDomText,
@@ -888,6 +889,13 @@ async function onPaste(e: ClipboardEvent) {
 function onEditorClick(e: MouseEvent) {
   const t = e.target as HTMLElement | null;
   if (!t) return;
+  // 代码块「一键复制」：先于链接与光标逻辑处理，避免 contenteditable 抢焦点
+  if (t.closest('.sl-md-copy[data-copy-code]')) {
+    e.preventDefault();
+    e.stopPropagation();
+    void handleCodeCopyClick(t);
+    return;
+  }
   const a = t.closest('a');
   if (a && editorEl.value?.contains(a)) e.preventDefault();
 }
@@ -1389,6 +1397,52 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
   color: #93c5fd;
   letter-spacing: 0.04em;
   text-transform: lowercase;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 代码块「一键复制」：与语言标签同条工具条，靠右对齐 */
+.sl-live__editor :deep(.sl-md-copy) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  margin-left: auto;
+  flex-shrink: 0;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 0.4rem;
+  background: rgba(148, 163, 184, 0.1);
+  font-family: inherit;
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: #cbd5e1;
+  cursor: pointer;
+  user-select: none;
+  opacity: 0.78;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease;
+}
+.sl-live__editor :deep(.sl-md-copy:hover) {
+  opacity: 1;
+  background: rgba(148, 163, 184, 0.22);
+  color: #f1f5f9;
+}
+.sl-live__editor :deep(.sl-md-copy.is-copied) {
+  opacity: 1;
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.45);
+  background: rgba(34, 197, 94, 0.14);
+}
+.sl-live__editor :deep(.sl-md-copy.is-failed) {
+  opacity: 1;
+  color: #fca5a5;
+  border-color: rgba(252, 165, 165, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+}
+.sl-live__editor :deep(.sl-md-copy__icon) {
+  display: inline-flex;
+  align-items: center;
 }
 
 .sl-live__editor :deep(.sl-md-codeblock__body) {

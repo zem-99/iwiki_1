@@ -4,7 +4,7 @@ import { db } from '../db/init.js';
 import { authMiddleware } from '../middleware/auth.js';
 import { isPlatformAdmin } from '../services/platform-admin.js';
 import { DEFAULT_TEAM_ID } from '../services/default-team.js';
-import { mapSpace } from '../services/permission.js';
+import { getMyTeamIds, mapSpace } from '../services/permission.js';
 import { NotificationIntegration } from '../services/notification/notification-integration.js';
 import {
   addTeamMember,
@@ -130,6 +130,14 @@ router.get('/discover', authMiddleware, (req, res) => {
 /** 我发起的入组申请 */
 router.get('/me/join-requests', authMiddleware, (req, res) => {
   res.json({ requests: listMyJoinRequests(req.user!.id) });
+});
+
+/**
+ * 我所在的用户组 id 列表（轻量）。
+ * 前端据此判断「文档级用户组授权」是否命中；入组/退组后可即时刷新，无需整站重新 bootstrap。
+ */
+router.get('/me/ids', authMiddleware, (req, res) => {
+  res.json({ teamIds: getMyTeamIds(req.user!.id) });
 });
 
 /** 邀请码预览：登录后可见团队名与角色，用于加入确认页 */

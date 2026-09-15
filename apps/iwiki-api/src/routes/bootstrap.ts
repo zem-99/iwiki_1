@@ -5,6 +5,7 @@ import {
   canManageSpace,
   canCreateInSpace,
   getGrantedPageIds,
+  getMyTeamIds,
   mapSpace,
 } from '../services/permission.js';
 import { getUserPendingRequestPageIds } from '../services/access-request.js';
@@ -54,6 +55,8 @@ router.get('/bootstrap', authMiddleware, (req, res) => {
     pages: [],
     grantedPageIds,
     pendingRequestPageIds,
+    /** 我所在的用户组 id：前端据此判断文档级用户组授权是否命中 */
+    myTeamIds: getMyTeamIds(userId),
   });
 });
 

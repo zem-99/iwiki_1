@@ -34,6 +34,8 @@ export interface WikiPage {
   editorId: string;
   visibility: PageVisibility;
   allowedUserIds: string[];
+  /** 文档级用户组授权（组成员动态生效） */
+  allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
   editorUserIds?: string[];
   editors?: { id: string; name: string }[];
   viewCount: number;
@@ -132,6 +134,8 @@ export interface PageDraft {
   content: string;
   visibility: PageVisibility;
   allowedUserIds: string[];
+  /** 文档级用户组授权（云草稿一并保存） */
+  allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
   updatedAt: string;
 }
 
@@ -164,6 +168,8 @@ export const useWikiStore = defineStore('wiki', () => {
   const pages = ref(new Map<string, WikiPage>());
   const allUsers = ref<WikiUser[]>([]);
   const grantedPageIds = ref<string[]>([]);
+  /** 我所在的用户组 id（判断文档级用户组授权是否命中） */
+  const myTeamIds = ref<string[]>([]);
   /**
    * 已加载过的目录键：`${spaceId}::${parentPageId ?? ''}`
    * 目录按层懒加载（飞书式）：进站只取根层，展开某节点才拉它的直接子级，
@@ -215,6 +221,7 @@ export const useWikiStore = defineStore('wiki', () => {
       isPlatformAdmin: isPlatformAdmin.value,
       currentUserId: currentUser.value.id,
       grantedPageIds: grantedPageIds.value,
+      myTeamIds: myTeamIds.value,
       spaceIds: permissionSpaceIds.value,
       getSpace: (id) => getSpace(id),
     };
@@ -222,6 +229,16 @@ export const useWikiStore = defineStore('wiki', () => {
 
   function catalogKey(spaceId: string, parentPageId: string | null = null) {
     return `${spaceId}::${parentPageId ?? ''}`;
+  }
+
+  /** 重新拉取「我所在的用户组」：入组/退组后调用，保持前端判权与服务端一致 */
+  async function refreshMyTeamIds() {
+    try {
+      const { teamIds } = await api.getMyTeamIds();
+      myTeamIds.value = teamIds ?? [];
+    } catch {
+      /* 拉取失败保留旧值，服务端仍会兜底判定 */
+    }
   }
 
   function reset() {
@@ -233,6 +250,7 @@ export const useWikiStore = defineStore('wiki', () => {
     spaces.value = [];
     pages.value.clear();
     grantedPageIds.value = [];
+    myTeamIds.value = [];
     allUsers.value = [];
     catalogLoaded.value = new Set();
     catalogHasMore.value = {};
@@ -292,6 +310,7 @@ export const useWikiStore = defineStore('wiki', () => {
       treeLoaded.value = new Set();
       pagesVersion.value++;
       grantedPageIds.value = data.grantedPageIds;
+      myTeamIds.value = data.myTeamIds ?? [];
       accessRequestStore.setPendingRequestPageIds(data.pendingRequestPageIds ?? []);
       initialized.value = true;
       await recentReadStore.refreshRecentRead();
@@ -875,6 +894,7 @@ export const useWikiStore = defineStore('wiki', () => {
       title?: string;
       visibility?: PageVisibility;
       allowedUserIds?: string[];
+      allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
       editorUserIds?: string[];
       editorMode?: EditorMode;
     }
@@ -894,7 +914,12 @@ export const useWikiStore = defineStore('wiki', () => {
   async function resolveWikiConflict(
     pageId: string,
     finalContent: string,
-    meta?: { title?: string; visibility?: PageVisibility; allowedUserIds?: string[] }
+    meta?: {
+      title?: string;
+      visibility?: PageVisibility;
+      allowedUserIds?: string[];
+      allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
+    }
   ) {
     const { page, newRevNo } = await collabStore.resolveWikiConflict(pageId, finalContent, meta);
     upsertPage(page);
@@ -1108,6 +1133,8 @@ export const useWikiStore = defineStore('wiki', () => {
     allUsers,
     hotPages,
     grantedPageIds,
+    myTeamIds,
+    refreshMyTeamIds,
     reset,
     bootstrap,
     ensureInitialized,

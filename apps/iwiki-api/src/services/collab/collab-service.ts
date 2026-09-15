@@ -4,12 +4,14 @@ import {
   getSpaceRow,
   mapPage,
   mapSpace,
+  normalizeTeamGrants,
   recordPageEditors,
+  setAllowedPageTeams,
   setAllowedUsers,
   withCreatorAllowed,
 } from '../permission.js';
 import { indexPageAsync } from '../rag-index.js';
-import type { Visibility } from '../../types.js';
+import type { SpaceAccessRole, Visibility } from '../../types.js';
 import { deleteConflictDraft, getConflictDraft, saveConflictDraft } from './conflict-draft.js';
 import { acquireEditLock, refreshEditLock, type LockInfo } from './edit-lock.js';
 import { hasConflictMarkers, threeWayMerge } from './merge-service.js';
@@ -67,6 +69,7 @@ export type SavePageInput = {
   title?: string;
   visibility?: Visibility;
   allowedUserIds?: string[];
+  allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
   editorUserIds?: string[];
   editorMode?: 'rich' | 'markdown';
 };
@@ -149,6 +152,11 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       setAllowedUsers('page', input.pageId, allowed);
     }
 
+    // 文档级用户组授权：显式传入才覆盖（保持「不传即不动」的语义）
+    if (input.allowedTeams !== undefined) {
+      setAllowedPageTeams(input.pageId, normalizeTeamGrants(input.allowedTeams));
+    }
+
     if (input.editorMode === 'rich' || input.editorMode === 'markdown') {
       db.prepare('UPDATE pages SET editor_mode = ? WHERE id = ?').run(
         input.editorMode,
@@ -180,7 +188,12 @@ export function resolveConflictSave(
   userId: string,
   userRole: string | undefined,
   finalContent: string,
-  meta?: { title?: string; visibility?: Visibility; allowedUserIds?: string[] }
+  meta?: {
+    title?: string;
+    visibility?: Visibility;
+    allowedUserIds?: string[];
+    allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
+  }
 ): Promise<{ code: 0; msg: string; newRevNo: number; page: ReturnType<typeof mapPage> }> {
   return enqueueWrite(() => {
     assertEditable(pageId, userId, userRole);
@@ -202,6 +215,10 @@ export function resolveConflictSave(
           : withCreatorAllowed(page.editorId, meta.allowedUserIds ?? page.allowedUserIds);
       db.prepare('UPDATE pages SET title = ?, visibility = ? WHERE id = ?').run(title, vis, pageId);
       setAllowedUsers('page', pageId, allowed);
+    }
+
+    if (meta?.allowedTeams !== undefined) {
+      setAllowedPageTeams(pageId, normalizeTeamGrants(meta.allowedTeams));
     }
 
     recordPageEditors(pageId, page.editorId, userId);

@@ -6,7 +6,7 @@ import {
   resolveConflictSave,
   savePageWithMerge,
 } from '../services/collab/collab-service.js';
-import type { Visibility } from '../types.js';
+import type { SpaceAccessRole, Visibility } from '../types.js';
 
 const router = Router();
 
@@ -44,6 +44,7 @@ router.post('/:pageId/save', authMiddleware, async (req, res) => {
       title?: string;
       visibility?: Visibility;
       allowedUserIds?: string[];
+      allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
       editorUserIds?: string[];
       editorMode?: 'rich' | 'markdown';
     };
@@ -62,6 +63,7 @@ router.post('/:pageId/save', authMiddleware, async (req, res) => {
       title: body.title,
       visibility: body.visibility,
       allowedUserIds: body.allowedUserIds,
+      allowedTeams: body.allowedTeams,
       editorUserIds: body.editorUserIds,
       editorMode: body.editorMode,
     });
@@ -90,6 +92,7 @@ router.post('/:pageId/resolve-conflict', authMiddleware, async (req, res) => {
       title?: string;
       visibility?: Visibility;
       allowedUserIds?: string[];
+      allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
     };
     if (typeof body.finalContent !== 'string') {
       res.status(400).json({ code: 400, msg: '缺少 finalContent' });
@@ -105,6 +108,7 @@ router.post('/:pageId/resolve-conflict', authMiddleware, async (req, res) => {
         title: body.title,
         visibility: body.visibility,
         allowedUserIds: body.allowedUserIds,
+        allowedTeams: body.allowedTeams,
       }
     );
 

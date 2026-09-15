@@ -15,6 +15,8 @@ export interface LocalDraft {
   content: string;
   visibility: string;
   allowedUserIds: string[];
+  /** 文档级用户组授权（可选，历史草稿可能没有） */
+  allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
   savedAt: string;
 }
 

@@ -189,6 +189,8 @@ async function joinTeam(team: JoinableTeam) {
     const result = await api.joinTeam(team.id);
     if (result.status === 'joined') {
       flash(`已加入「${team.name}」`);
+      // 入组后立即刷新，否则文档级「用户组授权」要等重新进站才生效
+      void wiki.refreshMyTeamIds();
       await loadTeams(team.id);
     } else {
       flash(`已提交加入「${team.name}」的申请，等待管理员审批`);

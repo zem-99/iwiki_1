@@ -1,6 +1,7 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore, type PageVisibility, type EditorMode } from '@/stores/wiki';
+import { api } from '@/services/api';
 import { MARKDOWN_TEMPLATES } from '@/constants/markdown-templates';
 import { formatDraftTime } from '@/utils/format';
 import { saveConflictSession } from '@/utils/conflict-session';
@@ -32,6 +33,8 @@ export function usePageEditor() {
   const visibility = ref<PageVisibility>('public');
   const editorMembers = ref<{ id: string; name: string }[]>([]);
   const viewerMembers = ref<{ id: string; name: string }[]>([]);
+  /** 文档级用户组授权（组成员动态生效，不是成员快照） */
+  const pageTeams = ref<{ teamId: string; name: string; role: 'viewer' | 'editor' }[]>([]);
   const creatorId = computed(() => page.value?.editorId ?? '');
   const draftSavedAt = ref<string | null>(null);
   const published = ref(false);
@@ -66,6 +69,40 @@ export function usePageEditor() {
 
   function parseAllowedIds() {
     return viewerMembers.value.map((u) => u.id);
+  }
+
+  /** 提交给后端的用户组授权（不含展示用的 name 字段） */
+  function parseAllowedTeams() {
+    return pageTeams.value.map((t) => ({ teamId: t.teamId, role: t.role }));
+  }
+
+  /** 用草稿里的组授权覆盖当前状态（草稿优先于服务端最新值） */
+  function applyDraftTeams(teams: { teamId: string; role: 'viewer' | 'editor' }[]) {
+    pageTeams.value = teams.map((t) => ({
+      teamId: t.teamId,
+      name: teamNameCache.value.get(t.teamId) ?? t.teamId,
+      role: t.role,
+    }));
+    void refreshTeamNames();
+  }
+
+  /** 用户组 id → 名称。管理员能拿到全部；普通用户只能拿到自己所在的组，取不到时回退显示 id */
+  const teamNameCache = ref(new Map<string, string>());
+  async function refreshTeamNames() {
+    const need = pageTeams.value.filter((t) => !teamNameCache.value.has(t.teamId));
+    if (!need.length) return;
+    try {
+      const { teams } = await api.listTeams();
+      const next = new Map(teamNameCache.value);
+      for (const t of teams) next.set(t.id, t.name);
+      teamNameCache.value = next;
+      pageTeams.value = pageTeams.value.map((t) => ({
+        ...t,
+        name: t.name || next.get(t.teamId) || t.teamId,
+      }));
+    } catch {
+      /* 名称拿不到不影响授权本身，保留 id 展示 */
+    }
   }
 
   function editorMemberIds() {
@@ -106,6 +143,12 @@ export function usePageEditor() {
     editorMode.value = resolveEditorMode({ editorMode: p.editorMode });
     viewerMembers.value = toMembers(p.allowedUserIds.filter((id) => id !== p.editorId));
     editorMembers.value = toMembers([p.editorId, ...(p.editorUserIds ?? [])]);
+    pageTeams.value = (p.allowedTeams ?? []).map((t) => ({
+      teamId: t.teamId,
+      name: t.teamId,
+      role: t.role,
+    }));
+    void refreshTeamNames();
 
     // 1) 云草稿（服务端「暂存」）：显式暂存过才存在
     const draft = await wiki.loadDraft(pageId.value);
@@ -116,6 +159,7 @@ export function usePageEditor() {
       content.value = draft.content;
       visibility.value = draft.visibility;
       viewerMembers.value = toMembers(draft.allowedUserIds.filter((id) => id !== p.editorId));
+      if (draft.allowedTeams?.length) applyDraftTeams(draft.allowedTeams);
       hasDraft.value = true;
       draftSavedAt.value = draft.updatedAt;
     } else {
@@ -132,6 +176,7 @@ export function usePageEditor() {
         content.value = local.content;
         visibility.value = (local.visibility as PageVisibility) || visibility.value;
         viewerMembers.value = toMembers(local.allowedUserIds.filter((id) => id !== p.editorId));
+        if (local.allowedTeams?.length) applyDraftTeams(local.allowedTeams);
         hasLocalDraft.value = true;
         localDraftSavedAt.value = local.savedAt;
       }
@@ -151,6 +196,7 @@ export function usePageEditor() {
           title: title.value,
           visibility: visibility.value,
           allowedUserIds: parseAllowedIds(),
+          allowedTeams: parseAllowedTeams(),
         });
         await router.push({
           name: 'page-conflict',
@@ -189,6 +235,7 @@ export function usePageEditor() {
         title: title.value,
         visibility: visibility.value,
         allowedUserIds: parseAllowedIds(),
+        allowedTeams: parseAllowedTeams(),
         editorUserIds: editorMemberIds(),
         editorMode: editorMode.value,
       }
@@ -203,6 +250,7 @@ export function usePageEditor() {
         title: title.value,
         visibility: visibility.value,
         allowedUserIds: parseAllowedIds(),
+        allowedTeams: parseAllowedTeams(),
       });
       await router.push({
         name: 'page-conflict',
@@ -237,6 +285,7 @@ export function usePageEditor() {
       content: content.value,
       visibility: visibility.value,
       allowedUserIds: parseAllowedIds(),
+      allowedTeams: parseAllowedTeams(),
     });
     localDraftSavedAt.value = entry.savedAt;
     hasLocalDraft.value = true;
@@ -291,9 +340,13 @@ export function usePageEditor() {
   }
 
   watch(pageId, loadEditor, { immediate: true });
-  watch([title, content, visibility, viewerMembers, editorMembers], scheduleDraftSave, {
+watch(
+  [title, content, visibility, viewerMembers, editorMembers, pageTeams],
+  scheduleDraftSave,
+  {
     deep: true,
-  });
+  }
+);
 
   onBeforeUnmount(() => {
     if (draftTimer) clearTimeout(draftTimer);
@@ -314,6 +367,7 @@ export function usePageEditor() {
     visibility,
     editorMembers,
     viewerMembers,
+    pageTeams,
     creatorId,
     draftSavedAt,
     published,

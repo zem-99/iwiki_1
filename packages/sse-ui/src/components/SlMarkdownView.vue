@@ -2,6 +2,7 @@
 import { computed, ref, watch, nextTick, onBeforeUnmount } from 'vue';
 import { sanitizeMermaidSource } from '../utils/mermaid-sanitize';
 import { renderMarkdownToHtml } from '../markdown/render-markdown';
+import { handleCodeCopyClick } from '../utils/code-copy';
 
 const props = defineProps<{ content?: string }>();
 const emit = defineEmits<{ navigate: [path: string] }>();
@@ -103,6 +104,15 @@ async function renderMermaid() {
 
 function onClick(e: MouseEvent) {
   const t = e.target as HTMLElement | null;
+
+  // 代码块「一键复制」优先于链接处理（按钮位于 <article> 内部，避免被 wiki-link 分支吞掉）
+  if (t?.closest?.('.sl-md-copy[data-copy-code]')) {
+    e.preventDefault();
+    e.stopPropagation();
+    void handleCodeCopyClick(t);
+    return;
+  }
+
   const a = t?.closest?.('a[data-wiki-link]') as HTMLAnchorElement | null;
   if (!a) return;
   const href = a.getAttribute('href');
@@ -318,16 +328,68 @@ onBeforeUnmount(() => {
   border: 1px solid #1e293b;
   background: #0f172a;
 }
+/* 语言标签 + 复制按钮同处一条工具条：标签靠左，复制靠右 */
+.sl-markdown :deep(.sl-md-codeblock__bar) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.25rem 0.4rem 0.25rem 0.85rem;
+  background: #111827;
+  border-bottom: 1px solid #1e293b;
+}
 .sl-markdown :deep(.sl-md-code-lang) {
-  display: block;
-  padding: 0.35rem 0.85rem;
   font-size: 0.65rem;
   font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #94a3b8;
-  background: #111827;
-  border-bottom: 1px solid #1e293b;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.sl-markdown :deep(.sl-md-copy) {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  flex-shrink: 0;
+  padding: 0.2rem 0.5rem;
+  border: 1px solid rgba(148, 163, 184, 0.28);
+  border-radius: 0.4rem;
+  background: rgba(148, 163, 184, 0.1);
+  font-family: inherit;
+  font-size: 0.6875rem;
+  line-height: 1.4;
+  color: #cbd5e1;
+  cursor: pointer;
+  /* 触摸设备没有 hover，默认保持可见；桌面端仅降低存在感 */
+  opacity: 0.78;
+  transition: opacity 0.15s ease, background-color 0.15s ease, color 0.15s ease,
+    border-color 0.15s ease;
+}
+.sl-markdown :deep(.sl-md-copy:hover) {
+  opacity: 1;
+  background: rgba(148, 163, 184, 0.22);
+  color: #f1f5f9;
+}
+.sl-markdown :deep(.sl-md-copy:active) {
+  transform: translateY(0.5px);
+}
+.sl-markdown :deep(.sl-md-copy.is-copied) {
+  opacity: 1;
+  color: #86efac;
+  border-color: rgba(134, 239, 172, 0.45);
+  background: rgba(34, 197, 94, 0.14);
+}
+.sl-markdown :deep(.sl-md-copy.is-failed) {
+  opacity: 1;
+  color: #fca5a5;
+  border-color: rgba(252, 165, 165, 0.45);
+  background: rgba(239, 68, 68, 0.14);
+}
+.sl-markdown :deep(.sl-md-copy__icon) {
+  display: inline-flex;
+  align-items: center;
 }
 .sl-markdown :deep(code) {
   font-family: var(--sl-font-mono, ui-monospace, monospace);

@@ -29,14 +29,21 @@ defineEmits<{ 'update:modelValue': [v: boolean] }>();
   display: flex; align-items: center; justify-content: center;
   padding: 24px;
 }
+/* 弹窗整体限高并纵向分栏：标题与底部按钮固定，正文区滚动。
+   否则内容一多（读者/编辑人/授权列表）就会顶出视口，底部内容永远看不到。 */
 .sl-modal {
   background: #fff;
   border-radius: var(--sl-radius-lg);
   box-shadow: var(--sl-shadow-lg);
   width: 100%;
+  max-height: calc(100vh - 48px);
+  max-height: calc(100dvh - 48px);
+  display: flex;
+  flex-direction: column;
   animation: sse-fade-in 0.2s ease;
 }
 .sl-modal__header {
+  flex: 0 0 auto;
   display: flex; align-items: center; justify-content: space-between;
   padding: 20px 20px 0;
 }
@@ -44,12 +51,28 @@ defineEmits<{ 'update:modelValue': [v: boolean] }>();
 .sl-modal__close {
   background: none; border: none; font-size: 24px; cursor: pointer;
   color: var(--sl-text-secondary); line-height: 1;
+  flex-shrink: 0;
 }
-.sl-modal__body { padding: 20px; }
+.sl-modal__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 20px;
+}
 .sl-modal__footer {
+  flex: 0 0 auto;
   display: flex; justify-content: flex-end; gap: 8px;
   padding: 0 20px 20px;
 }
 .sl-modal-enter-active, .sl-modal-leave-active { transition: opacity 0.2s; }
 .sl-modal-enter-from, .sl-modal-leave-to { opacity: 0; }
+
+@media (max-width: 640px) {
+  .sl-modal-overlay { padding: 12px; }
+  .sl-modal {
+    max-height: calc(100vh - 24px);
+    max-height: calc(100dvh - 24px);
+  }
+}
 </style>

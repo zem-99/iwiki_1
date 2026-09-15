@@ -161,6 +161,7 @@ export function initSchema() {
   backfillPersonalSubSpaces();
   ensurePageEditorsTable();
   ensurePageEditorModeColumn();
+  ensurePageDraftTeamsColumn();
   ensurePageRagChunksTable();
   ensureWikiCollabTables();
   ensureAccessRequestColumns();
@@ -246,6 +247,16 @@ function ensureTeamAccessTables() {
       PRIMARY KEY (space_id, team_id)
     );
     CREATE INDEX IF NOT EXISTS idx_space_allowed_teams_team ON space_allowed_teams(team_id, space_id);
+
+    -- 文档级「用户组授权」：以用户组（team）为主体整组授权，组成员动态生效
+    -- （新入组成员自动获得对应权限，退出自动失去）。与空间级 space_allowed_teams 同一套语义。
+    CREATE TABLE IF NOT EXISTS page_allowed_teams (
+      page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+      team_id TEXT NOT NULL REFERENCES teams(id) ON DELETE CASCADE,
+      access_role TEXT NOT NULL DEFAULT 'viewer' CHECK (access_role IN ('viewer', 'editor')),
+      PRIMARY KEY (page_id, team_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_page_allowed_teams_team ON page_allowed_teams(team_id, page_id);
   `);
 }
 
@@ -259,6 +270,14 @@ function ensurePageEditorModeColumn() {
   // 旧数据全部视为已发布，避免存量文档突然消失。
   if (!cols.some((c) => c.name === 'published')) {
     db.exec(`ALTER TABLE pages ADD COLUMN published INTEGER NOT NULL DEFAULT 1`);
+  }
+}
+
+/** 云草稿里的用户组授权（JSON 数组），与 allowed_user_ids 同寿命 */
+function ensurePageDraftTeamsColumn() {
+  const cols = db.prepare('PRAGMA table_info(page_drafts)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'allowed_teams')) {
+    db.exec(`ALTER TABLE page_drafts ADD COLUMN allowed_teams TEXT NOT NULL DEFAULT '[]'`);
   }
 }
 
@@ -649,6 +668,7 @@ export function resetDatabase() {
     'page_rag_chunks',
     'page_editors',
     'page_allowed_users',
+    'page_allowed_teams',
     'pages',
     'space_allowed_users',
     'space_allowed_teams',

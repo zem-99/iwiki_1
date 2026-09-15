@@ -4,7 +4,8 @@ import { useRouter } from 'vue-router';
 import PermissionGate from '@/components/PermissionGate.vue';
 import PageStaleBanner from '@/components/PageStaleBanner.vue';
 import { usePageReader } from '@/composables/wiki/usePageReader';
-import { formatPageEditorsSummary } from '@/utils/page-editors';
+import { api } from '@/services/api';
+import { formatPageEditorsSummary, normalizePersonName } from '@/utils/page-editors';
 import { normalizeAppRoute } from '@/config/app-base';
 import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
@@ -43,6 +44,7 @@ watch(
   () => page.value?.id,
   () => {
     staleDismissed.value = false;
+    editorsDetail.value = null;
   }
 );
 
@@ -51,11 +53,24 @@ const readersModalOpen = ref(false);
 const pageReaders = ref<{ userId: string; name: string; avatarUrl?: string; readAt: string }[]>([]);
 const loadingReaders = ref(false);
 
+/**
+ * 目录懒加载来的页面对象只有元数据（editor 为空、editors 为空），
+ * 正文命中缓存时不会回源详情接口，「编辑人」就会一直显示空。
+ * 这里按需补一次详情元数据，且只在缺字段时请求。
+ */
+const editorsDetail = ref<{ id: string; name: string }[] | null>(null);
+
 const pageEditors = computed(() => {
   const p = page.value;
   if (!p) return [];
-  if (p.editors?.length) return p.editors;
-  return [{ id: p.editorId, name: p.editor }];
+  const list = editorsDetail.value?.length
+    ? editorsDetail.value
+    : p.editors?.length
+      ? p.editors
+      : [{ id: p.editorId, name: p.editor }];
+  return list
+    .filter((e) => Boolean(e.id) || Boolean(e.name))
+    .map((e) => ({ id: e.id, name: normalizePersonName(e.name) }));
 });
 
 const editorsSummary = computed(() =>
@@ -181,15 +196,30 @@ watch(
 function openEditorsModal() {
   if (editorsSummary.value.expandable) {
     editorsModalOpen.value = true;
+    void hydrateEditors();
+  }
+}
+
+/** 打开「文档编辑人」时补全编辑人列表（目录元数据里只有创建者，没有协作者） */
+async function hydrateEditors() {
+  const p = page.value;
+  if (!p) return;
+  if (p.editors?.length) return;
+  try {
+    const { page: meta } = await api.getPageMeta(p.id);
+    if (meta.editors?.length) editorsDetail.value = meta.editors;
+  } catch {
+    /* 补全失败不阻塞弹窗，已有创建者兜底 */
   }
 }
 
 async function openReadersModal() {
   if (!page.value || !wiki.canViewReaders(page.value)) return;
-  
+
   loadingReaders.value = true;
   try {
-    pageReaders.value = await wiki.getPageReaders(page.value.id);
+    const readers = await wiki.getPageReaders(page.value.id);
+    pageReaders.value = readers.map((r) => ({ ...r, name: normalizePersonName(r.name) }));
     readersModalOpen.value = true;
   } catch (error) {
     console.error('Failed to load readers:', error);
@@ -647,6 +677,10 @@ function formatReadTime(readAt: string): string {
   display: flex;
   flex-direction: column;
   gap: 0.625rem;
+  /* 编辑人过多时不再把弹窗撑爆，列表自身滚动 */
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
 }
 .doc-editors-list__item {
   display: flex;
@@ -705,6 +739,11 @@ function formatReadTime(readAt: string): string {
   display: flex;
   flex-direction: column;
   gap: 0.75rem;
+  /* 读者过多时限制显示高度，改为内部滚动（头部计数保持可见） */
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding-right: 0.25rem;
 }
 .doc-readers-list__item {
   display: flex;

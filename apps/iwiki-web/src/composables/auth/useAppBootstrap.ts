@@ -96,6 +96,9 @@ export function useAppBootstrap() {
       } catch {
         /* ignore profile refresh errors */
       }
+      // 用户组可能在本次会话中变动（入组/退组），而文档级权限依赖它；
+      // 跟随资料刷新一并更新，避免「服务端已放行但前端不显示编辑入口」
+      void wiki.refreshMyTeamIds();
       return;
     }
     if (wiki.initialized && userId && wiki.currentUser.id !== userId) {
