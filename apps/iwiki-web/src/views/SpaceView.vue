@@ -120,6 +120,8 @@ const ctxOpen = ref(false);
 const ctxX = ref(0);
 const ctxY = ref(0);
 const ctxItems = ref<TreeContextMenuItem[]>([]);
+/** 右键命中的文档（条目专属菜单用）；空间级菜单时为 null */
+const ctxTargetPage = ref<{ id: string; spaceId: string; title: string } | null>(null);
 
 function buildCtxItems(): TreeContextMenuItem[] {
   const s = space.value;
@@ -139,11 +141,29 @@ function buildCtxItems(): TreeContextMenuItem[] {
 }
 
 function onContentContextMenu(e: MouseEvent) {
-  // 文档/子空间条目有自己的操作，不覆盖
+  // 文档条目有自己的右键菜单，走 onPageItemContextMenu
   if ((e.target as HTMLElement).closest('.space-view__item')) return;
   const items = buildCtxItems();
   if (!items.length) return;
   e.preventDefault();
+  ctxTargetPage.value = null;
+  ctxItems.value = items;
+  ctxX.value = e.clientX;
+  ctxY.value = e.clientY;
+  ctxOpen.value = true;
+}
+
+/** 文档条目右键：打开 / 删除（无需先点进文档） */
+function onPageItemContextMenu(e: MouseEvent, p: { id: string; spaceId: string; title: string }) {
+  const page = wiki.getPage(p.id);
+  if (!page) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const items: TreeContextMenuItem[] = [{ id: 'open-page', label: '打开' }];
+  if (wiki.canDeletePage(page)) {
+    items.push({ id: 'delete-page', label: '删除', danger: true, dividerBefore: true });
+  }
+  ctxTargetPage.value = { id: page.id, spaceId: page.spaceId, title: page.title };
   ctxItems.value = items;
   ctxX.value = e.clientX;
   ctxY.value = e.clientY;
@@ -159,6 +179,24 @@ const subSpaceName = ref('');
 
 async function handleCtxSelect(id: string) {
   closeCtx();
+  const target = ctxTargetPage.value;
+  if (id === 'open-page' && target) {
+    openPage(target.spaceId, target.id);
+    return;
+  }
+  if (id === 'delete-page' && target) {
+    const page = wiki.getPage(target.id);
+    if (!page || !wiki.canDeletePage(page)) return;
+    const hasChildren = wiki.getPagesBySpace(page.spaceId).some((p) => p.parentId === page.id);
+    const suffix = hasChildren ? '（含子文档）' : '';
+    if (!confirm(`确定删除「${page.title}」${suffix}？`)) return;
+    try {
+      await wiki.deletePage(target.id);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '删除失败');
+    }
+    return;
+  }
   if (id === 'create-page-rich' || id === 'create-page-md') {
     await createPageOfMode(id === 'create-page-md' ? 'markdown' : 'rich');
     return;
@@ -284,6 +322,7 @@ async function submitSubSpace() {
               class="space-view__item"
               :title="p.title"
               @click="openPage(p.spaceId, p.id)"
+              @contextmenu="onPageItemContextMenu($event, p)"
             >
               <span class="space-view__item-icon space-view__item-icon--doc" aria-hidden="true">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
