@@ -35,6 +35,7 @@ import { startCodeWikiWorker } from './services/code-wiki-queue.js';
 import { getUploadDir } from './services/upload-store.js';
 import { apiConcurrencyMiddleware } from './services/api-concurrency.js';
 import { WebSocketServerManager } from './websocket-server-new.js';
+import { setupCollabServer } from './collab/yjs-server.js';
 
 // 确保 .env 已加载（oauth 也会加载；此处再调一次保证 PORT 等生效）
 loadEnvFile();
@@ -150,3 +151,5 @@ const server = app.listen(PORT, () => {
 
 // 初始化WebSocket服务器
 const wsServer = new WebSocketServerManager(server);
+// 实时协同编辑通道（Yjs）：/ws/collab/:pageId
+setupCollabServer(server);

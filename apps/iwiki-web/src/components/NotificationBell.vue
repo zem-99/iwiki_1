@@ -87,9 +87,29 @@
           @click="markAsRead(notification.id)"
         >
           <div class="notification-content">
-            <div class="notification-title">{{ notification.title }}</div>
-            <div class="notification-text">{{ notification.content }}</div>
+            <div class="notification-title">{{ decodeHtmlEntities(notification.title) }}</div>
+            <div class="notification-text">{{ decodeHtmlEntities(notification.content) }}</div>
             <div class="notification-time">{{ formatTime(notification.created_at) }}</div>
+          </div>
+          <div
+            v-if="isPendingAccessRequest(notification)"
+            class="notification-actions"
+            @click.stop
+          >
+            <button
+              class="btn-approve"
+              :disabled="actingId === notification.id"
+              @click="handleAccessRequest(notification, true)"
+            >
+              允许
+            </button>
+            <button
+              class="btn-reject"
+              :disabled="actingId === notification.id"
+              @click="handleAccessRequest(notification, false)"
+            >
+              拒绝
+            </button>
           </div>
         </div>
       </div>
@@ -109,7 +129,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { NotificationAPI } from '@/services/notification-api';
+import { api } from '@/services/api';
 import { onNotification, onUnreadCountChange, wsConnected } from '@/services/websocket-client';
+import { useWikiStore } from '@/stores/wiki';
+import { decodeHtmlEntities } from '@/utils/html-entity';
 import type { Notification } from '@/types/notification';
 
 const props = defineProps<{
@@ -119,6 +142,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   // 可以添加事件
 }>();
+
+const wiki = useWikiStore();
 
 // 响应式数据
 const showDropdown = ref(false);
@@ -131,14 +156,96 @@ const pagination = ref({
   total: 0
 });
 const hasMoreNotifications = ref(false);
+/** 正在处理的访问申请通知 id（禁用按钮防重复点击） */
+const actingId = ref('');
 
 // 计算属性
 const hasUnreadNotifications = computed(() => unreadCount.value > 0);
 
+/** 是否为「待审批的访问申请」通知（metadata 里带 access_request_id） */
+const isPendingAccessRequest = (notification: Notification): boolean =>
+  notification.type === 'access_request' && Boolean(notification.metadata?.access_request_id);
+
+/** 就地允许 / 拒绝访问申请 */
+const handleAccessRequest = async (notification: Notification, approve: boolean) => {
+  const requestId = notification.metadata?.access_request_id as string | undefined;
+  if (!requestId || actingId.value) return;
+  actingId.value = notification.id;
+  try {
+    if (approve) {
+      await api.approveAccessRequest(requestId);
+    } else {
+      await api.rejectAccessRequest(requestId);
+    }
+    // 处理完成：就地更新为结果态（不再残留「允许/拒绝」），并标记已读
+    const resultText = approve
+      ? `您已通过 ${notification.metadata?.requester_name ?? '对方'} 的申请：${notification.metadata?.page_title ?? ''}`
+      : `您已拒绝 ${notification.metadata?.requester_name ?? '对方'} 的申请：${notification.metadata?.page_title ?? ''}`;
+    for (const item of notifications.value) {
+      if (item.metadata?.access_request_id === requestId || item.id === notification.id) {
+        item.type = 'access_request_handled';
+        item.title = '审批结果';
+        item.content = resultText;
+        item.is_read = 1;
+      }
+    }
+    await NotificationAPI.markAsRead(notification.id).catch(() => {});
+    await updateUnreadCount();
+    // 审批落库后立即刷新权限：本端协作者列表即时更新，申请人端由 WS 通知触发刷新
+    const pageId =
+      (notification.related_id as string) || (notification.metadata?.page_id as string) || '';
+    await wiki.refreshPermissions(pageId || undefined);
+  } catch (error) {
+    console.error('处理访问申请失败:', error);
+  } finally {
+    actingId.value = '';
+  }
+};
+
+/**
+ * 兼容旧通知：部分历史 access_request 通知的 metadata 里没有 access_request_id，
+ * 用「待我审批」列表按页面 + 申请人回填，保证「允许/拒绝」按钮始终可用。
+ */
+const enrichAccessRequestIds = async () => {
+  const accessNotifs = notifications.value.filter((n) => n.type === 'access_request');
+  if (!accessNotifs.length) return;
+  try {
+    const { requests } = await api.getPendingApprovals();
+    const pendingIds = new Set(requests.map((r) => r.id));
+    for (const n of accessNotifs) {
+      const existingId = n.metadata?.access_request_id as string | undefined;
+      if (existingId) {
+        // 已有申请 id 但不在待审批列表：该申请已处理，收起「允许/拒绝」
+        if (!pendingIds.has(existingId)) {
+          n.type = 'access_request_handled';
+          n.title = '审批结果';
+          n.content = `该申请已处理：${n.metadata?.page_title ?? ''}`;
+          n.is_read = 1;
+        }
+        continue;
+      }
+      const requesterId = n.metadata?.requester_id;
+      const match = requests.find(
+        (r) => r.pageId === n.related_id && (!requesterId || r.userId === requesterId)
+      );
+      if (match) {
+        n.metadata = {
+          ...(n.metadata || {}),
+          access_request_id: match.id,
+          request_type: n.metadata?.request_type ?? match.type,
+        };
+      }
+    }
+  } catch (error) {
+    console.error('回填访问申请通知失败:', error);
+  }
+};
+
 // 方法
 const toggleDropdown = () => {
   showDropdown.value = !showDropdown.value;
-  if (showDropdown.value && notifications.value.length === 0) {
+  // 每次打开都拉取最新列表，避免在通知中心处理完审批后这里仍显示旧状态
+  if (showDropdown.value) {
     loadNotifications();
   }
 };
@@ -160,6 +267,7 @@ const loadNotifications = async () => {
         total: response.pagination?.total || 0
       };
       hasMoreNotifications.value = pagination.value.offset + pagination.value.limit < pagination.value.total;
+      await enrichAccessRequestIds();
     }
   } catch (error) {
     console.error('加载通知失败:', error);
@@ -283,6 +391,14 @@ onMounted(async () => {
     }
     // 显示通知提示
     showNotificationToast(notification);
+    // 实时通知若缺少申请 id（旧格式），回填
+    void enrichAccessRequestIds();
+    // 收到授权结果通知：刷新权限，申请人无需刷新页面即可获得编辑/查看权限
+    if (notification.type === 'access_granted' || notification.type === 'access_rejected') {
+      const pageId =
+        (notification.related_id as string) || (notification.metadata?.page_id as string) || '';
+      void wiki.refreshPermissions(pageId || undefined);
+    }
   });
 
   // 监听未读数量变化
@@ -462,6 +578,46 @@ const showNotificationToast = (notification: Notification) => {
 .notification-time {
   font-size: 12px;
   color: #999;
+}
+
+.notification-actions {
+  display: flex;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.notification-actions button {
+  flex: 1;
+  padding: 4px 10px;
+  border-radius: 4px;
+  font-size: 13px;
+  cursor: pointer;
+  border: 1px solid transparent;
+  transition: background-color 0.2s, border-color 0.2s, color 0.2s;
+}
+
+.notification-actions button:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.btn-approve {
+  background: #1890ff;
+  color: #fff;
+}
+
+.btn-approve:hover:not(:disabled) {
+  background: #40a9ff;
+}
+
+.btn-reject {
+  background: #fff;
+  color: #ff4d4f;
+  border-color: #ffccc7;
+}
+
+.btn-reject:hover:not(:disabled) {
+  background: #fff1f0;
 }
 
 .dropdown-footer {

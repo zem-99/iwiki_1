@@ -14,6 +14,8 @@ const RECONNECT_DELAY = 3000;
 // 通知回调
 const notificationCallbacks = new Set<(notification: Notification) => void>();
 const unreadCountCallbacks = new Set<(count: number) => void>();
+/** 目录变更回调（文档/空间增删移）：参数为变更所属的 spaceId */
+const catalogChangeCallbacks = new Set<(spaceId: string, parentId: string | null) => void>();
 
 // 获取WebSocket URL
 function getWebSocketUrl(): string {
@@ -58,6 +60,15 @@ export function connectWebSocket(): void {
             break;
           case 'unread_count':
             handleUnreadCount(data.count);
+            break;
+          case 'catalog_change':
+            catalogChangeCallbacks.forEach((callback) => {
+              try {
+                callback(data.spaceId as string, (data.parentId as string | null) ?? null);
+              } catch (error) {
+                console.error('目录变更回调执行失败:', error);
+              }
+            });
             break;
           case 'connected':
           case 'subscribed':
@@ -165,6 +176,16 @@ export function onUnreadCountChange(callback: (count: number) => void): () => vo
   // 返回取消注册的函数
   return () => {
     unreadCountCallbacks.delete(callback);
+  };
+}
+
+// 注册目录变更回调（文档/空间增删移时触发）
+export function onCatalogChange(
+  callback: (spaceId: string, parentId: string | null) => void
+): () => void {
+  catalogChangeCallbacks.add(callback);
+  return () => {
+    catalogChangeCallbacks.delete(callback);
   };
 }
 

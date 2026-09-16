@@ -323,7 +323,9 @@ export class NotificationIntegration {
     requesterName: string,
     pageId: string,
     pageTitle: string,
-    requestMessage: string
+    requestMessage: string,
+    requestId: string,
+    requestType: 'view' | 'edit' = 'view'
   ): Promise<string> {
     const data: INotificationData = {
       user_id: userId,
@@ -336,7 +338,9 @@ export class NotificationIntegration {
         requester_name: requesterName,
         page_id: pageId,
         page_title: pageTitle,
-        request_message: requestMessage
+        request_message: requestMessage,
+        access_request_id: requestId,
+        request_type: requestType
       }
     };
     

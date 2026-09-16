@@ -1,14 +1,19 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
+import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
+import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
+import { onCatalogChange } from '@/services/websocket-client';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
 const route = useRoute();
 const router = useRouter();
 const wiki = useWikiStore();
+const collabChoice = useCollabModeChoice();
+const { startNewDocument } = useStartNewDocument();
 
 const spaceId = computed(() => route.params.spaceId as string);
 const space = computed(() => wiki.getSpace(spaceId.value));
@@ -66,6 +71,25 @@ async function loadSpace() {
 
 watch(spaceId, loadSpace, { immediate: true });
 
+/* ---- 自动刷新：其他人在此空间增删文档时实时刷新；tab 切回时兜底刷新 ---- */
+function refreshCatalog() {
+  if (spaceId.value) void wiki.ensureCatalog(spaceId.value, null, { force: true });
+}
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') refreshCatalog();
+}
+let unsubCatalog: (() => void) | null = null;
+onMounted(() => {
+  unsubCatalog = onCatalogChange((changedSpaceId) => {
+    if (changedSpaceId === spaceId.value) refreshCatalog();
+  });
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+onBeforeUnmount(() => {
+  unsubCatalog?.();
+  document.removeEventListener('visibilitychange', onVisibilityChange);
+});
+
 function goSpaces() {
   router.push({ name: 'spaces' });
 }
@@ -89,25 +113,8 @@ function openTemplateLibrary() {
 }
 
 async function createPage() {
-  try {
-    const id = await wiki.createPage(
-      spaceId.value,
-      '未命名页面',
-      null,
-      undefined,
-      [],
-      '',
-      [],
-      'rich'
-    );
-    router.push({
-      name: 'page-edit',
-      params: { spaceId: spaceId.value, pageId: id },
-      query: { new: '1', mode: 'rich' },
-    });
-  } catch (e) {
-    window.alert(e instanceof Error ? e.message : '创建文档失败');
-  }
+  // 统一走「新建草稿」流程：不立即入库，发布时才创建页面
+  await startNewDocument(spaceId.value, null, 'rich');
 }
 
 /* ---- 内容区右键：对标资源管理器主窗格的「新建」 ---- */
@@ -115,6 +122,8 @@ const ctxOpen = ref(false);
 const ctxX = ref(0);
 const ctxY = ref(0);
 const ctxItems = ref<TreeContextMenuItem[]>([]);
+/** 右键命中的文档（条目专属菜单用）；空间级菜单时为 null */
+const ctxTargetPage = ref<{ id: string; spaceId: string; title: string } | null>(null);
 
 function buildCtxItems(): TreeContextMenuItem[] {
   const s = space.value;
@@ -134,11 +143,29 @@ function buildCtxItems(): TreeContextMenuItem[] {
 }
 
 function onContentContextMenu(e: MouseEvent) {
-  // 文档/子空间条目有自己的操作，不覆盖
+  // 文档条目有自己的右键菜单，走 onPageItemContextMenu
   if ((e.target as HTMLElement).closest('.space-view__item')) return;
   const items = buildCtxItems();
   if (!items.length) return;
   e.preventDefault();
+  ctxTargetPage.value = null;
+  ctxItems.value = items;
+  ctxX.value = e.clientX;
+  ctxY.value = e.clientY;
+  ctxOpen.value = true;
+}
+
+/** 文档条目右键：打开 / 删除（无需先点进文档） */
+function onPageItemContextMenu(e: MouseEvent, p: { id: string; spaceId: string; title: string }) {
+  const page = wiki.getPage(p.id);
+  if (!page) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const items: TreeContextMenuItem[] = [{ id: 'open-page', label: '打开' }];
+  if (wiki.canDeletePage(page)) {
+    items.push({ id: 'delete-page', label: '删除', danger: true, dividerBefore: true });
+  }
+  ctxTargetPage.value = { id: page.id, spaceId: page.spaceId, title: page.title };
   ctxItems.value = items;
   ctxX.value = e.clientX;
   ctxY.value = e.clientY;
@@ -154,6 +181,24 @@ const subSpaceName = ref('');
 
 async function handleCtxSelect(id: string) {
   closeCtx();
+  const target = ctxTargetPage.value;
+  if (id === 'open-page' && target) {
+    openPage(target.spaceId, target.id);
+    return;
+  }
+  if (id === 'delete-page' && target) {
+    const page = wiki.getPage(target.id);
+    if (!page || !wiki.canDeletePage(page)) return;
+    const hasChildren = wiki.getPagesBySpace(page.spaceId).some((p) => p.parentId === page.id);
+    const suffix = hasChildren ? '（含子文档）' : '';
+    if (!confirm(`确定删除「${page.title}」${suffix}？`)) return;
+    try {
+      await wiki.deletePage(target.id);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '删除失败');
+    }
+    return;
+  }
   if (id === 'create-page-rich' || id === 'create-page-md') {
     await createPageOfMode(id === 'create-page-md' ? 'markdown' : 'rich');
     return;
@@ -169,25 +214,7 @@ async function handleCtxSelect(id: string) {
 }
 
 async function createPageOfMode(mode: 'rich' | 'markdown') {
-  try {
-    const id = await wiki.createPage(
-      spaceId.value,
-      '未命名文档',
-      null,
-      undefined,
-      [],
-      '',
-      [],
-      mode
-    );
-    router.push({
-      name: 'page-edit',
-      params: { spaceId: spaceId.value, pageId: id },
-      query: { new: '1', mode },
-    });
-  } catch (e) {
-    window.alert(e instanceof Error ? e.message : '创建文档失败');
-  }
+  await startNewDocument(spaceId.value, null, mode);
 }
 
 async function submitSubSpace() {
@@ -276,6 +303,7 @@ async function submitSubSpace() {
               class="space-view__item"
               :title="p.title"
               @click="openPage(p.spaceId, p.id)"
+              @contextmenu="onPageItemContextMenu($event, p)"
             >
               <span class="space-view__item-icon space-view__item-icon--doc" aria-hidden="true">
                 <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
@@ -284,6 +312,19 @@ async function submitSubSpace() {
                 </svg>
               </span>
               <span class="space-view__item-label">{{ p.title }}</span>
+              <span
+                v-if="p.collabMode === 'collab'"
+                class="space-view__item-badge"
+                title="共享在线文档（多人实时协作）"
+                aria-label="共享在线文档"
+              >
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
+                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                  <circle cx="9" cy="7" r="4" />
+                  <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                </svg>
+              </span>
               <span class="space-view__item-arrow" aria-hidden="true">→</span>
             </button>
           </li>
@@ -432,6 +473,13 @@ async function submitSubSpace() {
 }
 .space-view__item-arrow { flex-shrink: 0; color: var(--iwiki-muted-fg); opacity: 0; transition: opacity var(--iwiki-duration) var(--iwiki-ease); }
 .space-view__item:hover .space-view__item-arrow { opacity: 1; }
+.space-view__item-badge {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  color: var(--iwiki-primary);
+  opacity: 0.7;
+}
 
 .space-view__pager {
   display: flex;

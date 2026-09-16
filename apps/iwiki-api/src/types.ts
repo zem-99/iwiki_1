@@ -96,6 +96,8 @@ export interface Space {
 }
 
 export type EditorMode = 'rich' | 'markdown';
+/** collab=共享在线文档（Yjs 多人实时协作，最后发布者为准）；normal=普通文档（单人编辑，保存走三路合并） */
+export type CollabMode = 'collab' | 'normal';
 
 export interface Page {
   id: string;
@@ -117,6 +119,8 @@ export interface Page {
   published?: boolean;
   /** rich=所见即所得；markdown=源码双栏 */
   editorMode?: EditorMode;
+  /** 协作模式，缺省视为 collab（兼容历史数据） */
+  collabMode?: CollabMode;
 }
 
 export interface Draft {

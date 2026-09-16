@@ -17,6 +17,7 @@ import {
   mapSpace,
   setAllowedPageTeams,
   setAllowedUsers,
+  setPageEditors,
   recordPageEditors,
   withCreatorAllowed,
   getTeamMemberRole,
@@ -26,6 +27,7 @@ import {
 import { isPlatformAdmin } from '../services/platform-admin.js';
 import type { SpaceAccessRole, Visibility } from '../types.js';
 import { deleteOwnPage, publishPageToSpace } from '../services/page-publish.js';
+import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { indexPageAsync } from '../services/rag-index.js';
 import { setPublished } from '../services/page-state.js';
 import {
@@ -584,6 +586,7 @@ router.post('/', authMiddleware, (req, res) => {
     editorUserIds = [],
     content = '',
     editorMode,
+    collabMode,
   } = req.body as {
     spaceId?: string;
     title?: string;
@@ -594,6 +597,7 @@ router.post('/', authMiddleware, (req, res) => {
     editorUserIds?: string[];
     content?: string;
     editorMode?: string;
+    collabMode?: string;
   };
   if (!spaceId || !title?.trim()) {
     res.status(400).json({ error: '缺少 spaceId 或 title' });
@@ -617,13 +621,14 @@ router.post('/', authMiddleware, (req, res) => {
   const rawContent = typeof content === 'string' ? content : '';
   const normalizedContent = normalizeMarkdownContent(rawContent);
   const mode = resolveCreateEditorMode(editorMode, normalizedContent);
+  const collab = collabMode === 'normal' ? 'normal' : 'collab';
   const id = `page-${nanoid(8)}`;
   const now = new Date().toISOString().slice(0, 10);
   // 新建即落库，但 published=0：这是创建者的「未发布草稿」，他人不可见；
   // 首次保存/发布时才置 published=1。带正文创建（模板/导入）同样按草稿处理。
   db.prepare(`
-    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0)
+    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published, collab_mode)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)
   `).run(
     id,
     spaceId,
@@ -633,7 +638,8 @@ router.post('/', authMiddleware, (req, res) => {
     vis,
     req.user!.id,
     now,
-    mode
+    mode,
+    collab
   );
   setAllowedUsers('page', id, allowed);
   setAllowedPageTeams(id, normalizeTeamGrants(allowedTeams));
@@ -645,7 +651,45 @@ router.post('/', authMiddleware, (req, res) => {
   if (normalizedContent.trim()) {
     indexPageAsync(page.id, page.title, page.content);
   }
+  // 通知其他在线客户端刷新该空间的文档列表/目录树
+  broadcastCatalogChange(page.spaceId, page.parentId ?? null);
   res.status(201).json({ page });
+});
+
+/**
+ * 显式设置文档可编辑成员（成员管理 UI「完成」时调用）。
+ * 与发布路径不同：这里是覆盖式写入，允许移除成员。始终保留创建者与本次操作者。
+ */
+router.put('/:pageId/members', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canEditPage(page, space, req.user!.id, req.user!.role)) {
+    res.status(403).json({ error: '无权管理该文档成员' });
+    return;
+  }
+  const { editorUserIds } = req.body as { editorUserIds?: unknown };
+  if (!Array.isArray(editorUserIds)) {
+    res.status(400).json({ error: '缺少 editorUserIds' });
+    return;
+  }
+  const ids = [...new Set([page.editorId, req.user!.id, ...editorUserIds.filter((x): x is string => typeof x === 'string' && Boolean(x))])];
+  setPageEditors(page.id, ids);
+  const updated = mapPage(
+    db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
+  );
+  res.json({ page: updated });
 });
 
 router.put('/:pageId', authMiddleware, (req, res) => {
@@ -716,8 +760,12 @@ router.put('/:pageId', authMiddleware, (req, res) => {
 });
 
 router.delete('/:pageId', authMiddleware, (req, res) => {
+  const spaceRow = db
+    .prepare('SELECT space_id FROM pages WHERE id = ?')
+    .get(req.params.pageId) as { space_id: string } | undefined;
   try {
     const result = deleteOwnPage(req.params.pageId, req.user!.id);
+    if (spaceRow) broadcastCatalogChange(spaceRow.space_id, null);
     res.json(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : '删除失败';
@@ -816,6 +864,9 @@ router.patch('/:pageId/move', authMiddleware, (req, res) => {
   const updated = mapPage(
     db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
   );
+  // 源空间与目标空间都要刷新目录
+  broadcastCatalogChange(page.spaceId, null);
+  if (nextSpaceId !== page.spaceId) broadcastCatalogChange(nextSpaceId, null);
   res.json({ page: updated });
 });
 

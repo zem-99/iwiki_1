@@ -40,7 +40,7 @@ export const useAccessRequestStore = defineStore('accessRequest', () => {
 
   async function requestAccess(
     pageId: string,
-    options: { type?: AccessRequestType; message?: string } = {}
+    options: { type?: AccessRequestType; message?: string; approverIds?: string[] } = {}
   ) {
     const { request } = await api.requestAccess(pageId, options);
     upsertAccessRequest(request);

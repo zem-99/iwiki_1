@@ -7,6 +7,7 @@ import {
   canViewPage,
   getGrantedPageIds,
   getSpaceRow,
+  getUserById,
   mapPage,
   mapSpace,
 } from '../services/permission.js';
@@ -16,13 +17,11 @@ import {
   getAccessRequestRow,
   getPageApprovers,
   mapAccessRequestDetail,
-  notifyApplicantResult,
-  sendApprovalRequestMail,
   type AccessRequestRow,
   type AccessRequestType,
 } from '../services/access-request.js';
 import { consumeEmailActionToken } from '../services/email-action.js';
-import { isMailConfigured, mailConfig } from '../services/mailer.js';
+import { mailConfig } from '../services/mailer.js';
 import { NotificationIntegration } from '../services/notification/notification-integration.js';
 import {
   applyCodeWikiQuotaDecision,
@@ -33,6 +32,7 @@ import {
 
 const router = Router();
 
+/** 站内提醒频率限制（邮件渠道已下线，改为重发站内通知） */
 const REMIND_INTERVAL_MS = 5 * 60 * 1000;
 
 function getPageRow(pageId: string) {
@@ -94,32 +94,11 @@ router.get('/email-action', async (req, res) => {
     return;
   }
 
-  const request = getAccessRequestRow(result.requestId);
-  if (!request) {
-    render('申请不存在', '该权限申请可能已被删除。', false);
-    return;
-  }
-  if (result.status === 'used' || request.status !== 'pending') {
-    const detail = mapAccessRequestDetail(request);
-    render(
-      '该申请已处理',
-      `「${detail.userName}」对文档「${detail.pageTitle}」的申请已是「${
-        request.status === 'approved' ? '已通过' : request.status === 'rejected' ? '已拒绝' : '待处理'
-      }」状态，无需重复操作。`,
-      false
-    );
-    return;
-  }
-  const updated = applyAccessRequestDecision(request, result.action);
-  notifyApplicantResult(updated, result.action === 'approve');
-  const detail = mapAccessRequestDetail(updated);
-  const typeLabel = detail.type === 'edit' ? '编辑' : '查看';
+  // 访问申请的邮件审批渠道已下线：旧链接不再生效，引导到站内「待我审批」
   render(
-    result.action === 'approve' ? '审批已通过' : '已拒绝该申请',
-    `「${detail.userName}」对文档「${detail.pageTitle}」的${typeLabel}权限申请已${
-      result.action === 'approve' ? '通过，对方已获得相应权限' : '被拒绝'
-    }。${detail.userName} 将收到邮件通知（若已绑定邮箱）。`,
-    result.action === 'approve'
+    '链接已失效',
+    '访问申请的邮件审批已下线，请登录 iWiki 在「待我审批」中处理。',
+    false
   );
 });
 
@@ -129,9 +108,14 @@ router.post('/:pageId/access-requests', authMiddleware, (req, res) => {
     res.status(404).json({ error: '页面不存在' });
     return;
   }
-  const { type = 'view', message = '' } = req.body as {
+  const {
+    type = 'view',
+    message = '',
+    approverIds,
+  } = req.body as {
     type?: AccessRequestType;
     message?: string;
+    approverIds?: string[];
   };
   if (type !== 'view' && type !== 'edit') {
     res.status(400).json({ error: 'type 仅支持 view / edit' });
@@ -168,18 +152,25 @@ router.post('/:pageId/access-requests', authMiddleware, (req, res) => {
 
   const created = getAccessRequestRow(id)!;
 
-  // 站内通知：告知所有审批人（文档创建人 + 平台管理员），排除申请人自己
+  // 站内通知：默认告知所有审批人（文档创建人 + 平台管理员），排除申请人自己；
+  // 指定 approverIds 时只通知所选审批人，避免与提交后再次提醒造成重复通知。
   const requester = req.user!;
   const requestMessage = String(message ?? '').slice(0, 500);
-  for (const approver of getPageApprovers(page.editorId)) {
-    if (approver.id === requester.id) continue;
+  const allApprovers = getPageApprovers(page.editorId).filter((a) => a.id !== requester.id);
+  const selected =
+    Array.isArray(approverIds) && approverIds.length
+      ? allApprovers.filter((a) => approverIds.includes(a.id))
+      : allApprovers;
+  for (const approver of selected.length ? selected : allApprovers) {
     NotificationIntegration.sendAccessRequestNotification(
       approver.id,
       requester.id,
       requester.name,
       page.id,
       page.title,
-      requestMessage
+      requestMessage,
+      id,
+      type
     ).catch((e) => console.error('[notify] 发送访问申请通知失败:', e));
   }
 
@@ -197,8 +188,8 @@ router.get('/:pageId/approvers', authMiddleware, (req, res) => {
   res.json({ approvers: getPageApprovers(page.editorId) });
 });
 
-/** 申请人发送/重发邮件提醒审批人（5 分钟频率限制），可指定发给哪些审批人 */
-router.post('/access-requests/:requestId/remind', authMiddleware, async (req, res) => {
+/** 申请人重发站内提醒给审批人（5 分钟频率限制），可指定发给哪些审批人；不再发送邮件 */
+router.post('/access-requests/:requestId/remind', authMiddleware, (req, res) => {
   const request = getAccessRequestRow(req.params.requestId);
   if (!request) {
     res.status(404).json({ error: '申请不存在' });
@@ -212,10 +203,6 @@ router.post('/access-requests/:requestId/remind', authMiddleware, async (req, re
     res.status(400).json({ error: '该申请已处理，无需提醒' });
     return;
   }
-  if (!isMailConfigured()) {
-    res.status(503).json({ error: '未配置邮件服务' });
-    return;
-  }
   if (request.last_notified_at) {
     const elapsed = Date.now() - new Date(request.last_notified_at).getTime();
     if (elapsed < REMIND_INTERVAL_MS) {
@@ -224,16 +211,45 @@ router.post('/access-requests/:requestId/remind', authMiddleware, async (req, re
       return;
     }
   }
+  const pageRow = getPageRow(request.page_id);
+  const page = pageRow ? mapPage(pageRow) : null;
+  if (!page) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
   const { approverIds } = req.body as { approverIds?: string[] };
   const cleanIds = Array.isArray(approverIds)
     ? approverIds.filter((id): id is string => typeof id === 'string' && !!id)
     : undefined;
-  try {
-    const sentTo = await sendApprovalRequestMail(request, cleanIds);
-    res.json({ ok: true, sentTo, request: mapAccessRequestDetail(getAccessRequestRow(request.id)!) });
-  } catch (e) {
-    res.status(502).json({ error: e instanceof Error ? e.message : '邮件发送失败' });
+  const requester = getUserById(request.user_id);
+  const targets = (cleanIds?.length ? cleanIds : getPageApprovers(page.editorId).map((a) => a.id))
+    .filter((id) => id !== request.user_id);
+  for (const approverId of targets) {
+    // 先清掉该审批人对本申请的旧通知，保证「一个申请对一个审批人只有一条待办通知」
+    db.prepare(
+      `DELETE FROM notifications
+         WHERE user_id = ? AND type = 'access_request' AND instr(metadata, ?) > 0`
+    ).run(approverId, `"access_request_id":"${request.id}"`);
+    NotificationIntegration.sendAccessRequestNotification(
+      approverId,
+      request.user_id,
+      requester?.name ?? request.user_id,
+      page.id,
+      page.title,
+      request.message ?? '',
+      request.id,
+      request.type ?? 'view'
+    ).catch((e) => console.error('[notify] 发送申请提醒失败:', e));
   }
+  db.prepare('UPDATE access_requests SET last_notified_at = ? WHERE id = ?').run(
+    new Date().toISOString(),
+    request.id
+  );
+  res.json({
+    ok: true,
+    sentTo: targets.length,
+    request: mapAccessRequestDetail(getAccessRequestRow(request.id)!),
+  });
 });
 
 router.get('/me/access-requests', authMiddleware, (req, res) => {
@@ -300,7 +316,18 @@ function handleDecision(action: 'approve' | 'reject') {
       return;
     }
     const updated = applyAccessRequestDecision(request, action);
-    notifyApplicantResult(updated, action === 'approve');
+
+    // 审批完成后，把审批人收到的「访问请求」通知就地更新为结果态，避免残留「允许/拒绝」按钮
+    const applicantName = getUserById(request.user_id)?.name ?? request.user_id;
+    const resultText =
+      action === 'approve'
+        ? `您已通过 ${applicantName} 的申请：${page.title}`
+        : `您已拒绝 ${applicantName} 的申请：${page.title}`;
+    db.prepare(
+      `UPDATE notifications
+         SET type = 'access_request_handled', title = '审批结果', content = ?, is_read = 1, updated_at = ?
+       WHERE type = 'access_request' AND instr(metadata, ?) > 0`
+    ).run(resultText, new Date().toISOString(), `"access_request_id":"${request.id}"`);
 
     // 站内通知：告知申请人审批结果
     const approver = req.user!;

@@ -425,7 +425,7 @@ onBeforeUnmount(() => {
                       ? '发送中…'
                       : remindDone === req.id
                         ? '已发送提醒'
-                        : '发送邮件提醒'
+                        : '发送提醒'
                   }}
                 </SlButton>
                 <SlButton size="sm" variant="secondary" @click="copyText(approvalUrl(req))">

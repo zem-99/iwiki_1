@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { nanoid } from 'nanoid';
 import { db } from '../db/init.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { getDefaultTeamId } from '../services/default-team.js';
 import {
   canCreateSubSpace,
@@ -100,13 +101,13 @@ router.get('/:spaceId/catalog', authMiddleware, (req, res) => {
     parentPageId
       ? db
           .prepare(
-            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
              FROM pages WHERE space_id = ? AND parent_id = ? ORDER BY title COLLATE NOCASE ASC`
           )
           .all(space.id, parentPageId)
       : db
           .prepare(
-            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
              FROM pages WHERE space_id = ? AND parent_id IS NULL ORDER BY title COLLATE NOCASE ASC`
           )
           .all(space.id)
@@ -203,7 +204,7 @@ router.get('/:spaceId/tree', authMiddleware, (req, res) => {
   // 可见成员一次性批量读出，避免逐页 N+1 查询导致目录加载卡顿
   const pageRows = db
     .prepare(
-      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published FROM pages'
+      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode FROM pages'
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
   const allowedByPage = getAllowedUserIdsByPage();
@@ -441,6 +442,9 @@ router.delete('/:spaceId', authMiddleware, (req, res) => {
   // 级联删除：空间本身 + 全部后代子空间 + 各空间内全部文档（含子文档）。
   // 外键已开启 ON DELETE CASCADE，删 space 行会连带清掉 page 相关子表数据。
   const result = deleteSpaceCascade(space.id);
+  // 通知其他在线客户端刷新：被删空间本身与父级空间的目录
+  broadcastCatalogChange(space.id, null);
+  if (space.parentId) broadcastCatalogChange(space.parentId, null);
   res.json({
     ok: true,
     deletedSpaces: result.spaceIds.length,

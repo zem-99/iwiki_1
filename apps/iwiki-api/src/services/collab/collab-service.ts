@@ -1,5 +1,6 @@
 import { db } from '../../db/init.js';
 import {
+  addPageEditor,
   canEditPage,
   getSpaceRow,
   mapPage,
@@ -100,7 +101,9 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
 
     let finalText = input.draftContent;
 
-    if (input.baseRevNo < latestRevNo) {
+    // 共享在线文档（collab）：多端正文已由 Yjs 实时同步，发布直接以当前内容为准（最后发布者胜出），不做三路合并；
+    // 普通文档（normal）：沿用三路合并，冲突时返回 409 交给用户处理。
+    if (page.collabMode !== 'collab' && input.baseRevNo < latestRevNo) {
       let baseText: string;
       let theirsText: string;
       try {
@@ -164,7 +167,11 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       );
     }
 
-    recordPageEditors(input.pageId, page.editorId, input.userId, input.editorUserIds);
+    // 发布路径的编辑者只增不删：携带的编辑者仅做新增，绝不移除既有协同者。
+    // 原因：发布者本地快照可能不含「打开编辑器后被审批加入」的协同者，覆盖式写入会误删他们。
+    // 成员移除/管理走专门的 PUT /pages/:pageId/members 接口。
+    recordPageEditors(input.pageId, page.editorId, input.userId);
+    for (const uid of input.editorUserIds ?? []) addPageEditor(input.pageId, uid);
     db.prepare('DELETE FROM page_drafts WHERE page_id = ? AND user_id = ?').run(
       input.pageId,
       input.userId

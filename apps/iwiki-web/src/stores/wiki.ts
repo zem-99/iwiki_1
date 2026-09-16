@@ -22,6 +22,8 @@ import { useCollabStore } from './wiki/useCollabStore';
 
 export type PageVisibility = 'public' | 'private' | 'restricted' | 'team';
 export type EditorMode = 'rich' | 'markdown';
+/** collab=共享在线文档（多人实时协作，最后发布者为准）；normal=普通文档（单人编辑，三路合并） */
+export type CollabMode = 'collab' | 'normal';
 
 export interface WikiPage {
   id: string;
@@ -46,6 +48,8 @@ export interface WikiPage {
   published?: boolean;
   /** rich=所见即所得；markdown=源码双栏 */
   editorMode?: EditorMode;
+  /** 协作模式，缺省视为 collab（兼容历史数据） */
+  collabMode?: CollabMode;
 }
 
 export interface WikiSpace {
@@ -239,6 +243,29 @@ export const useWikiStore = defineStore('wiki', () => {
     } catch {
       /* 拉取失败保留旧值，服务端仍会兜底判定 */
     }
+  }
+
+  /** 重新拉取「我已获授权的文档」：审批通过 / 收到授权通知后调用，保证权限即时生效 */
+  async function refreshGrantedPageIds() {
+    try {
+      const { grantedPageIds: ids } = await api.getMyGrants();
+      grantedPageIds.value = ids ?? [];
+    } catch {
+      /* 拉取失败保留旧值，服务端仍会兜底判定 */
+    }
+  }
+
+  /**
+   * 权限变更后统一刷新：授权列表 + 指定文档元数据（含协作者）+ 我的申请 / 待审批。
+   * 审批人或申请人处理完审批后调用，避免必须刷新页面才能看到新权限。
+   */
+  async function refreshPermissions(pageId?: string) {
+    await Promise.allSettled([
+      refreshGrantedPageIds(),
+      pageId ? loadPageContent(pageId, { force: true }) : Promise.resolve(null),
+      accessRequestStore.loadMyAccessRequests(),
+      accessRequestStore.loadPendingApprovals(),
+    ]);
   }
 
   function reset() {
@@ -611,11 +638,15 @@ export const useWikiStore = defineStore('wiki', () => {
     });
   }
 
-  /** 确保某层目录已加载（幂等，供侧栏渲染） */
-  async function ensureCatalog(spaceId: string, parentPageId: string | null = null) {
+  /** 确保某层目录已加载（幂等，供侧栏渲染）；force=true 时跳过缓存强制重拉 */
+  async function ensureCatalog(
+    spaceId: string,
+    parentPageId: string | null = null,
+    opts?: { force?: boolean }
+  ) {
     if (!spaceId) return false;
-    if (catalogLoaded.value.has(catalogKey(spaceId, parentPageId))) return true;
-    await loadSpaceCatalog(spaceId, { parentPageId });
+    if (!opts?.force && catalogLoaded.value.has(catalogKey(spaceId, parentPageId))) return true;
+    await loadSpaceCatalog(spaceId, { parentPageId, force: opts?.force });
     return true;
   }
 
@@ -911,6 +942,13 @@ export const useWikiStore = defineStore('wiki', () => {
     return { conflict: false as const, newRevNo: r.newRevNo };
   }
 
+  /** 显式设置可编辑成员（成员管理 UI「完成」调用；覆盖式，允许移除） */
+  async function setPageMembers(pageId: string, editorUserIds: string[]) {
+    const { page: updated } = await api.setPageMembers(pageId, editorUserIds);
+    if (updated) upsertPage(updated);
+    return updated;
+  }
+
   async function resolveWikiConflict(
     pageId: string,
     finalContent: string,
@@ -1036,7 +1074,8 @@ export const useWikiStore = defineStore('wiki', () => {
     allowedUserIds: string[] = [],
     content = '',
     editorUserIds: string[] = [],
-    editorMode?: EditorMode
+    editorMode?: EditorMode,
+    collabMode?: CollabMode
   ) {
     const space = getSpace(spaceId);
     const vis = visibility ?? (space?.isPersonal ? 'private' : 'public');
@@ -1049,6 +1088,7 @@ export const useWikiStore = defineStore('wiki', () => {
       editorUserIds,
       content,
       editorMode,
+      collabMode,
     });
     pages.value.set(page.id, page);
     return page.id;
@@ -1135,6 +1175,8 @@ export const useWikiStore = defineStore('wiki', () => {
     grantedPageIds,
     myTeamIds,
     refreshMyTeamIds,
+    refreshGrantedPageIds,
+    refreshPermissions,
     reset,
     bootstrap,
     ensureInitialized,
@@ -1207,6 +1249,7 @@ export const useWikiStore = defineStore('wiki', () => {
     deleteDraft: collabStore.deleteDraft,
     loadWikiEditInfo: collabStore.loadWikiEditInfo,
     saveWikiPageCollab,
+    setPageMembers,
     getWikiConflictDraft: collabStore.getWikiConflictDraft,
     resolveWikiConflict,
     createPage,

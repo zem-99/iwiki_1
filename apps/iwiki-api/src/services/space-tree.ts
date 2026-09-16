@@ -86,7 +86,7 @@ export function countVisiblePagesByRoot(
 ): Map<string, number> {
   const countRows = db
     .prepare(
-      `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+      `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
        FROM pages`
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];

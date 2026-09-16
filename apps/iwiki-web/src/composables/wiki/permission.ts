@@ -29,6 +29,23 @@ export function pageTeamAccess(
   return best;
 }
 
+/** 空间级用户组授权：当前用户经由空间用户组获得的最高权限（对应后端 getExtraTeamAccess） */
+export function spaceTeamAccess(
+  space: WikiSpace,
+  ctx: PermissionContext,
+  userId = ctx.currentUserId
+): 'viewer' | 'editor' | undefined {
+  const mine = ctx.myTeamIds ?? [];
+  if (!mine.length || !space.allowedTeams?.length) return undefined;
+  let best: 'viewer' | 'editor' | undefined;
+  for (const grant of space.allowedTeams) {
+    if (!mine.includes(grant.teamId)) continue;
+    if (grant.role === 'editor') return 'editor';
+    best = 'viewer';
+  }
+  return best;
+}
+
 export function isPersonalSpace(space: WikiSpace): boolean {
   return Boolean(
     space.isPersonal ||
@@ -81,7 +98,12 @@ export function canEditPage(
   if (page.editorUserIds?.includes(userId)) return true;
   if (pageTeamAccess(page, ctx, userId) === 'editor') return true;
   if (ctx.isPlatformAdmin) return true;
-  if (space.canEdit) return true;
+  // 空间管理团队（团队 owner/admin）：对应后端 canEditPage 的 teamRole 判断
+  if (space.canManage) return true;
+  // 空间级用户组 editor 授权：对应后端 getExtraTeamAccess
+  if (spaceTeamAccess(space, ctx, userId) === 'editor') return true;
+  // 注意：不采用 space.canEdit（= canCreateInSpace，含普通成员/公开空间），
+  // 否则前端会显示编辑器但后端 draft / collab 接口 403，导致协同编辑失败。
   return false;
 }
 

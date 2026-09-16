@@ -1,6 +1,6 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-import { useWikiStore, type PageVisibility, type EditorMode } from '@/stores/wiki';
+import { useWikiStore, type PageVisibility, type EditorMode, type CollabMode } from '@/stores/wiki';
 import { api } from '@/services/api';
 import { MARKDOWN_TEMPLATES } from '@/constants/markdown-templates';
 import { formatDraftTime } from '@/utils/format';
@@ -11,6 +11,7 @@ import {
   removeLocalDraft,
   formatLocalDraftTime,
 } from '@/services/local-draft';
+import { useYjsCollab } from './useYjsCollab';
 
 const VISIBILITY_OPTIONS: PageVisibility[] = ['public', 'private', 'restricted'];
 
@@ -23,18 +24,30 @@ export function usePageEditor() {
   const spaceId = computed(() => route.params.spaceId as string);
   const page = computed(() => wiki.getPage(pageId.value));
   const space = computed(() => wiki.getSpace(spaceId.value));
-  const canEdit = computed(() => (page.value ? wiki.canEditPage(page.value) : false));
+  /** 新建未发布草稿（pageId='new'）：页面尚未入库，权限归当前用户 */
+  const isDraftNew = computed(() => pageId.value === 'new');
+  const parentId = computed(() => {
+    const q = route.query.parent;
+    return typeof q === 'string' && q ? q : null;
+  });
+  const canEdit = computed(() => {
+    if (isDraftNew.value) return true;
+    return page.value ? wiki.canEditPage(page.value) : false;
+  });
   const isNew = computed(() => route.query.new === '1');
 
   const title = ref('');
   const content = ref('');
   const editorMode = ref<EditorMode>('rich');
+  const collabMode = ref<CollabMode>('collab');
   const visibility = ref<PageVisibility>('public');
   const editorMembers = ref<{ id: string; name: string }[]>([]);
   const viewerMembers = ref<{ id: string; name: string }[]>([]);
   /** 文档级用户组授权（组成员动态生效，不是成员快照） */
   const pageTeams = ref<{ teamId: string; name: string; role: 'viewer' | 'editor' }[]>([]);
-  const creatorId = computed(() => page.value?.editorId ?? '');
+  const creatorId = computed(() =>
+    isDraftNew.value ? wiki.currentUser.id : page.value?.editorId ?? ''
+  );
   const draftSavedAt = ref<string | null>(null);
   const published = ref(false);
   const hasDraft = ref(false);
@@ -46,10 +59,27 @@ export function usePageEditor() {
 
   let draftTimer: ReturnType<typeof setTimeout> | null = null;
   let editorReady = false;
+  /** 发布成功 / 主动丢弃草稿后置 true：阻止卸载前的兜底保存把草稿写回 */
+  let suppressDraftSave = false;
   /** 正文/元数据加载完成后才为 true —— 编辑区据此延迟挂载，避免先以默认模式渲染再切换造成正文丢失 */
   const ready = ref(false);
 
+  /** 实时协同编辑（Yjs）：正文与协作文档双向实时同步；不可编辑或普通文档（normal）时不启用 */
+  const collab = useYjsCollab({
+    pageId,
+    content,
+    enabled: computed(
+      () =>
+        canEdit.value &&
+        Boolean(pageId.value) &&
+        pageId.value !== 'new' &&
+        page.value?.collabMode !== 'normal'
+    ),
+    user: () => ({ id: wiki.currentUser.id, name: wiki.currentUser.name }),
+  });
+
   function nameForUser(id: string): string {
+    if (id === wiki.currentUser.id) return wiki.currentUser.name || id;
     const fromEditors = page.value?.editors?.find((u) => u.id === id)?.name;
     return fromEditors ?? id;
   }
@@ -100,6 +130,35 @@ export function usePageEditor() {
     return editorMembers.value.map((u) => u.id).filter((id) => id !== creatorId.value);
   }
 
+  const savingMembers = ref(false);
+
+  /** 打开权限弹窗前刷新一次成员：避免本地快照过旧，保存时误删刚被加入的协同者 */
+  async function refreshMembers() {
+    if (!pageId.value) return;
+    try {
+      const p = await wiki.loadPageContent(pageId.value, { force: true });
+      if (p) editorMembers.value = toMembers([p.editorId, ...(p.editorUserIds ?? [])]);
+    } catch {
+      /* 刷新失败沿用当前列表 */
+    }
+  }
+
+  /** 保存成员管理（覆盖式，允许移除）：创建者与操作者由后端始终保留 */
+  async function saveMembers() {
+    if (!pageId.value) return;
+    savingMembers.value = true;
+    try {
+      const updated = await wiki.setPageMembers(pageId.value, editorMemberIds());
+      if (updated) {
+        editorMembers.value = toMembers([updated.editorId, ...(updated.editorUserIds ?? [])]);
+      }
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '保存成员失败');
+    } finally {
+      savingMembers.value = false;
+    }
+  }
+
   /**
    * 编辑模式在创建时二选一，此后锁定不可再切换。
    * 富文本（doc）与 Markdown 的渲染并不兼容，二者不能混用；这里只认创建时写入的 editorMode。
@@ -112,7 +171,53 @@ export function usePageEditor() {
   async function loadEditor() {
     editorReady = false;
     ready.value = false;
+    suppressDraftSave = false;
     if (!pageId.value) return;
+
+    // 新建未发布草稿：页面尚未入库，全部状态来自本地草稿 / 路由参数，不请求服务端
+    if (isDraftNew.value) {
+      const local = loadLocalDraft('new', wiki.currentUser.id);
+      const queryMode: EditorMode = route.query.mode === 'markdown' ? 'markdown' : 'rich';
+      const queryCollab: CollabMode = route.query.collab === 'normal' ? 'normal' : 'collab';
+      const sp = wiki.getSpace(spaceId.value);
+      const defaultVis: PageVisibility = sp?.isPersonal ? 'private' : 'public';
+
+      if (local && (local.content ?? '').trim()) {
+        title.value = local.title || '未命名文档';
+        content.value = local.content;
+        visibility.value = (local.visibility as PageVisibility) || defaultVis;
+        editorMode.value = (local.editorMode as EditorMode) || queryMode;
+        collabMode.value = (local.collabMode as CollabMode) || queryCollab;
+        viewerMembers.value = toMembers(local.allowedUserIds ?? []);
+        pageTeams.value = (local.allowedTeams ?? []).map((t) => ({
+          teamId: t.teamId,
+          name: t.teamId,
+          role: t.role,
+        }));
+        void refreshTeamNames();
+        hasLocalDraft.value = true;
+        localDraftSavedAt.value = local.savedAt;
+      } else {
+        title.value = '未命名文档';
+        content.value = '';
+        visibility.value = defaultVis;
+        editorMode.value = queryMode;
+        collabMode.value = queryCollab;
+        viewerMembers.value = [];
+        pageTeams.value = [];
+        hasLocalDraft.value = false;
+        localDraftSavedAt.value = null;
+      }
+      editorMembers.value = toMembers([wiki.currentUser.id]);
+      baseRevNo.value = 0;
+      published.value = false;
+      hasDraft.value = false;
+      activeTemplateId.value = null;
+      editorReady = true;
+      ready.value = true;
+      return;
+    }
+
     if (!wiki.getPage(pageId.value)) {
       await wiki.ensurePage(pageId.value);
     }
@@ -132,6 +237,7 @@ export function usePageEditor() {
       baseRevNo.value = 0;
     }
     editorMode.value = resolveEditorMode({ editorMode: p.editorMode });
+    collabMode.value = p.collabMode ?? 'collab';
     viewerMembers.value = toMembers(p.allowedUserIds.filter((id) => id !== p.editorId));
     editorMembers.value = toMembers([p.editorId, ...(p.editorUserIds ?? [])]);
     pageTeams.value = (p.allowedTeams ?? []).map((t) => ({
@@ -142,7 +248,13 @@ export function usePageEditor() {
     void refreshTeamNames();
 
     // 1) 云草稿（服务端「暂存」）：显式暂存过才存在
-    const draft = await wiki.loadDraft(pageId.value);
+    // 草稿接口失败（如 token 失效 / 权限不足）不能中断正文加载，否则编辑页会一直卡在「正在载入正文」
+    let draft: Awaited<ReturnType<typeof wiki.loadDraft>> = null;
+    try {
+      draft = await wiki.loadDraft(pageId.value);
+    } catch {
+      draft = null;
+    }
     // 草稿可能来自历史脏数据（例如组件误挂载时写入的空草稿）：正文为空时直接忽略，
     // 否则会把已经加载好的正式正文清空，表现为「重新进编辑页内容消失」。
     if (draft && (draft.content ?? '').trim()) {
@@ -203,6 +315,8 @@ export function usePageEditor() {
     activeTemplateId.value = null;
     editorReady = true;
     ready.value = true;
+    // 正文就绪后启动实时协同（不可编辑或非编辑页会被 enabled 拦截）
+    collab.start();
   }
 
   function applyTemplate(templateId: string) {
@@ -252,6 +366,7 @@ export function usePageEditor() {
     hasDraft.value = false;
     draftSavedAt.value = new Date().toISOString();
     // 正式保存成功：本地/云草稿使命完成，清掉避免下次打开误恢复旧内容
+    suppressDraftSave = true;
     removeLocalDraft(pageId.value, wiki.currentUser.id);
     hasLocalDraft.value = false;
     localDraftSavedAt.value = null;
@@ -267,6 +382,9 @@ export function usePageEditor() {
 
   /** 自动保存：只写本地（localStorage），零请求。点「暂存」才进服务端云草稿 */
   async function persistDraft() {
+    if (suppressDraftSave) {
+      return { updatedAt: localDraftSavedAt.value ?? new Date().toISOString() };
+    }
     // 正文为空时不落草稿：空草稿没有任何恢复价值，却会在下次打开时覆盖正式正文。
     if (!content.value.trim()) return { updatedAt: localDraftSavedAt.value ?? new Date().toISOString() };
     const entry = saveLocalDraft(pageId.value, wiki.currentUser.id, {
@@ -275,6 +393,10 @@ export function usePageEditor() {
       visibility: visibility.value,
       allowedUserIds: parseAllowedIds(),
       allowedTeams: parseAllowedTeams(),
+      editorMode: editorMode.value,
+      collabMode: collabMode.value,
+      spaceId: spaceId.value,
+      parentId: parentId.value,
     });
     localDraftSavedAt.value = entry.savedAt;
     hasLocalDraft.value = true;
@@ -291,7 +413,7 @@ export function usePageEditor() {
   }
 
   function scheduleDraftSave() {
-    if (!editorReady) return;
+    if (!editorReady || suppressDraftSave) return;
     if (draftTimer) clearTimeout(draftTimer);
     draftTimer = setTimeout(async () => {
       try {
@@ -302,11 +424,103 @@ export function usePageEditor() {
     }, 800);
   }
 
+  /** 新建草稿发布：先落库创建页面，再正式保存正文，最后跳到阅读页 */
+  async function publishNewDraft() {
+    const sp = wiki.getSpace(spaceId.value);
+    const vis = visibility.value || (sp?.isPersonal ? 'private' : 'public');
+    const finalTitle = title.value.trim() || '未命名文档';
+
+    const newPageId = await wiki.createPage(
+      spaceId.value,
+      finalTitle,
+      parentId.value,
+      vis,
+      parseAllowedIds(),
+      '',
+      editorMemberIds(),
+      editorMode.value,
+      collabMode.value
+    );
+
+    try {
+      // 取初始版本号（建立初始修订），避免普通文档首次发布触发无谓的三路合并
+      const info = await wiki.loadWikiEditInfo(newPageId);
+      const result = await wiki.saveWikiPageCollab(newPageId, info.baseRevNo, content.value, {
+        title: finalTitle,
+        visibility: vis,
+        allowedUserIds: parseAllowedIds(),
+        allowedTeams: parseAllowedTeams(),
+        editorUserIds: editorMemberIds(),
+        editorMode: editorMode.value,
+      });
+      if (result.conflict) {
+        saveConflictSession({
+          pageId: newPageId,
+          spaceId: spaceId.value,
+          baseRevNo: info.baseRevNo,
+          mergedDraft: result.mergedDraft,
+          title: finalTitle,
+          visibility: vis,
+          allowedUserIds: parseAllowedIds(),
+          allowedTeams: parseAllowedTeams(),
+        });
+        suppressDraftSave = true;
+        removeLocalDraft('new', wiki.currentUser.id);
+        await router.replace({
+          name: 'page-conflict',
+          params: { spaceId: spaceId.value, pageId: newPageId },
+        });
+        return;
+      }
+    } catch (e) {
+      // 发布失败：删除刚创建的页面并保留本地草稿，用户可重试
+      try {
+        await wiki.deletePage(newPageId);
+      } catch {
+        /* ignore */
+      }
+      throw e;
+    }
+
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    suppressDraftSave = true;
+    removeLocalDraft('new', wiki.currentUser.id);
+    hasLocalDraft.value = false;
+    localDraftSavedAt.value = null;
+    published.value = true;
+    await router.replace({
+      name: 'page',
+      params: { spaceId: spaceId.value, pageId: newPageId },
+    });
+  }
+
+  /** 丢弃新建草稿：清掉本地草稿并返回空间首页（此后才能再创建新文档） */
+  async function discardNewDraft() {
+    suppressDraftSave = true;
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    removeLocalDraft('new', wiki.currentUser.id);
+    hasLocalDraft.value = false;
+    localDraftSavedAt.value = null;
+    await router.push({ name: 'space', params: { spaceId: spaceId.value } });
+  }
+
   /** 发布：保存正式版并跳转到阅读页（发布并查看） */
   async function publish() {
     // 正文尚未加载完成时不允许发布，否则会把空正文写入正式版
     if (!ready.value) return;
     if (!content.value.trim() && (page.value?.content ?? '').trim()) return;
+
+    if (isDraftNew.value) {
+      await publishNewDraft();
+      return;
+    }
+
     const status = await collabSave();
     if (status === 'conflict') return;
 
@@ -328,6 +542,16 @@ export function usePageEditor() {
     router.push({ name: 'page', params: { spaceId: spaceId.value, pageId: pageId.value } });
   }
 
+  // 权限变更（如审批通过）后 page.editorUserIds 变化时，同步「可编辑成员」列表，无需刷新页面
+  watch(
+    () => page.value?.editorUserIds,
+    (ids) => {
+      const p = page.value;
+      if (!p || !ids) return;
+      editorMembers.value = toMembers([p.editorId, ...ids]);
+    }
+  );
+
   watch(pageId, loadEditor, { immediate: true });
 watch(
   [title, content, visibility, viewerMembers, editorMembers, pageTeams],
@@ -338,7 +562,14 @@ watch(
 );
 
   onBeforeUnmount(() => {
-    if (draftTimer) clearTimeout(draftTimer);
+    if (draftTimer) {
+      clearTimeout(draftTimer);
+      draftTimer = null;
+    }
+    // 卸载前兜底落一次本地草稿，避免防抖未触发导致内容丢失
+    if (editorReady && !suppressDraftSave && content.value.trim()) {
+      void persistDraft();
+    }
   });
 
   return {
@@ -349,14 +580,20 @@ watch(
     pageId,
     canEdit,
     isNew,
+    isDraftNew,
+    parentId,
     ready,
     title,
     content,
     editorMode,
+    collabMode,
     visibility,
     editorMembers,
     viewerMembers,
     pageTeams,
+    savingMembers,
+    saveMembers,
+    refreshMembers,
     creatorId,
     draftSavedAt,
     published,
@@ -372,7 +609,14 @@ watch(
     applyTemplate,
     saveDraftNow,
     publish,
+    discardNewDraft,
     goBack,
     goToReader,
+    collabConnected: collab.connected,
+    collabSynced: collab.synced,
+    collabPeers: collab.peers,
+    collabTick: collab.awarenessTick,
+    setLocalCursor: collab.setLocalCursor,
+    clearLocalCursor: collab.clearLocalCursor,
   };
 }

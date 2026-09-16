@@ -18,6 +18,11 @@ export interface LocalDraft {
   /** 文档级用户组授权（可选，历史草稿可能没有） */
   allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
   savedAt: string;
+  /** 以下字段仅「新建未发布草稿」使用（pageId='new'），用于恢复创建上下文 */
+  editorMode?: string;
+  collabMode?: string;
+  spaceId?: string;
+  parentId?: string | null;
 }
 
 function keyOf(pageId: string, userId: string) {

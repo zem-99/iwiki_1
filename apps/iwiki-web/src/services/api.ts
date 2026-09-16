@@ -580,6 +580,7 @@ export const api = {
     editorUserIds?: string[];
     content?: string;
     editorMode?: 'rich' | 'markdown';
+    collabMode?: 'collab' | 'normal';
   }) {
     return request<{ page: import('@/stores/wiki').WikiPage }>('/pages', {
       method: 'POST',
@@ -600,6 +601,14 @@ export const api = {
     return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}`, {
       method: 'PUT',
       body: JSON.stringify(body),
+    });
+  },
+
+  /** 显式设置文档可编辑成员（覆盖式，允许移除；创建者与操作者始终保留） */
+  setPageMembers(pageId: string, editorUserIds: string[]) {
+    return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}/members`, {
+      method: 'PUT',
+      body: JSON.stringify({ editorUserIds }),
     });
   },
 
@@ -747,7 +756,10 @@ export const api = {
     }>(`/wiki/page/${pageId}/resolve-conflict`, { method: 'POST', body: JSON.stringify(body) });
   },
 
-  requestAccess(pageId: string, body: { type?: 'view' | 'edit'; message?: string } = {}) {
+  requestAccess(
+    pageId: string,
+    body: { type?: 'view' | 'edit'; message?: string; approverIds?: string[] } = {}
+  ) {
     return request<{ request: import('@/stores/wiki').AccessRequest }>(
       `/permissions/${pageId}/access-requests`,
       { method: 'POST', body: JSON.stringify(body) }
@@ -794,6 +806,11 @@ export const api = {
       `/permissions/access-requests/${requestId}/reject`,
       { method: 'POST' }
     );
+  },
+
+  /** 我已获授权的文档 id 列表（权限变更后用于即时刷新前端判权） */
+  getMyGrants() {
+    return request<{ grantedPageIds: string[] }>('/permissions/me/grants');
   },
 
   /** 经后端上传图片，返回可写入 Markdown 的本地或图床 URL */

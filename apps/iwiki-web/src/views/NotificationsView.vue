@@ -66,25 +66,41 @@
         
         <div class="notification-content">
           <div class="notification-header">
-            <h4 class="notification-title">{{ notification.title }}</h4>
+            <h4 class="notification-title">{{ decodeHtmlEntities(notification.title) }}</h4>
             <span class="notification-time">{{ formatTime(notification.createdAt) }}</span>
           </div>
           
-          <p class="notification-text">{{ notification.content }}</p>
+          <p class="notification-text">{{ decodeHtmlEntities(notification.content) }}</p>
           
-          <div v-if="notification.metadata" class="notification-meta">
+          <div v-if="displayMeta(notification).length" class="notification-meta">
             <span 
-              v-for="(value, key) in notification.metadata" 
-              :key="key"
+              v-for="entry in displayMeta(notification)" 
+              :key="entry.key"
               class="meta-tag"
             >
-              {{ key }}: {{ value }}
+              {{ entry.label }}: {{ decodeHtmlEntities(entry.value) }}
             </span>
           </div>
           
           <div class="notification-actions">
+            <template v-if="isPendingAccessRequest(notification)">
+              <button
+                class="access-btn approve"
+                :disabled="actingId === notification.id"
+                @click="handleAccessRequest(notification, true)"
+              >
+                允许
+              </button>
+              <button
+                class="access-btn reject"
+                :disabled="actingId === notification.id"
+                @click="handleAccessRequest(notification, false)"
+              >
+                拒绝
+              </button>
+            </template>
             <button 
-              v-if="notification.isRead === 0"
+              v-else-if="notification.isRead === 0"
               class="mark-read-btn"
               @click="markAsRead(notification.id)"
             >
@@ -110,7 +126,10 @@
 <script setup lang="ts">
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { NotificationAPI } from '@/services/notification-api';
+import { api } from '@/services/api';
 import { onNotification, onUnreadCountChange } from '@/services/websocket-client';
+import { useWikiStore } from '@/stores/wiki';
+import { decodeHtmlEntities } from '@/utils/html-entity';
 import type { Notification } from '@/types/notification';
 
 /** 视图使用的通知行（由后端 snake_case 映射为 camelCase） */
@@ -144,6 +163,8 @@ function toRow(n: Notification): NotificationRow {
 
 const PAGE_SIZE = 20;
 
+const wiki = useWikiStore();
+
 const loading = ref(true);
 const loadingMore = ref(false);
 const notifications = ref<NotificationRow[]>([]);
@@ -151,6 +172,110 @@ const unreadCount = ref(0);
 const currentFilter = ref('all');
 const currentPage = ref(0);
 const hasMore = ref(true);
+/** 正在处理的访问申请通知 id（禁用按钮防重复点击） */
+const actingId = ref('');
+
+/** metadata 展示：隐藏内部 id 字段，友好化标签 */
+const META_LABELS: Record<string, string> = {
+  requester_name: '申请人',
+  page_title: '文档',
+  request_message: '留言',
+  request_type: '类型'
+};
+const HIDDEN_META = new Set(['access_request_id', 'requester_id', 'page_id']);
+const displayMeta = (n: NotificationRow) => {
+  if (!n.metadata) return [];
+  return Object.entries(n.metadata)
+    .filter(([key, value]) => !HIDDEN_META.has(key) && value !== '' && value != null)
+    .map(([key, value]) => ({
+      key,
+      label: META_LABELS[key] ?? key,
+      value: key === 'request_type' ? (value === 'edit' ? '编辑' : '查看') : String(value)
+    }));
+};
+
+/** 是否为「待审批的访问申请」通知（metadata 里带 access_request_id） */
+const isPendingAccessRequest = (n: NotificationRow): boolean =>
+  n.type === 'access_request' && Boolean(n.metadata?.access_request_id);
+
+/** 就地允许 / 拒绝访问申请 */
+const handleAccessRequest = async (n: NotificationRow, approve: boolean) => {
+  const requestId = n.metadata?.access_request_id as string | undefined;
+  if (!requestId || actingId.value) return;
+  actingId.value = n.id;
+  try {
+    if (approve) {
+      await api.approveAccessRequest(requestId);
+    } else {
+      await api.rejectAccessRequest(requestId);
+    }
+    // 处理完成：就地更新为结果态（不再残留「允许/拒绝」），并标记已读
+    const resultText = approve
+      ? `您已通过 ${n.metadata?.requester_name ?? '对方'} 的申请：${n.metadata?.page_title ?? ''}`
+      : `您已拒绝 ${n.metadata?.requester_name ?? '对方'} 的申请：${n.metadata?.page_title ?? ''}`;
+    for (const item of notifications.value) {
+      if (item.metadata?.access_request_id === requestId || item.id === n.id) {
+        item.type = 'access_request_handled';
+        item.title = '审批结果';
+        item.content = resultText;
+        item.isRead = 1;
+      }
+    }
+    await NotificationAPI.markAsRead(n.id).catch(() => {});
+    try {
+      const res = await NotificationAPI.getUnreadCount();
+      if (res.code === 0) unreadCount.value = res.data.count;
+    } catch {
+      /* 未读数刷新失败不影响主流程 */
+    }
+    // 审批落库后立即刷新权限：本端协作者列表即时更新，申请人端由 WS 通知触发刷新
+    const pageId = (n.relatedId as string) || (n.metadata?.page_id as string) || '';
+    await wiki.refreshPermissions(pageId || undefined);
+  } catch (e) {
+    console.error('处理访问申请失败:', e);
+  } finally {
+    actingId.value = '';
+  }
+};
+
+/**
+ * 兼容旧通知：部分历史 access_request 通知的 metadata 里没有 access_request_id，
+ * 用「待我审批」列表按页面 + 申请人回填，保证「允许/拒绝」按钮始终可用。
+ */
+async function enrichAccessRequestIds() {
+  const accessNotifs = notifications.value.filter((n) => n.type === 'access_request');
+  if (!accessNotifs.length) return;
+  try {
+    const { requests } = await api.getPendingApprovals();
+    const pendingIds = new Set(requests.map((r) => r.id));
+    for (const n of accessNotifs) {
+      const existingId = n.metadata?.access_request_id as string | undefined;
+      if (existingId) {
+        // 已有申请 id 但不在待审批列表：该申请已处理，收起「允许/拒绝」
+        if (!pendingIds.has(existingId)) {
+          n.type = 'access_request_handled';
+          n.title = '审批结果';
+          n.content = `该申请已处理：${n.metadata?.page_title ?? ''}`;
+          n.isRead = 1;
+        }
+        continue;
+      }
+      const requesterId = n.metadata?.requester_id;
+      const match = requests.find(
+        (r) => r.pageId === n.relatedId && (!requesterId || r.userId === requesterId)
+      );
+      if (match) {
+        n.metadata = {
+          ...(n.metadata || {}),
+          access_request_id: match.id,
+          request_type: n.metadata?.request_type ?? match.type,
+        };
+      }
+    }
+  } catch (e) {
+    console.error('回填访问申请通知失败:', e);
+  }
+}
 
 const filters = computed(() => [
   { label: '全部', value: 'all', count: notifications.value.length },
@@ -173,6 +298,12 @@ onMounted(() => {
   offNotification = onNotification((n) => {
     notifications.value.unshift(toRow(n));
     unreadCount.value++;
+    void enrichAccessRequestIds();
+    // 收到授权结果通知：刷新权限，申请人无需刷新页面即可获得编辑/查看权限
+    if (n.type === 'access_granted' || n.type === 'access_rejected') {
+      const pageId = (n.related_id as string) || (n.metadata?.page_id as string) || '';
+      void wiki.refreshPermissions(pageId || undefined);
+    }
   });
 
   // 实时未读数推送
@@ -200,6 +331,7 @@ const loadNotifications = async () => {
     const res = await NotificationAPI.getNotifications({ limit: PAGE_SIZE, offset: 0 });
     notifications.value = (res.data || []).map(toRow);
     hasMore.value = notifications.value.length < (res.pagination?.total ?? notifications.value.length);
+    await enrichAccessRequestIds();
   } catch (e) {
     console.error('加载通知失败:', e);
   } finally {
@@ -535,6 +667,44 @@ const getNotificationIcon = (type: string) => {
 .notification-actions {
   display: flex;
   justify-content: flex-end;
+}
+
+.access-btn {
+  border: none;
+  padding: 6px 12px;
+  border-radius: 4px;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.2s, border-color 0.2s;
+}
+
+.access-btn + .access-btn {
+  margin-left: 8px;
+}
+
+.access-btn.approve {
+  background: var(--iwiki-primary);
+  color: #fff;
+}
+
+.access-btn.approve:hover:not(:disabled) {
+  background: var(--iwiki-primary-hover);
+}
+
+.access-btn.reject {
+  background: #fff;
+  color: #ff4d4f;
+  border: 1px solid #ffccc7;
+}
+
+.access-btn.reject:hover:not(:disabled) {
+  background: #fff1f0;
+}
+
+.access-btn:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
 }
 
 .mark-read-btn {

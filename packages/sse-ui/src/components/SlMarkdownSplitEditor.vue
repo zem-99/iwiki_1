@@ -97,12 +97,46 @@ onBeforeUnmount(() => {
   mql?.removeEventListener('change', onNarrowChange);
 });
 
+/**
+ * 把「旧文本中的下标」映射到「新文本中的下标」（按公共前缀/后缀求最小变更区间）。
+ * 用于外部（协同）更新正文时尽量保持本地光标/选区不跳变。
+ */
+function mapIndex(prev: string, next: string, index: number): number {
+  if (prev === next) return index;
+  let start = 0;
+  const minLen = Math.min(prev.length, next.length);
+  while (start < minLen && prev[start] === next[start]) start += 1;
+  let endPrev = prev.length;
+  let endNext = next.length;
+  while (endPrev > start && endNext > start && prev[endPrev - 1] === next[endNext - 1]) {
+    endPrev -= 1;
+    endNext -= 1;
+  }
+  if (index <= start) return index;
+  if (index >= endPrev) return index + (endNext - endPrev);
+  return start + Math.min(index - start, endNext - start);
+}
+
 watch(
   () => props.modelValue,
   (v) => {
     if (applying) return;
     if ((v ?? '') === source.value) return;
-    source.value = v ?? '';
+    const next = v ?? '';
+    const el = textareaRef.value;
+    const focused = Boolean(el) && document.activeElement === el;
+    const selStart = el?.selectionStart ?? 0;
+    const selEnd = el?.selectionEnd ?? 0;
+    const prev = source.value;
+    source.value = next;
+    // 协同场景：远端更新写入时，按最小变更映射本地选区，避免光标被甩到末尾
+    if (focused && el) {
+      const s = mapIndex(prev, next, selStart);
+      const e = mapIndex(prev, next, selEnd);
+      void nextTick(() => {
+        el.setSelectionRange(s, e);
+      });
+    }
   }
 );
 
@@ -329,6 +363,12 @@ function onKeydown(e: KeyboardEvent) {
     insertAtCursor('  ');
   }
 }
+
+/** 供外部（实时协同时的光标定位）读取源码 textarea 元素 */
+defineExpose({
+  getTextarea: () => textareaRef.value,
+  focus: () => textareaRef.value?.focus(),
+});
 </script>
 
 <template>

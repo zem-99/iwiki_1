@@ -169,12 +169,34 @@ export class WebSocketServerManager {
   
   constructor(server: HttpServer) {
     this.connectionManager = new WebSocketConnectionManager();
-    this.wss = new WebSocketServer({ server, path: '/ws' });
-    
+    // 使用 noServer 自行路由升级请求：/ws 归通知通道，
+    // /ws/collab/:pageId 由 yjs-server 单独接管（见 collab/yjs-server.ts）。
+    this.wss = new WebSocketServer({ noServer: true });
+
+    server.on('upgrade', (req, socket, head) => {
+      let pathname = '';
+      try {
+        pathname = new URL(req.url!, `http://${req.headers.host}`).pathname;
+      } catch {
+        socket.destroy();
+        return;
+      }
+      // 协同编辑通道：交由 yjs-server 的 upgrade 监听器处理
+      if (pathname.startsWith('/ws/collab/')) return;
+      if (pathname !== '/ws') {
+        socket.destroy();
+        return;
+      }
+      this.wss.handleUpgrade(req, socket, head, (ws) => {
+        this.wss.emit('connection', ws, req);
+      });
+    });
+
     this.setupWebSocketServer();
     this.registerNotificationSender();
     this.setupHeartbeat();
     this.setupCleanup();
+    wsServerInstance = this;
   }
   
   /**
@@ -440,7 +462,14 @@ export class WebSocketServerManager {
   getStats() {
     return this.connectionManager.getStats();
   }
-  
+
+  /**
+   * 目录变更广播：通知所有在线客户端刷新对应空间的文档列表/目录树
+   */
+  broadcastCatalogChange(spaceId: string, parentId: string | null = null): void {
+    this.connectionManager.broadcast({ type: 'catalog_change', spaceId, parentId });
+  }
+
   /**
    * 关闭服务器
    */
@@ -448,4 +477,11 @@ export class WebSocketServerManager {
     this.connectionManager.closeAll();
     this.wss.close();
   }
+}
+
+/** 进程内单例：供路由在创建/删除/移动文档后广播目录变更 */
+let wsServerInstance: WebSocketServerManager | null = null;
+
+export function broadcastCatalogChange(spaceId: string, parentId: string | null = null): void {
+  wsServerInstance?.broadcastCatalogChange(spaceId, parentId);
 }

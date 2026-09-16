@@ -164,6 +164,7 @@ export function markdownToEditableHtml(src: string): string {
   let listItems: string[] = [];
   let tableBuf: string[] = [];
   let quoteBuf: string[] = [];
+  let paraBuf: string[] = [];
 
   const flushList = () => {
     if (!listType) return;
@@ -189,6 +190,16 @@ export function markdownToEditableHtml(src: string): string {
     quoteBuf = [];
   };
 
+  // 普通段落：连续的非空行合并为同一个 <p>，行间软换行记作 <br>。
+  // 空行是「段间分隔符」；但连续两个空行 = 一个空段落（往返保留用户按两次
+  // Enter 产生的空段落），其与 blockToMd 的「空 <p> → '\n\n'」互逆。
+  const flushPara = () => {
+    if (!paraBuf.length) return;
+    const body = paraBuf.map((t) => inlineMd(t)).join('<br>');
+    out.push(`<p>${body || '<br>'}</p>`);
+    paraBuf = [];
+  };
+
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i];
 
@@ -205,6 +216,7 @@ export function markdownToEditableHtml(src: string): string {
     }
 
     if (line.startsWith('```')) {
+      flushPara();
       flushList();
       flushTable();
       flushQuote();
@@ -215,6 +227,7 @@ export function markdownToEditableHtml(src: string): string {
 
     // 表格：连续 | 行（含分隔行）
     if (isTableRow(line) || (tableBuf.length && isTableSep(line))) {
+      flushPara();
       flushList();
       flushQuote();
       tableBuf.push(line);
@@ -228,6 +241,7 @@ export function markdownToEditableHtml(src: string): string {
 
     const quote = line.match(/^>\s?(.*)$/);
     if (quote) {
+      flushPara();
       flushList();
       quoteBuf.push(quote[1]);
       const next = lines[i + 1];
@@ -239,6 +253,7 @@ export function markdownToEditableHtml(src: string): string {
     const ol = line.match(/^\d+\.\s+(.*)$/);
     const ul = line.match(/^[-*+]\s+(.*)$/);
     if (ol || ul) {
+      flushPara();
       const nextType = ol ? 'ol' : 'ul';
       const text = (ol ? ol[1] : ul![1]) as string;
       if (listType && listType !== nextType) flushList();
@@ -250,30 +265,45 @@ export function markdownToEditableHtml(src: string): string {
 
     const heading = line.match(/^(#{1,6})\s+(.*)$/);
     if (heading) {
+      flushPara();
       const lv = heading[1].length;
       out.push(`<h${lv}>${inlineMd(heading[2])}</h${lv}>`);
       continue;
     }
     if (/^---+$/.test(line.trim()) || /^\*\*\*+$/.test(line.trim())) {
+      flushPara();
       out.push('<hr>');
       continue;
     }
     const imgOnly = line.trim().match(/^!\[(.*)\]\(([^)\s]+)\)$/);
     if (imgOnly) {
+      flushPara();
       out.push(
         `<p><img src="${escapeAttr(imgOnly[2])}" alt="${escapeAttr(imgOnly[1])}"></p>`
       );
       continue;
     }
     if (!line.trim()) {
-      out.push('<p><br></p>');
+      flushPara();
+      // 统计连续空行：每 2 个空行还原为 1 个空段落（与 blockToMd 的空 <p> → '\n\n' 互逆）。
+      // 末尾空行只是收尾，不算空段落。
+      let blanks = 1;
+      while (i + 1 < lines.length && !lines[i + 1].trim()) {
+        blanks += 1;
+        i += 1;
+      }
+      if (i < lines.length - 1) {
+        const emptyParas = Math.floor(blanks / 2);
+        for (let k = 0; k < emptyParas; k += 1) out.push('<p><br></p>');
+      }
       continue;
     }
-    out.push(`<p>${inlineMd(line)}</p>`);
+    paraBuf.push(line);
   }
   flushList();
   flushTable();
   flushQuote();
+  flushPara();
   if (inCode) {
     out.push(renderCodeBlockHtml(codeLang, codeBuf.join('\n')));
   }
@@ -328,7 +358,8 @@ function blockToMd(el: HTMLElement): string {
       }
     }
     const t = s.replace(/\u00a0/g, ' ').replace(/[ \t]+\n/g, '\n').trim();
-    return t ? `${t}\n\n` : '';
+    // 空段落用 '\n\n' 占位（不返回空串），保证按两次 Enter 产生的空段落能往返保留
+    return t ? `${t}\n\n` : '\n\n';
   }
   if (tag === 'blockquote') {
     const inner = Array.from(el.children)
@@ -394,7 +425,7 @@ function blockToMd(el: HTMLElement): string {
     // 表格包装等
     const table = el.querySelector(':scope > table');
     if (table) return blockToMd(table as HTMLElement);
-    return Array.from(el.childNodes)
+    const inner = Array.from(el.childNodes)
       .map((n) => {
         if (n.nodeType === Node.ELEMENT_NODE) return blockToMd(n as HTMLElement);
         if (n.nodeType === Node.TEXT_NODE && n.textContent?.trim()) {
@@ -403,6 +434,8 @@ function blockToMd(el: HTMLElement): string {
         return '';
       })
       .join('');
+    // 空容器也视作空段落：contenteditable 换行时浏览器可能产生空 <div> 而非 <p>
+    return inner.trim() ? inner : '\n\n';
   }
   if (tag === 'img') {
     return `${textOf(el)}\n\n`;
@@ -422,7 +455,10 @@ export function editableHtmlToMarkdown(root: HTMLElement): string {
       if (t) md += `${t}\n\n`;
     }
   }
-  return md.replace(/\n{3,}/g, '\n\n').trim() + (md.trim() ? '\n' : '');
+  // 保留段间空行（空段落 = 额外的空行），只去掉末尾多余换行；
+  // 不能再把 \n{3,} 压成 \n\n，否则空段落会在往返中丢失。
+  const body = md.replace(/\n+$/, '');
+  return body ? `${body}\n` : '';
 }
 
 /** 默认空代码块 */

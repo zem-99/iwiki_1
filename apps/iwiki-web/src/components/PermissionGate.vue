@@ -46,7 +46,7 @@ async function loadApprovers() {
   try {
     const list = await wiki.loadPageApprovers(props.page.id);
     approvers.value = list;
-    const creator = list.find((a) => a.roles.includes('creator') && a.hasEmail);
+    const creator = list.find((a) => a.roles.includes('creator'));
     selectedApproverIds.value = creator ? [creator.id] : [];
   } catch {
     approvers.value = [];
@@ -70,19 +70,9 @@ async function confirmRequest() {
     const req = await wiki.requestAccess(props.page.id, {
       type: 'view',
       message: message.value.trim(),
+      approverIds: selectedApproverIds.value,
     });
     lastRequest.value = req;
-    if (selectedApproverIds.value.length) {
-      try {
-        await wiki.remindAccessRequest(req.id, selectedApproverIds.value);
-        remindState.value = 'sent';
-        setTimeout(() => {
-          remindState.value = 'idle';
-        }, 3000);
-      } catch (e) {
-        remindError.value = e instanceof Error ? e.message : '邮件发送失败，可稍后重试';
-      }
-    }
     submitted.value = true;
     showConfirm.value = false;
   } catch (e) {
@@ -184,7 +174,7 @@ function goProfile() {
                 :disabled="remindState === 'sending'"
                 @click="openRemind"
               >
-                {{ remindState === 'sending' ? '发送中…' : remindState === 'sent' ? '已发送提醒' : '发送邮件提醒' }}
+                {{ remindState === 'sending' ? '发送中…' : remindState === 'sent' ? '已发送提醒' : '提醒审批人' }}
               </SlButton>
               <SlButton size="sm" variant="secondary" @click="copyApprovalLink">复制链接</SlButton>
               <SlButton size="sm" variant="secondary" @click="goProfile">在我的查看进度</SlButton>
@@ -206,19 +196,14 @@ function goProfile() {
       <p v-if="approversLoading" class="perm-gate__remind-hint">加载审批人…</p>
       <ul v-else-if="approvers.length" class="perm-gate__approvers">
         <li v-for="a in approvers" :key="a.id">
-          <label
-            class="perm-gate__approver"
-            :class="{ 'perm-gate__approver--disabled': !a.hasEmail }"
-          >
+          <label class="perm-gate__approver">
             <input
               type="checkbox"
               :checked="selectedApproverIds.includes(a.id)"
-              :disabled="!a.hasEmail"
               @change="toggleApprover(a.id)"
             />
             <span class="perm-gate__approver-name">{{ a.name }}</span>
             <span v-if="roleLabel(a)" class="perm-gate__approver-role">{{ roleLabel(a) }}</span>
-            <span v-if="!a.hasEmail" class="perm-gate__approver-noemail">未设置邮箱</span>
           </label>
         </li>
       </ul>
@@ -240,27 +225,22 @@ function goProfile() {
     </SlModal>
 
     <SlModal v-model="showRemindModal" title="选择审批人" width="420px">
-      <p class="perm-gate__modal-text">选择要发送邮件提醒的审批人（仅列出可审批本文档的用户）。</p>
+      <p class="perm-gate__modal-text">选择要提醒的审批人（通过站内通知送达）。</p>
       <p v-if="approversLoading" class="perm-gate__remind-hint">加载审批人…</p>
       <ul v-else-if="approvers.length" class="perm-gate__approvers">
         <li v-for="a in approvers" :key="a.id">
-          <label
-            class="perm-gate__approver"
-            :class="{ 'perm-gate__approver--disabled': !a.hasEmail }"
-          >
+          <label class="perm-gate__approver">
             <input
               type="checkbox"
               :checked="selectedApproverIds.includes(a.id)"
-              :disabled="!a.hasEmail"
               @change="toggleApprover(a.id)"
             />
             <span class="perm-gate__approver-name">{{ a.name }}</span>
             <span v-if="roleLabel(a)" class="perm-gate__approver-role">{{ roleLabel(a) }}</span>
-            <span v-if="!a.hasEmail" class="perm-gate__approver-noemail">未设置邮箱</span>
           </label>
         </li>
       </ul>
-      <p v-else class="perm-gate__remind-hint">未找到可发送邮件的审批人。</p>
+      <p v-else class="perm-gate__remind-hint">未找到可提醒的审批人。</p>
       <SlAlert v-if="remindError" variant="error">{{ remindError }}</SlAlert>
       <template #footer>
         <SlButton variant="secondary" @click="showRemindModal = false">取消</SlButton>

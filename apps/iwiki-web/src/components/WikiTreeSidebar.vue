@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import { useWikiUiStore } from '@/stores/wiki-ui';
 import { useSidebarResize } from '@/composables/useSidebarResize';
+import { onCatalogChange } from '@/services/websocket-client';
 import WikiTreeBranch, { type BranchNode } from '@/components/WikiTreeBranch.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import { useWikiTreeContextMenu } from '@/composables/wiki/useWikiTreeContextMenu';
@@ -241,6 +242,18 @@ watch(
   { immediate: true }
 );
 
+// 其他人在当前 wiki 增删文档/空间时，重新拉整棵目录树，实现侧栏自动刷新
+let unsubCatalog: (() => void) | null = null;
+onMounted(() => {
+  unsubCatalog = onCatalogChange(() => {
+    const rootId = scopedRootId.value;
+    if (rootId && !isHome.value) void wiki.loadSpaceTree(rootId);
+  });
+});
+onBeforeUnmount(() => {
+  unsubCatalog?.();
+});
+
 /** 确保某层目录已加载（空间根层或某文档的子级） */
 async function ensureLevel(spaceId: string, parentPageId: string | null) {
   await wiki.ensureCatalog(spaceId, parentPageId);
@@ -256,6 +269,7 @@ function toPageNode(
     parentId: string | null;
     locked?: boolean;
     hasChildren?: boolean;
+    collabMode?: 'collab' | 'normal';
   }
 ): BranchNode {
   const loadedChildren = wiki.getChildPages(spaceId, p.id);
@@ -270,6 +284,7 @@ function toPageNode(
     editorId: p.editorId,
     isPersonal,
     hasChildren,
+    collabMode: p.collabMode,
     children: hasChildren ? buildPageNodes(spaceId, isPersonal, p.id) : undefined,
   };
 }

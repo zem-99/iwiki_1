@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
+import { onCatalogChange } from '@/services/websocket-client';
+import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
+import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
 const wiki = useWikiStore();
 const router = useRouter();
@@ -38,6 +41,55 @@ function openPage(spaceId: string, pageId: string) {
   router.push({ name: 'page', params: { spaceId, pageId } });
 }
 
+/* ---- 文档条目右键：打开 / 删除（无需先点进文档） ---- */
+const ctxOpen = ref(false);
+const ctxX = ref(0);
+const ctxY = ref(0);
+const ctxItems = ref<TreeContextMenuItem[]>([]);
+const ctxTarget = ref<{ id: string; spaceId: string; title: string } | null>(null);
+
+function onPageContextMenu(e: MouseEvent, page: { id: string; spaceId: string; title: string }) {
+  const p = wiki.getPage(page.id);
+  if (!p) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const items: TreeContextMenuItem[] = [{ id: 'open-page', label: '打开' }];
+  if (wiki.canDeletePage(p)) {
+    items.push({ id: 'delete-page', label: '删除', danger: true, dividerBefore: true });
+  }
+  ctxTarget.value = { id: p.id, spaceId: p.spaceId, title: p.title };
+  ctxItems.value = items;
+  ctxX.value = e.clientX;
+  ctxY.value = e.clientY;
+  ctxOpen.value = true;
+}
+
+function closeCtx() {
+  ctxOpen.value = false;
+}
+
+async function handleCtxSelect(id: string) {
+  closeCtx();
+  const target = ctxTarget.value;
+  if (!target) return;
+  if (id === 'open-page') {
+    openPage(target.spaceId, target.id);
+    return;
+  }
+  if (id === 'delete-page') {
+    const page = wiki.getPage(target.id);
+    if (!page || !wiki.canDeletePage(page)) return;
+    const hasChildren = wiki.getPagesBySpace(page.spaceId).some((p) => p.parentId === page.id);
+    const suffix = hasChildren ? '（含子文档）' : '';
+    if (!confirm(`确定删除「${page.title}」${suffix}？`)) return;
+    try {
+      await wiki.deletePage(target.id);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '删除失败');
+    }
+  }
+}
+
 async function createDocument(mode: 'rich' | 'markdown') {
   const space = personalSpace.value;
   if (!space) return;
@@ -53,6 +105,26 @@ onMounted(async () => {
   } finally {
     loading.value = false;
   }
+});
+
+/* ---- 自动刷新：个人文档增删时实时刷新；tab 切回时兜底刷新 ---- */
+function refreshCatalog() {
+  const space = personalSpace.value;
+  if (space) void wiki.ensureCatalog(space.id, null, { force: true });
+}
+function onVisibilityChange() {
+  if (document.visibilityState === 'visible') refreshCatalog();
+}
+let unsubCatalog: (() => void) | null = null;
+onMounted(() => {
+  unsubCatalog = onCatalogChange((changedSpaceId) => {
+    if (changedSpaceId === personalSpace.value?.id) refreshCatalog();
+  });
+  document.addEventListener('visibilitychange', onVisibilityChange);
+});
+onBeforeUnmount(() => {
+  unsubCatalog?.();
+  document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 </script>
 
@@ -84,6 +156,7 @@ onMounted(async () => {
               type="button"
               class="my-docs__recent-card iwiki-surface"
               @click="openPage(page.spaceId, page.id)"
+              @contextmenu="onPageContextMenu($event, { id: page.id, spaceId: page.spaceId, title: page.title || '无标题文档' })"
             >
               <span class="my-docs__doc-icon" aria-hidden="true">▤</span>
               <span class="my-docs__recent-title">{{ page.title || '无标题文档' }}</span>
@@ -105,6 +178,7 @@ onMounted(async () => {
               type="button"
               class="my-docs__row"
               @click="openPage(page.spaceId, page.id)"
+              @contextmenu="onPageContextMenu($event, { id: page.id, spaceId: page.spaceId, title: page.title || '无标题文档' })"
             >
               <span class="my-docs__doc-icon" aria-hidden="true">▤</span>
               <span class="my-docs__row-main">
@@ -137,6 +211,15 @@ onMounted(async () => {
         <p>暂未找到个人空间，请刷新后重试。</p>
       </div>
     </div>
+
+    <WikiTreeContextMenu
+      v-if="ctxOpen"
+      :x="ctxX"
+      :y="ctxY"
+      :items="ctxItems"
+      @select="handleCtxSelect"
+      @close="closeCtx"
+    />
   </div>
 </template>
 

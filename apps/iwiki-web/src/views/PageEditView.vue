@@ -1,12 +1,16 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter, onBeforeRouteLeave } from 'vue-router';
 import { usePageEditor } from '@/composables/wiki/usePageEditor';
 import type { DocumentTemplate } from '@/stores/wiki';
 import { api } from '@/services/api';
+import { removeLocalDraft } from '@/services/local-draft';
 import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlSpinner } from '@sse/ui';
 import UserMultiSelect from '@/components/UserMultiSelect.vue';
 import TeamAccessSelect from '@/components/TeamAccessSelect.vue';
+import CollabPresence from '@/components/CollabPresence.vue';
+import CollabCursors from '@/components/CollabCursors.vue';
+import CollabCursorsContentEditable from '@/components/CollabCursorsContentEditable.vue';
 
 const router = useRouter();
 
@@ -16,6 +20,7 @@ const {
   spaceId,
   pageId,
   isNew,
+  isDraftNew,
   ready,
   hasDraft,
   hasLocalDraft,
@@ -28,24 +33,98 @@ const {
   creatorId,
   wiki,
   editorMode,
+  collabMode,
   title,
   content,
   visibility,
   viewerMembers,
   editorMembers,
   pageTeams,
+  savingMembers,
+  saveMembers,
+  refreshMembers,
   visibilityOptions,
   saveDraftNow,
   publish,
+  discardNewDraft,
   goBack,
-  goToReader
+  goToReader,
+  collabConnected,
+  collabSynced,
+  collabPeers,
+  collabTick,
+  setLocalCursor
 } = usePageEditor();
+
+/** Markdown 分栏编辑器实例：用于把远端光标定位到源码 textarea */
+const splitEditorRef = ref<{ getTextarea?: () => HTMLTextAreaElement | null } | null>(null);
+
+/** 富文本编辑器暴露的协同光标 API（见 SlMarkdownEditor.vue defineExpose） */
+interface RichEditorApi {
+  getEditorElement: () => HTMLElement | null;
+  isFocused: () => boolean;
+  getMarkdownCaretRect: (mdOffset: number) => DOMRect | null;
+  getSelectionMarkdownOffsets: () => { anchor: number; head: number } | null;
+}
+const richEditorRef = ref<RichEditorApi | null>(null);
+
+function getCollabTextarea(): HTMLTextAreaElement | null {
+  const el = splitEditorRef.value?.getTextarea?.();
+  return el instanceof HTMLTextAreaElement ? el : null;
+}
+
+function getRichEditorElement(): HTMLElement | null {
+  return richEditorRef.value?.getEditorElement?.() ?? null;
+}
+
+function getRichCaretRect(offset: number): DOMRect | null {
+  return richEditorRef.value?.getMarkdownCaretRect?.(offset) ?? null;
+}
+
+/** 本地选择变化 → 广播自己的光标位置（Markdown 源码 / 富文本各自换算为 markdown 偏移） */
+function onSelectionChange() {
+  const ta = getCollabTextarea();
+  if (ta && document.activeElement === ta) {
+    setLocalCursor(ta.selectionStart, ta.selectionEnd);
+    return;
+  }
+  const rich = richEditorRef.value;
+  if (rich?.isFocused?.()) {
+    const sel = rich.getSelectionMarkdownOffsets?.();
+    if (sel) setLocalCursor(sel.anchor, sel.head);
+  }
+}
+
+onMounted(() => document.addEventListener('selectionchange', onSelectionChange));
+onBeforeUnmount(() => document.removeEventListener('selectionchange', onSelectionChange));
 
 const showPermModal = ref(false);
 const deleting = ref(false);
 const savingDraft = ref(false);
 
+async function openPermModal() {
+  // 新建草稿尚未入库：权限仅编辑本地状态，发布时随创建一并落地
+  if (!isDraftNew.value) await refreshMembers();
+  showPermModal.value = true;
+}
+
+async function confirmPermModal() {
+  if (!isDraftNew.value) await saveMembers();
+  showPermModal.value = false;
+}
+
+async function onDiscardNewDraft() {
+  if (!window.confirm('确认删除这篇未发布的草稿？删除后不可恢复。')) return;
+  await discardNewDraft();
+}
+
 async function saveDraft() {
+  // 新建草稿尚未入库：暂存只写本浏览器（自动保存），不请求服务端
+  if (isDraftNew.value) {
+    await saveDraftNow();
+    draftSavedAt.value = localDraftSavedAt.value;
+    return;
+  }
   savingDraft.value = true;
   try {
     // 「暂存」= 云草稿：写服务端，跨设备可恢复（自动保存走的是本地草稿）
@@ -84,13 +163,23 @@ async function deletePage() {
   }
 }
 
-/** 新建文档但未输入实质内容就离开时，自动删除空文档 */
+/** 新建文档但未输入实质内容就离开时，自动清理；有内容则保留草稿 */
 async function discardEmptyPage() {
-  if (!isNew.value || !page.value) return false;
+  if (!isNew.value) return false;
   const hasContent = (content.value || '').trim() !== '';
   const titleChanged = (title.value || '').trim() !== '' &&
     title.value.trim() !== '未命名文档' &&
     title.value.trim() !== '未命名页面';
+
+  // 全新本地草稿（pageId='new'）：不涉及数据库，仅在「确实空白」时清理本浏览器草稿
+  if (isDraftNew.value) {
+    if (!hasContent && !titleChanged) {
+      removeLocalDraft('new', wiki.currentUser.id);
+    }
+    return true;
+  }
+
+  if (!page.value) return false;
   // 本地草稿也算「有内容」：有本地草稿说明用户真的输入过，不能静默删除
   if (!hasContent && !titleChanged && !hasDraft.value && !hasLocalDraft.value && !published.value) {
     try {
@@ -177,7 +266,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
 </script>
 
 <template>
-  <div v-if="page && canEdit" class="doc-edit iwiki-animate-in">
+  <div v-if="(page || isDraftNew) && canEdit" class="doc-edit iwiki-animate-in">
     <header class="doc-edit__top">
       <div class="doc-edit__top-left">
         <button type="button" class="doc-edit__back" @click="goBackOrDeleteEmpty">← 返回</button>
@@ -188,6 +277,12 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           本地草稿 {{ formatLocalDraftTime(localDraftSavedAt ?? '') }}
         </span>
         <span v-else-if="isNew" class="doc-edit__tag doc-edit__tag--new">未发布</span>
+        <CollabPresence
+          v-if="canEdit && collabMode !== 'normal' && !isDraftNew"
+          :connected="collabConnected"
+          :synced="collabSynced"
+          :peers="collabPeers"
+        />
       </div>
       <div class="doc-edit__actions">
         <span
@@ -197,12 +292,23 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         >
           {{ editorMode === 'markdown' ? 'Markdown' : '富文本' }}
         </span>
-        <SlButton variant="secondary" size="sm" @click="showPermModal = true">
+        <span class="doc-edit__mode" title="协作方式在创建时确定，不可更改">
+          {{ collabMode === 'normal' ? '普通文档' : '共享文档' }}
+        </span>
+        <SlButton variant="secondary" size="sm" @click="openPermModal">
           权限 · {{ wiki.visibilityLabel(visibility) }}
         </SlButton>
         <SlButton variant="secondary" size="sm" :loading="savingDraft" @click="saveDraft">暂存</SlButton>
         <SlButton size="sm" @click="publish">发布</SlButton>
-        <SlButton v-if="!isNew" variant="danger" size="sm" :loading="deleting" @click="deletePage">删除</SlButton>
+        <SlButton
+          v-if="isDraftNew"
+          variant="danger"
+          size="sm"
+          @click="onDiscardNewDraft"
+        >
+          删除草稿
+        </SlButton>
+        <SlButton v-else-if="!isNew" variant="danger" size="sm" :loading="deleting" @click="deletePage">删除</SlButton>
       </div>
     </header>
 
@@ -266,6 +372,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <template v-if="ready">
           <SlMarkdownSplitEditor
             v-if="editorMode === 'markdown'"
+            ref="splitEditorRef"
             v-model="content"
             :upload-image="uploadImage"
             :upload-file="uploadFile"
@@ -273,10 +380,24 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           />
           <SlMarkdownEditor
             v-else
+            ref="richEditorRef"
             v-model="content"
             :upload-image="uploadImage"
             :upload-file="uploadFile"
             placeholder="开始输入，或粘贴 Markdown…"
+          />
+          <CollabCursors
+            v-if="collabConnected && editorMode === 'markdown'"
+            :peers="collabPeers"
+            :tick="collabTick"
+            :get-textarea="getCollabTextarea"
+          />
+          <CollabCursorsContentEditable
+            v-else-if="collabConnected"
+            :peers="collabPeers"
+            :tick="collabTick"
+            :get-editor-element="getRichEditorElement"
+            :get-caret-rect="getRichCaretRect"
           />
         </template>
         <div v-else class="doc-edit__editor-loading" aria-live="polite">
@@ -321,7 +442,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         </div>
       </div>
       <template #footer>
-        <SlButton size="sm" @click="showPermModal = false">完成</SlButton>
+        <SlButton size="sm" :loading="savingMembers" @click="confirmPermModal">完成</SlButton>
       </template>
     </SlModal>
   </div>
@@ -541,6 +662,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
    这里不要再加 grid 分列，否则单个子组件只会占左半栏。 */
 .doc-edit__editor {
   flex: 1;
+  position: relative;
   display: flex;
   flex-direction: column;
   min-height: 0;
