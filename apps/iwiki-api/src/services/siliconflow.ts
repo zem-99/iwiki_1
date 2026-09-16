@@ -15,21 +15,50 @@ async function parseError(res: Response, label: string): Promise<string> {
   }
 }
 
+/** Embedding 请求超时（毫秒） */
+const EMBED_TIMEOUT_MS = 15_000;
+/** Rerank 请求超时（毫秒） */
+const RERANK_TIMEOUT_MS = 30_000;
+
+/** 带超时的 fetch：外部服务无响应时快速失败，避免检索/流式回答整体挂起 */
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  timeoutMs: number
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...init, signal: controller.signal });
+  } catch (e) {
+    if (controller.signal.aborted) {
+      throw new Error(`请求超时（${timeoutMs}ms）`);
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function createEmbeddings(inputs: string[], model?: string): Promise<number[][]> {
   const apiKey = getSiliconFlowApiKey();
   if (!apiKey) throw new Error('SiliconFlow API Key 未配置');
 
-  const res = await fetch(`${SILICONFLOW_API_BASE}/embeddings`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
+  const res = await fetchWithTimeout(
+    `${SILICONFLOW_API_BASE}/embeddings`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: model ?? getEmbeddingModel(),
+        input: inputs.length === 1 ? inputs[0] : inputs,
+      }),
     },
-    body: JSON.stringify({
-      model: model ?? getEmbeddingModel(),
-      input: inputs.length === 1 ? inputs[0] : inputs,
-    }),
-  });
+    EMBED_TIMEOUT_MS
+  );
 
   if (!res.ok) throw new Error(await parseError(res, 'Embedding'));
 
@@ -62,20 +91,24 @@ export async function rerankDocuments(
   if (!apiKey) throw new Error('SiliconFlow API Key 未配置');
   if (!documents.length) return [];
 
-  const res = await fetch(`${SILICONFLOW_API_BASE}/rerank`, {
-    method: 'POST',
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      'Content-Type': 'application/json',
+  const res = await fetchWithTimeout(
+    `${SILICONFLOW_API_BASE}/rerank`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        model: model ?? getRerankModel(),
+        query,
+        documents,
+        return_documents: true,
+        top_n: Math.min(topN, documents.length),
+      }),
     },
-    body: JSON.stringify({
-      model: model ?? getRerankModel(),
-      query,
-      documents,
-      return_documents: true,
-      top_n: Math.min(topN, documents.length),
-    }),
-  });
+    RERANK_TIMEOUT_MS
+  );
 
   if (!res.ok) throw new Error(await parseError(res, 'Rerank'));
 

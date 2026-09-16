@@ -41,6 +41,7 @@ const router = createRouter({
       children: [
         { path: 'spaces', name: 'spaces', component: () => import('@/views/SpacesView.vue') },
         { path: 'my-docs', name: 'my-documents', component: () => import('@/views/MyDocumentsView.vue') },
+        { path: 'search', name: 'search', component: () => import('@/views/SearchView.vue') },
         {
           path: 'team/:teamId/templates',
           name: 'team-templates',

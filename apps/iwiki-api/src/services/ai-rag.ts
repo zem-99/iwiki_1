@@ -1,10 +1,10 @@
 import { db, isVec0Available } from '../db/init.js';
 import {
-  canViewPage,
-  getGrantedPageIds,
-  getSpaceRow,
+  buildAccessContext,
+  canViewPageInContext,
+  getSpacesMap,
   mapPage,
-  mapSpace,
+  mapPageForList,
 } from './permission.js';
 import { buildContextPrefix, chunkMarkdownStructured } from './rag-chunk.js';
 import {
@@ -13,7 +13,7 @@ import {
   loadChunksForPages,
   searchChunksKnn,
 } from './rag-index.js';
-import { isRagVectorConfigured } from './rag-settings.js';
+import { getEmbeddingModel, isRagVectorConfigured } from './rag-settings.js';
 import { createEmbeddings, rerankDocuments } from './siliconflow.js';
 
 /** 向量粗排候选数 */
@@ -42,15 +42,42 @@ function clipText(text: string, max: number): string {
   return trimmed.length > max ? `${trimmed.slice(0, max)}…` : trimmed;
 }
 
+/** 查询向量 LRU 缓存：重复/高频提问免去一次外部 embedding 往返 */
+const QUERY_EMBED_CACHE_MAX = 200;
+const queryEmbedCache = new Map<string, number[]>();
+
+async function embedQueryCached(query: string): Promise<number[]> {
+  const key = `${getEmbeddingModel()}\n${query}`;
+  const hit = queryEmbedCache.get(key);
+  if (hit) {
+    // 命中后移到末尾，保持 LRU 语义
+    queryEmbedCache.delete(key);
+    queryEmbedCache.set(key, hit);
+    return hit;
+  }
+
+  const [vec] = await createEmbeddings([query]);
+  const vector = vec ?? [];
+  if (vector.length) {
+    queryEmbedCache.set(key, vector);
+    if (queryEmbedCache.size > QUERY_EMBED_CACHE_MAX) {
+      const oldest = queryEmbedCache.keys().next().value;
+      if (oldest !== undefined) queryEmbedCache.delete(oldest);
+    }
+  }
+  return vector;
+}
+
 export function getAccessiblePages(userId: string) {
-  const granted = getGrantedPageIds(userId);
+  // 批量装配：一次加载空间/授权/编辑者映射，避免逐页 N+1（检索热路径）
+  const ctx = buildAccessContext({ id: userId });
   const allRows = db.prepare('SELECT * FROM pages').all() as Parameters<typeof mapPage>[0][];
   return allRows
-    .map(mapPage)
+    .map((row) => mapPageForList(row, ctx))
     .filter((p) => {
-      const spaceRow = getSpaceRow(p.spaceId);
-      if (!spaceRow) return false;
-      return canViewPage(p, mapSpace(spaceRow), userId, granted);
+      const space = ctx.spaceMap.get(p.spaceId);
+      if (!space) return false;
+      return canViewPageInContext(p, space, ctx);
     });
 }
 
@@ -208,21 +235,21 @@ function filterCandidatesByScope(
   }
 
   if (scope === 'space' && spaceId) {
-    // 含当前空间及嵌套子空间文档
-    const spaceIds = new Set<string>([spaceId]);
-    const rows = db.prepare('SELECT id, parent_id FROM spaces').all() as {
-      id: string;
-      parent_id: string | null;
-    }[];
-    let grew = true;
-    while (grew) {
-      grew = false;
-      for (const row of rows) {
-        if (row.parent_id && spaceIds.has(row.parent_id) && !spaceIds.has(row.id)) {
-          spaceIds.add(row.id);
-          grew = true;
-        }
-      }
+    // 含当前空间及嵌套子空间文档：一次性取全量空间建父子索引，避免 O(n²) 反复扫描
+    const childrenByParent = new Map<string, string[]>();
+    for (const space of getSpacesMap().values()) {
+      if (!space.parentId) continue;
+      const list = childrenByParent.get(space.parentId) ?? [];
+      list.push(space.id);
+      childrenByParent.set(space.parentId, list);
+    }
+    const spaceIds = new Set<string>();
+    const stack = [spaceId];
+    while (stack.length) {
+      const id = stack.pop()!;
+      if (spaceIds.has(id)) continue;
+      spaceIds.add(id);
+      for (const child of childrenByParent.get(id) ?? []) stack.push(child);
     }
     return candidates.filter((p) => spaceIds.has(p.spaceId));
   }
@@ -413,7 +440,7 @@ async function retrieveWithVectors(
     return retrieveWithKeywords(userId, question, options);
   }
 
-  const [queryVector] = await createEmbeddings([query]);
+  const queryVector = await embedQueryCached(query);
 
   // 1) 向量召回：优先 sqlite-vec KNN，回退余弦全量
   let vectorRanked: { i: number; score: number }[];
