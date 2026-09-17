@@ -12,14 +12,18 @@ import {
 import { isPlatformAdmin } from '../services/platform-admin.js';
 import {
   commentsEnabledForPage,
+  countAnnotations,
+  countComments,
   createAnnotation,
   createComment,
   deleteAnnotation,
   deleteComment,
   getAnnotation,
   getComment,
+  getPageCommentLimits,
   listComments,
   listVisibleAnnotations,
+  setPageCommentLimits,
   updateAnnotationBody,
   updateComment,
 } from '../services/page-comments.js';
@@ -81,11 +85,22 @@ router.get('/pages/:pageId/comments', authMiddleware, (req, res) => {
   const page = loadViewablePage(req, res);
   if (!page) return;
   const viewerId = req.user!.id;
+  const limits = getPageCommentLimits(page.id);
+  const comments = listComments(page.id, limits.maxComments);
+  const annotations = listVisibleAnnotations(
+    page.id,
+    viewerId,
+    page.editorId,
+    limits.maxAnnotations
+  );
   res.json({
     enabled: commentsEnabledForPage(page),
     publisherId: page.editorId,
-    comments: listComments(page.id),
-    annotations: listVisibleAnnotations(page.id, viewerId, page.editorId),
+    comments: comments.items,
+    annotations: annotations.items,
+    truncated: { comments: comments.truncated, annotations: annotations.truncated },
+    limits,
+    usage: { comments: countComments(page.id), annotations: countAnnotations(page.id) },
   });
 });
 
@@ -94,9 +109,44 @@ router.get('/pages/:pageId/annotations', authMiddleware, (req, res) => {
   const page = loadViewablePage(req, res);
   if (!page) return;
   const viewerId = req.user!.id;
+  const limits = getPageCommentLimits(page.id);
+  const annotations = listVisibleAnnotations(page.id, viewerId, page.editorId, limits.maxAnnotations);
   res.json({
     publisherId: page.editorId,
-    annotations: listVisibleAnnotations(page.id, viewerId, page.editorId),
+    annotations: annotations.items,
+    truncated: annotations.truncated,
+  });
+});
+
+/** 读取评论/批注上限（作者或平台管理员） */
+router.get('/pages/:pageId/comment-limits', authMiddleware, (req, res) => {
+  const page = loadViewablePage(req, res);
+  if (!page) return;
+  const userId = req.user!.id;
+  if (page.editorId !== userId && !isPlatformAdmin(userId)) {
+    res.status(403).json({ error: '只有文档作者或平台管理员可以查看该设置' });
+    return;
+  }
+  res.json({
+    limits: getPageCommentLimits(page.id),
+    usage: { comments: countComments(page.id), annotations: countAnnotations(page.id) },
+  });
+});
+
+/** 调整评论/批注上限（作者或平台管理员；超出允许范围会被夹到边界值） */
+router.put('/pages/:pageId/comment-limits', authMiddleware, (req, res) => {
+  const page = loadViewablePage(req, res);
+  if (!page) return;
+  const userId = req.user!.id;
+  if (page.editorId !== userId && !isPlatformAdmin(userId)) {
+    res.status(403).json({ error: '只有文档作者或平台管理员可以调整该设置' });
+    return;
+  }
+  const body = req.body as { maxComments?: unknown; maxAnnotations?: unknown };
+  const limits = setPageCommentLimits(page.id, body, userId);
+  res.json({
+    limits,
+    usage: { comments: countComments(page.id), annotations: countAnnotations(page.id) },
   });
 });
 
@@ -110,6 +160,14 @@ router.post('/pages/:pageId/comments', authMiddleware, (req, res) => {
   }
   if (!allowWrite(req.user!.id)) {
     tooManyWrites(res);
+    return;
+  }
+  // 硬上限：达到上限后不能再发（作者可在评论区调整上限）
+  const limits = getPageCommentLimits(page.id);
+  if (countComments(page.id) >= limits.maxComments) {
+    res.status(403).json({
+      error: `该文档评论数已达上限（${limits.maxComments} 条），请联系作者在评论区调整上限`,
+    });
     return;
   }
   const content = String((req.body as { content?: unknown })?.content ?? '').trim();
@@ -197,6 +255,13 @@ router.post('/pages/:pageId/annotations', authMiddleware, (req, res) => {
   }
   if (!allowWrite(req.user!.id)) {
     tooManyWrites(res);
+    return;
+  }
+  const limits = getPageCommentLimits(page.id);
+  if (countAnnotations(page.id) >= limits.maxAnnotations) {
+    res.status(403).json({
+      error: `该文档批注数已达上限（${limits.maxAnnotations} 条），请联系作者在评论区调整上限`,
+    });
     return;
   }
   if (quote.length > MAX_QUOTE_LENGTH) {

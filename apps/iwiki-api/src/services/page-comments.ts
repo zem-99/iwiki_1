@@ -39,6 +39,76 @@ export function commentsEnabledForPage(page: Page): boolean {
   return page.published !== false && page.visibility === 'public';
 }
 
+/** 默认与可调范围：作者可在评论区调整自己文档的上限 */
+export const DEFAULT_MAX_COMMENTS = 500;
+export const DEFAULT_MAX_ANNOTATIONS = 1000;
+export const MIN_MAX_COMMENTS = 50;
+export const MAX_MAX_COMMENTS = 5000;
+export const MIN_MAX_ANNOTATIONS = 100;
+export const MAX_MAX_ANNOTATIONS = 10000;
+
+export interface PageCommentLimits {
+  maxComments: number;
+  maxAnnotations: number;
+}
+
+const clamp = (value: number, min: number, max: number) =>
+  Math.min(max, Math.max(min, Math.floor(value)));
+
+export function getPageCommentLimits(pageId: string): PageCommentLimits {
+  const row = db
+    .prepare('SELECT max_comments, max_annotations FROM page_comment_settings WHERE page_id = ?')
+    .get(pageId) as { max_comments: number | null; max_annotations: number | null } | undefined;
+  return {
+    maxComments: row?.max_comments ?? DEFAULT_MAX_COMMENTS,
+    maxAnnotations: row?.max_annotations ?? DEFAULT_MAX_ANNOTATIONS,
+  };
+}
+
+export function setPageCommentLimits(
+  pageId: string,
+  input: { maxComments?: unknown; maxAnnotations?: unknown },
+  userId: string
+): PageCommentLimits {
+  const current = getPageCommentLimits(pageId);
+  const maxComments = clamp(
+    Number.isFinite(Number(input.maxComments)) ? Number(input.maxComments) : current.maxComments,
+    MIN_MAX_COMMENTS,
+    MAX_MAX_COMMENTS
+  );
+  const maxAnnotations = clamp(
+    Number.isFinite(Number(input.maxAnnotations))
+      ? Number(input.maxAnnotations)
+      : current.maxAnnotations,
+    MIN_MAX_ANNOTATIONS,
+    MAX_MAX_ANNOTATIONS
+  );
+  db.prepare(
+    `INSERT INTO page_comment_settings (page_id, max_comments, max_annotations, updated_at, updated_by)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(page_id) DO UPDATE SET
+       max_comments = excluded.max_comments,
+       max_annotations = excluded.max_annotations,
+       updated_at = excluded.updated_at,
+       updated_by = excluded.updated_by`
+  ).run(pageId, maxComments, maxAnnotations, new Date().toISOString(), userId);
+  return { maxComments, maxAnnotations };
+}
+
+export function countComments(pageId: string): number {
+  const row = db
+    .prepare('SELECT COUNT(*) AS c FROM page_comments WHERE page_id = ?')
+    .get(pageId) as { c: number };
+  return Number(row?.c ?? 0);
+}
+
+export function countAnnotations(pageId: string): number {
+  const row = db
+    .prepare('SELECT COUNT(*) AS c FROM page_annotations WHERE page_id = ?')
+    .get(pageId) as { c: number };
+  return Number(row?.c ?? 0);
+}
+
 function mapComment(
   row: CommentRow & { user_name?: string | null; avatar_url?: string | null },
   userNames: Map<string, string>
@@ -89,31 +159,48 @@ function mapAnnotation(
 export function listVisibleAnnotations(
   pageId: string,
   viewerId: string,
-  publisherId: string
-): PageAnnotation[] {
+  publisherId: string,
+  limit = DEFAULT_MAX_ANNOTATIONS
+): { items: PageAnnotation[]; truncated: boolean } {
   const rows = db
     .prepare(
       `SELECT * FROM page_annotations
        WHERE page_id = ? AND (user_id = ? OR user_id = ?)
-       ORDER BY created_at ASC`
+       ORDER BY created_at ASC
+       LIMIT ?`
     )
-    .all(pageId, viewerId, publisherId) as AnnotationRow[];
+    // 多取一条用于判断「还有更多」，避免额外一次 COUNT
+    .all(pageId, viewerId, publisherId, limit + 1) as AnnotationRow[];
+  const truncated = rows.length > limit;
   const userNames = getUserNameMap();
-  return rows.map((row) => mapAnnotation(row, userNames, publisherId, viewerId));
+  return {
+    items: (truncated ? rows.slice(0, limit) : rows).map((row) =>
+      mapAnnotation(row, userNames, publisherId, viewerId)
+    ),
+    truncated,
+  };
 }
 
-export function listComments(pageId: string): PageComment[] {
+export function listComments(
+  pageId: string,
+  limit = DEFAULT_MAX_COMMENTS
+): { items: PageComment[]; truncated: boolean } {
   const rows = db
     .prepare(
       `SELECT c.*, u.name AS user_name, u.avatar_url AS avatar_url
        FROM page_comments c
        LEFT JOIN users u ON u.id = c.user_id
        WHERE c.page_id = ?
-       ORDER BY c.created_at ASC`
+       ORDER BY c.created_at ASC
+       LIMIT ?`
     )
-    .all(pageId) as CommentListRow[];
+    .all(pageId, limit + 1) as CommentListRow[];
+  const truncated = rows.length > limit;
   const userNames = getUserNameMap();
-  return rows.map((row) => mapComment(row, userNames));
+  return {
+    items: (truncated ? rows.slice(0, limit) : rows).map((row) => mapComment(row, userNames)),
+    truncated,
+  };
 }
 
 export function getComment(commentId: string): CommentRow | undefined {

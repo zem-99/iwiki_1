@@ -455,6 +455,23 @@ export const api = {
     );
   },
 
+  /** 评论/批注上限（作者或平台管理员） */
+  getPageCommentLimits(pageId: string) {
+    return request<import('@/types/comment').PageCommentLimitsResponse>(
+      `/pages/${encodeURIComponent(pageId)}/comment-limits`
+    );
+  },
+
+  setPageCommentLimits(
+    pageId: string,
+    body: { maxComments: number; maxAnnotations: number }
+  ) {
+    return request<import('@/types/comment').PageCommentLimitsResponse>(
+      `/pages/${encodeURIComponent(pageId)}/comment-limits`,
+      { method: 'PUT', body: JSON.stringify(body) }
+    );
+  },
+
   createPageComment(pageId: string, content: string, parentId?: string | null) {
     return request<{ comment: import('@/types/comment').PageComment }>(
       `/pages/${encodeURIComponent(pageId)}/comments`,

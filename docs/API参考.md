@@ -362,6 +362,13 @@ GET /api/wiki/page/:pageId/draft
 | POST | `/api/pages/:pageId/annotations` | 新增批注：`{ quote, prefix?, suffix?, startOffset?, endOffset?, body, commentId? }`，`commentId` 为空表示批注正文 |
 | PUT | `/api/annotations/:annotationId` | 修改批注内容（仅本人） |
 | DELETE | `/api/annotations/:annotationId` | 取消批注（仅本人或平台管理员） |
+| GET | `/api/pages/:pageId/comment-limits` | 读取本页评论/批注上限与用量（仅作者或平台管理员） |
+| PUT | `/api/pages/:pageId/comment-limits` | 调整上限，body `{ "maxComments": 500, "maxAnnotations": 1000 }`（仅作者或平台管理员，超出范围夹到边界值） |
+
+**上限与截断**：每个文档的评论/批注上限可由**文档作者或平台管理员**在评论区调整（默认评论 500、批注 1000；可调范围评论 50–5000、批注 100–10000）。
+
+- 上限是**硬上限**：达到后继续发表返回 403「该文档评论数已达上限（N 条），请联系作者在评论区调整上限」。
+- 列表也按上限加载（多取一条判断是否还有更多），超出部分仍在库里但不显示，响应里 `truncated.comments` / `truncated.annotations` 为 `true`，前端提示「仅显示前 N 条」。
 
 **可见性规则**（服务端过滤，前端拿不到别人的批注）：
 

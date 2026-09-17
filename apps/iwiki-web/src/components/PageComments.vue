@@ -4,9 +4,15 @@ import { api } from '@/services/api';
 import type { PageAnnotation, PageComment } from '@/types/comment';
 import CommentItem from '@/components/CommentItem.vue';
 import { useWikiStore } from '@/stores/wiki';
+import CommentLimitDialog from '@/components/CommentLimitDialog.vue';
+import type { PageCommentLimits } from '@/types/comment';
 
-const props = defineProps<{ pageId: string }>();
+const props = defineProps<{ pageId: string; publisherId?: string }>();
 const wiki = useWikiStore();
+const emit = defineEmits<{
+  /** 把整份批注回传父组件，避免文档页重复请求一次 */
+  'annotations-loaded': [PageAnnotation[]];
+}>();
 
 const comments = ref<PageComment[]>([]);
 const annotations = ref<PageAnnotation[]>([]);
@@ -18,6 +24,17 @@ const error = ref<string | null>(null);
 const draft = ref('');
 const submitting = ref(false);
 const preview = ref(false);
+const truncatedComments = ref(false);
+const truncatedAnnotations = ref(false);
+const limits = ref<PageCommentLimits>({ maxComments: 500, maxAnnotations: 1000 });
+const usage = ref({ comments: 0, annotations: 0 });
+const annotationsError = ref<string | null>(null);
+const limitOpen = ref(false);
+
+const canManageLimits = computed(() => {
+  const publisher = props.publisherId ?? '';
+  return wiki.isPlatformAdmin || (!!publisher && publisher === wiki.currentUser.id);
+});
 
 /** 按评论分组批注：一次计算，避免模板里按条过滤（评论多时是 O(n²)） */
 const annotationsByComment = computed(() => {
@@ -51,6 +68,11 @@ async function load() {
     const data = await api.getPageComments(props.pageId);
     comments.value = data.comments;
     annotations.value = data.annotations;
+    truncatedComments.value = data.truncated?.comments ?? false;
+    truncatedAnnotations.value = data.truncated?.annotations ?? false;
+    if (data.limits) limits.value = data.limits;
+    if (data.usage) usage.value = data.usage;
+    emit('annotations-loaded', data.annotations);
   } catch (e) {
     error.value = e instanceof Error ? e.message : '加载评论失败';
   } finally {
@@ -79,9 +101,18 @@ async function reloadAnnotations() {
   try {
     const data = await api.getPageAnnotations(props.pageId);
     annotations.value = data.annotations;
-  } catch {
-    /* 批注刷新失败保持原样 */
+    truncatedAnnotations.value = data.truncated ?? false;
+    annotationsError.value = null;
+    emit('annotations-loaded', data.annotations);
+  } catch (e) {
+    // 批注是附加能力：失败保留旧数据，但给出轻提示，避免用户以为「批注没生效」
+    annotationsError.value = e instanceof Error ? e.message : '批注刷新失败，请稍后重试';
   }
+}
+
+function onLimitsSaved(next: PageCommentLimits) {
+  limits.value = next;
+  void load();
 }
 
 /** 回复成功：把新回复挂到列表里（避免整表重拉） */
@@ -115,9 +146,27 @@ defineExpose({ reload: load });
       <span class="page-comments__count">
         {{ topLevelCount }} 条<template v-if="count > topLevelCount"> · 含 {{ count - topLevelCount }} 条回复</template>
       </span>
+      <button
+        v-if="canManageLimits"
+        type="button"
+        class="page-comments__limit-btn"
+        title="调整本页评论与批注上限"
+        @click="limitOpen = true"
+      >
+        评论上限
+      </button>
     </header>
     <p class="page-comments__hint">
       评论与批注均支持 Markdown。发布者的批注（含正文高亮）对所有读者可见，你自己的批注仅自己可见。
+    </p>
+    <p v-if="truncatedComments" class="page-comments__hint page-comments__hint--warn">
+      评论较多，仅显示最早的前 {{ limits.maxComments }} 条（共 {{ usage.comments }} 条）。
+    </p>
+    <p v-if="truncatedAnnotations" class="page-comments__hint page-comments__hint--warn">
+      批注较多，仅显示前 {{ limits.maxAnnotations }} 条批注，部分高亮可能未渲染。
+    </p>
+    <p v-if="annotationsError" class="page-comments__hint page-comments__hint--warn">
+      {{ annotationsError }}
     </p>
 
     <div class="page-comments__composer iwiki-surface">
@@ -165,6 +214,14 @@ defineExpose({ reload: load });
         @annotations-changed="reloadAnnotations"
       />
     </div>
+
+    <CommentLimitDialog
+      v-model="limitOpen"
+      :page-id="pageId"
+      :limits="limits"
+      :usage="usage"
+      @saved="onLimitsSaved"
+    />
   </section>
 </template>
 
@@ -186,6 +243,22 @@ defineExpose({ reload: load });
   color: var(--iwiki-fg);
 }
 .page-comments__count { font-size: 0.75rem; color: var(--iwiki-muted-fg); }
+.page-comments__limit-btn {
+  margin-left: auto;
+  padding: 0.15rem 0.55rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--iwiki-muted-fg);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.page-comments__limit-btn:hover {
+  border-color: var(--iwiki-primary-border);
+  color: var(--iwiki-primary);
+}
+.page-comments__hint--warn { color: var(--iwiki-warning, #b45309); }
 .page-comments__hint {
   margin: 0.4rem 0 0.75rem;
   font-size: 0.75rem;

@@ -37,11 +37,27 @@ export interface PageCommentsResponse {
   publisherId: string;
   comments: PageComment[];
   annotations: PageAnnotation[];
+  /** 是否因上限被截断（旧评论仍在库里，只是不显示） */
+  truncated: { comments: boolean; annotations: boolean };
+  limits: PageCommentLimits;
+  usage: { comments: number; annotations: number };
 }
 
 export interface PageAnnotationsResponse {
   publisherId: string;
   annotations: PageAnnotation[];
+  truncated: boolean;
+}
+
+/** 按文档可调的评论/批注上限 */
+export interface PageCommentLimits {
+  maxComments: number;
+  maxAnnotations: number;
+}
+
+export interface PageCommentLimitsResponse {
+  limits: PageCommentLimits;
+  usage: { comments: number; annotations: number };
 }
 
 /** 选区信息：渲染文本中的偏移 + 前后文，用于批注定位与剪切 */

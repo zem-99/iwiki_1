@@ -170,6 +170,15 @@ export function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_page_comments_parent
       ON page_comments(parent_id);
 
+    -- 按文档可调的评论/批注上限（作者或平台管理员设置；缺省回落默认值）
+    CREATE TABLE IF NOT EXISTS page_comment_settings (
+      page_id TEXT PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+      max_comments INTEGER,
+      max_annotations INTEGER,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT
+    );
+
     -- 行内批注：quote + 前后文用于在渲染结果里重新定位；comment_id 为空表示批注文档正文
     CREATE TABLE IF NOT EXISTS page_annotations (
       id TEXT PRIMARY KEY,
@@ -752,6 +761,7 @@ export function resetDatabase() {
     'audit_logs',
     'page_annotations',
     'page_comments',
+    'page_comment_settings',
     'page_favorites',
     'page_views',
     'api_tokens',

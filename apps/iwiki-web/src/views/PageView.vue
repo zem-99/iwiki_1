@@ -65,11 +65,27 @@ async function loadAnnotations() {
   }
 }
 
+/** 评论区实例：公开文档的批注由它统一拉取，文档页直接复用，避免同一次进页请求两遍 */
+const commentsRef = ref<InstanceType<typeof PageComments> | null>(null);
+
+function onCommentsAnnotationsLoaded(list: PageAnnotation[]) {
+  docAnnotations.value = list;
+}
+
+async function refreshAnnotations() {
+  if (commentsVisible.value && commentsRef.value) {
+    await commentsRef.value.reload();
+    return;
+  }
+  await loadAnnotations();
+}
+
 watch(
   () => page.value?.id,
   () => {
     docAnnotations.value = [];
-    void loadAnnotations();
+    // 公开文档交给评论区拉（它会回传），其余文档本页自己拉
+    if (!commentsVisible.value) void loadAnnotations();
   },
   { immediate: true }
 );
@@ -77,7 +93,7 @@ watch(
 async function removeDocAnnotation(annotationId: string) {
   try {
     await api.deletePageAnnotation(annotationId);
-    await loadAnnotations();
+    await refreshAnnotations();
   } catch (e) {
     window.alert(e instanceof Error ? e.message : '取消批注失败');
   }
@@ -133,7 +149,7 @@ async function submitDocAnnotation(text: string) {
       });
     }
     annotationEditorOpen.value = false;
-    await loadAnnotations();
+    await refreshAnnotations();
   } catch (e) {
     window.alert(e instanceof Error ? e.message : '保存批注失败');
   }
@@ -152,7 +168,7 @@ async function cutDocSelection(selection: SelectionInfo) {
   try {
     await api.updatePage(current.id, { content: next });
     await wiki.loadPageContent(current.id, { force: true });
-    await loadAnnotations();
+    await refreshAnnotations();
   } catch (e) {
     window.alert(e instanceof Error ? e.message : '剪切失败');
   }
@@ -600,7 +616,13 @@ function formatReadTime(readAt: string): string {
         </section>
 
         <!-- 评论区：仅「已发布 + 公开」的文档 -->
-        <PageComments v-if="commentsVisible" :page-id="page.id" />
+        <PageComments
+          v-if="commentsVisible"
+          ref="commentsRef"
+          :page-id="page.id"
+          :publisher-id="page.editorId"
+          @annotations-loaded="onCommentsAnnotationsLoaded"
+        />
       </article>
       <!-- 页面已取回但空间信息缺失（极端竞态兜底）：给出可重试提示，避免整屏空白 -->
       <div v-else class="doc-page__empty">
