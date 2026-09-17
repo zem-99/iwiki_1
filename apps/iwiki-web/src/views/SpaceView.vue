@@ -7,6 +7,7 @@ import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import SpaceDocumentList from '@/components/SpaceDocumentList.vue';
+import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
 import { onCatalogChange } from '@/services/websocket-client';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
@@ -20,6 +21,12 @@ const spaceId = computed(() => route.params.spaceId as string);
 const space = computed(() => wiki.getSpace(spaceId.value));
 const loading = ref(false);
 const notFound = ref(false);
+
+/** 空间配额弹窗（知识库页显式入口，权限足够时才显示按钮） */
+const showQuotaDialog = ref(false);
+function openQuotaDialog() {
+  if (space.value && wiki.canManageSpace(space.value)) showQuotaDialog.value = true;
+}
 
 const childSpacesAll = computed(() =>
   wiki.getChildSpaces(spaceId.value).sort((a, b) => a.name.localeCompare(b.name, 'zh'))
@@ -232,6 +239,14 @@ async function submitSubSpace() {
         </div>
         <div class="space-view__actions">
           <SlButton
+            v-if="wiki.canManageSpace(space)"
+            size="sm"
+            variant="secondary"
+            @click="openQuotaDialog"
+          >
+            空间配额
+          </SlButton>
+          <SlButton
             v-if="!space.isPersonal && space.visibility === 'team' && space.teamId"
             size="sm"
             variant="secondary"
@@ -309,6 +324,12 @@ async function submitSubSpace() {
       <SlButton :disabled="!subSpaceName.trim()" @click="submitSubSpace">创建</SlButton>
     </template>
   </SlModal>
+
+  <SpaceQuotaDialog
+    v-model="showQuotaDialog"
+    :space-id="spaceId"
+    :space-name="space?.name ?? ''"
+  />
 </template>
 
 <style scoped>

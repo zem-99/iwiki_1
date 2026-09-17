@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import SpaceDocumentList from '@/components/SpaceDocumentList.vue';
+import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -12,6 +13,9 @@ const spaceId = computed(() => route.params.spaceId as string);
 const space = computed(() => wiki.getSpace(spaceId.value));
 const loading = ref(true);
 const error = ref<string | null>(null);
+
+/** 空间配额弹窗（聚焦模式页也给一个显式入口） */
+const showQuotaDialog = ref(false);
 
 const childSpaces = computed(() =>
   wiki.getChildSpaces(spaceId.value).sort((a, b) => a.name.localeCompare(b.name, 'zh'))
@@ -57,7 +61,17 @@ function leaveFocusMode() {
               当前仅展示本空间及其下级内容，左侧目录也已同步聚焦。
             </p>
           </div>
-          <SlButton size="sm" variant="secondary" @click="leaveFocusMode">返回完整目录</SlButton>
+          <div class="space-catalog__actions">
+            <SlButton
+              v-if="space && wiki.canManageSpace(space)"
+              size="sm"
+              variant="secondary"
+              @click="showQuotaDialog = true"
+            >
+              空间配额
+            </SlButton>
+            <SlButton size="sm" variant="secondary" @click="leaveFocusMode">返回完整目录</SlButton>
+          </div>
         </div>
       </header>
 
@@ -98,6 +112,12 @@ function leaveFocusMode() {
         </p>
       </template>
     </div>
+
+    <SpaceQuotaDialog
+      v-model="showQuotaDialog"
+      :space-id="spaceId"
+      :space-name="space?.name ?? ''"
+    />
   </div>
   <div v-else class="space-catalog space-catalog--missing">
     <p>空间不存在或无权访问</p>
@@ -123,6 +143,11 @@ function leaveFocusMode() {
   align-items: flex-start;
   justify-content: space-between;
   gap: 1.25rem;
+}
+.space-catalog__actions {
+  display: flex;
+  gap: 0.5rem;
+  flex-shrink: 0;
 }
 .space-catalog__title {
   font-size: 1.5rem;

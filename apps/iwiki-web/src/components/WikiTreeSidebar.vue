@@ -7,6 +7,7 @@ import { useSidebarResize } from '@/composables/useSidebarResize';
 import { onCatalogChange } from '@/services/websocket-client';
 import WikiTreeBranch, { type BranchNode } from '@/components/WikiTreeBranch.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
+import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
 import { useWikiTreeContextMenu } from '@/composables/wiki/useWikiTreeContextMenu';
 import type { TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
@@ -41,15 +42,8 @@ const {
   renamePageTitle,
   submitRenamePage,
   showSpaceQuota,
+  quotaSpaceId,
   quotaSpaceName,
-  quotaInfo,
-  quotaLoading,
-  quotaSaving,
-  quotaMaxPages,
-  quotaMaxBytesMb,
-  submitSpaceQuota,
-  clearSpaceQuotaLimits,
-  formatQuotaBytes,
   showPublish,
   publishTargetSpaceId,
   publishVisibility,
@@ -789,42 +783,11 @@ function onHeadAdd(e: MouseEvent) {
       </template>
     </SlModal>
 
-    <SlModal v-model="showSpaceQuota" title="空间配额" width="460px">
-      <p class="wiki-tree__publish-hint">
-        「{{ quotaSpaceName }}」及其全部子空间的文档都计入该配额；两项留空表示不限。
-      </p>
-      <p v-if="quotaLoading" class="wiki-tree__subspace-hint">读取中…</p>
-      <template v-else>
-        <p class="wiki-tree__subspace-hint">
-          当前用量：{{ quotaInfo?.usage.pages ?? 0 }} 篇 ·
-          {{ formatQuotaBytes(quotaInfo?.usage.bytes ?? 0) }}
-        </p>
-        <SlInput v-model="quotaMaxPages" label="文档数上限（篇）" placeholder="留空 = 不限" />
-        <SlInput v-model="quotaMaxBytesMb" label="存储上限（MB）" placeholder="留空 = 不限" />
-        <p v-if="quotaInfo?.inherited.length" class="wiki-tree__subspace-hint">
-          上级配额：
-          <template v-for="item in quotaInfo.inherited" :key="item.spaceId">
-            {{ item.spaceName }}（已用 {{ item.usage.pages }} 篇<template
-              v-if="item.limits.maxPages !== null"
-            >, 上限 {{ item.limits.maxPages }} 篇</template><template
-              v-if="item.limits.maxBytes !== null"
-            >, {{ formatQuotaBytes(item.limits.maxBytes) }}</template>）
-          </template>
-        </p>
-      </template>
-      <template #footer>
-        <SlButton variant="secondary" @click="showSpaceQuota = false">取消</SlButton>
-        <SlButton
-          v-if="quotaInfo && (quotaInfo.limits.maxPages !== null || quotaInfo.limits.maxBytes !== null)"
-          variant="secondary"
-          :disabled="quotaSaving"
-          @click="clearSpaceQuotaLimits"
-        >
-          取消配额
-        </SlButton>
-        <SlButton :disabled="quotaLoading || quotaSaving" @click="submitSpaceQuota">保存</SlButton>
-      </template>
-    </SlModal>
+    <SpaceQuotaDialog
+      v-model="showSpaceQuota"
+      :space-id="quotaSpaceId"
+      :space-name="quotaSpaceName"
+    />
 
     <SlModal v-model="showPublish" title="发布到空间" width="420px">
       <p class="wiki-tree__publish-hint">将文档从个人空间移动到所选共享空间，并设置可见性。</p>
