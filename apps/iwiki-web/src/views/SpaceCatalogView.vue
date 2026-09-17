@@ -2,6 +2,7 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
+import SpaceDocumentList from '@/components/SpaceDocumentList.vue';
 
 const route = useRoute();
 const router = useRouter();
@@ -16,25 +17,8 @@ const childSpaces = computed(() =>
   wiki.getChildSpaces(spaceId.value).sort((a, b) => a.name.localeCompare(b.name, 'zh'))
 );
 
-const rootPages = computed(() =>
-  wiki
-    .getChildPages(spaceId.value, null)
-    .slice()
-    .sort((a, b) => a.title.localeCompare(b.title, 'zh'))
-);
-
-const totalPages = computed(() => wiki.catalogTotalOf(spaceId.value, null));
-const hasMore = computed(() => wiki.catalogHasMoreEntries(spaceId.value, null));
-const loadingMore = ref(false);
-
-async function loadMore() {
-  loadingMore.value = true;
-  try {
-    await wiki.loadMoreSpaceCatalog(spaceId.value, null);
-  } finally {
-    loadingMore.value = false;
-  }
-}
+/** 文档列表由 SpaceDocumentList 走 /spaces/:id/documents（含子空间、可排序筛选搜索） */
+const rootPages = computed(() => wiki.getChildPages(spaceId.value, null));
 
 async function loadCatalog() {
   loading.value = true;
@@ -59,9 +43,6 @@ function leaveFocusMode() {
   router.push({ name: 'space', params: { spaceId: spaceId.value } });
 }
 
-function openPage(pageSpaceId: string, pageId: string) {
-  router.push({ name: 'page', params: { spaceId: pageSpaceId, pageId } });
-}
 </script>
 
 <template>
@@ -104,35 +85,12 @@ function openPage(pageSpaceId: string, pageId: string) {
           </ul>
         </section>
 
-        <section v-if="rootPages.length" class="space-catalog__section">
+        <section class="space-catalog__section">
           <div class="space-catalog__section-head">
             <h2 class="space-catalog__section-title">文档</h2>
-            <span class="space-catalog__section-count">
-              {{ rootPages.length }}<template v-if="totalPages > rootPages.length"> / {{ totalPages }}</template> 篇
-            </span>
+            <span class="space-catalog__section-count">含子空间文档</span>
           </div>
-          <ul class="space-catalog__list">
-            <li v-for="p in rootPages" :key="p.id">
-              <button
-                type="button"
-                class="space-catalog__item"
-                :title="p.title"
-                @click="openPage(p.spaceId, p.id)"
-              >
-                <span class="space-catalog__item-label">{{ p.title }}</span>
-                <span aria-hidden="true">→</span>
-              </button>
-            </li>
-          </ul>
-          <button
-            v-if="hasMore"
-            type="button"
-            class="space-catalog__more"
-            :disabled="loadingMore"
-            @click="loadMore"
-          >
-            {{ loadingMore ? '加载中…' : '加载更多' }}
-          </button>
+          <SpaceDocumentList :space-id="spaceId" />
         </section>
 
         <p v-if="!childSpaces.length && !rootPages.length" class="space-catalog__empty">

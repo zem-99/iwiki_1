@@ -50,6 +50,7 @@ import {
 } from '../services/code-wiki-git-credentials.js';
 import { getDefaultTeamId } from '../services/default-team.js';
 import { deletePageById, getPageAdminInfo } from '../services/page-admin.js';
+import { listAuditActions, listAuditLogs, listAuditUsers } from '../services/audit-log.js';
 import {
   getSpaceRow,
   mapSpace,
@@ -71,6 +72,35 @@ function parseProvider(value: unknown): BuiltinAiProviderId | null {
   if (value === 'deepseek') return value;
   return null;
 }
+
+/**
+ * 操作审计日志：谁、何时、对什么做了什么、结果如何。
+ * 支持按用户 / 动作 / 关键词 / 时间范围筛选与分页，仅平台管理员可见（router.use 已鉴权）。
+ */
+router.get('/audit-logs', (req, res) => {
+  const asText = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+  const asNumber = (v: unknown) => {
+    const n = Number(v);
+    return Number.isFinite(n) && n > 0 ? n : undefined;
+  };
+
+  const result = listAuditLogs({
+    userId: asText(req.query.userId),
+    action: asText(req.query.action),
+    q: asText(req.query.q),
+    from: asText(req.query.from),
+    to: asText(req.query.to),
+    page: asNumber(req.query.page),
+    pageSize: asNumber(req.query.pageSize),
+  });
+
+  res.json({
+    ...result,
+    // 供前端渲染筛选项：出现过的动作与操作人
+    actions: listAuditActions(),
+    users: listAuditUsers(),
+  });
+});
 
 router.get('/admins', (_req, res) => {
   res.json({ admins: listPlatformAdmins() });

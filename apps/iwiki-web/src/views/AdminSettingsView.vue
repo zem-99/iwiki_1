@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import { useAdminSettings } from '@/composables/admin/useAdminSettings';
+import { useAuditLogs } from '@/composables/admin/useAuditLogs';
 import { normalizeAvatarUrl } from '@/utils/avatar';
 
 const {
@@ -71,6 +72,29 @@ const {
   deletePageById,
 } = useAdminSettings();
 
+/** 操作审计：独立 composable，首次进入该配置域时才拉取 */
+const {
+  logs: auditLogs,
+  total: auditTotal,
+  page: auditPage,
+  pageSize: auditPageSize,
+  loading: auditLoading,
+  error: auditError,
+  actionOptions: auditActionOptions,
+  userOptions: auditUserOptions,
+  filterUserId: auditUserId,
+  filterAction: auditAction,
+  query: auditQuery,
+  filterFrom: auditFrom,
+  filterTo: auditTo,
+  hasFilters: auditHasFilters,
+  load: loadAuditLogs,
+  resetFilters: resetAuditFilters,
+  formatTime: formatAuditTime,
+  statusLabel: auditStatusLabel,
+  statusTone: auditStatusTone,
+} = useAuditLogs();
+
 /** 管理配置域：左侧分组导航，一屏内切换，避免长滚动 */
 type SectionKey =
   | 'users'
@@ -78,6 +102,7 @@ type SectionKey =
   | 'ai'
   | 'rag'
   | 'concurrency'
+  | 'audit'
   | 'codewiki-quota'
   | 'codewiki-git'
   | 'pages';
@@ -110,10 +135,20 @@ const navGroups: { label: string; items: { key: SectionKey; label: string }[] }[
     label: '系统',
     items: [
       { key: 'concurrency', label: 'API 并发' },
+      { key: 'audit', label: '操作审计' },
       { key: 'pages', label: '删除文档' },
     ],
   },
 ];
+
+/** 切到「操作审计」时再拉第一页，避免进管理页就多发一次请求 */
+let auditLoaded = false;
+watch(activeSection, (section) => {
+  if (section === 'audit' && !auditLoaded) {
+    auditLoaded = true;
+    void loadAuditLogs(1);
+  }
+});
 </script>
 
 <template>
@@ -583,6 +618,101 @@ const navGroups: { label: string; items: { key: SectionKey; label: string }[] }[
               {{ concurrencySaving ? '保存中…' : '保存' }}
             </SlButton>
           </form>
+        </section>
+
+        <section v-show="activeSection === 'audit'" class="admin-section iwiki-surface">
+          <header class="admin-section__head">
+            <h2 class="admin-section__title">操作审计</h2>
+            <p class="admin-section__desc">
+              记录所有写操作（新建 / 修改 / 删除 / 发布 / 权限 / 收藏 / 登录等）：谁、何时、对什么、结果如何。
+              浏览打点、自动暂存、AI 问答与通知已读不入库；最多保留最近 20000 条。
+            </p>
+          </header>
+
+          <form class="admin-form admin-audit__filters" @submit.prevent="loadAuditLogs(1)">
+            <select v-model="auditUserId" class="admin-audit__select" title="按操作人筛选">
+              <option value="">全部操作人</option>
+              <option v-for="u in auditUserOptions" :key="u.userId" :value="u.userId">
+                {{ u.userName || u.userId }}（{{ u.count }}）
+              </option>
+            </select>
+            <select v-model="auditAction" class="admin-audit__select" title="按动作筛选">
+              <option value="">全部动作</option>
+              <option v-for="a in auditActionOptions" :key="a.action" :value="a.action">
+                {{ a.action }}（{{ a.count }}）
+              </option>
+            </select>
+            <SlInput v-model="auditQuery" placeholder="搜索操作人 / 动作 / 路径 / 详情" />
+            <input v-model="auditFrom" type="datetime-local" class="admin-audit__date" title="起始时间" />
+            <span class="admin-audit__tilde">~</span>
+            <input v-model="auditTo" type="datetime-local" class="admin-audit__date" title="结束时间" />
+            <SlButton type="submit" size="sm" :disabled="auditLoading">查询</SlButton>
+            <SlButton
+              v-if="auditHasFilters"
+              type="button"
+              size="sm"
+              variant="secondary"
+              :disabled="auditLoading"
+              @click="resetAuditFilters"
+            >
+              重置
+            </SlButton>
+          </form>
+
+          <p v-if="auditError" class="admin-error">{{ auditError }}</p>
+          <p v-else-if="auditLoading" class="iwiki-empty">加载中…</p>
+          <p v-else-if="!auditLogs.length" class="iwiki-empty">暂无符合条件的操作记录</p>
+
+          <div v-else class="admin-audit__wrap">
+            <table class="admin-audit__table">
+              <thead>
+                <tr>
+                  <th>时间</th>
+                  <th>操作人</th>
+                  <th>动作</th>
+                  <th>对象</th>
+                  <th>结果</th>
+                  <th>来源 IP</th>
+                  <th>详情</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="log in auditLogs" :key="log.id">
+                  <td class="admin-audit__time">{{ formatAuditTime(log.createdAt) }}</td>
+                  <td>{{ log.userName || '未登录 / 系统' }}</td>
+                  <td>{{ log.action }}</td>
+                  <td class="admin-audit__target">
+                    <template v-if="log.targetId">
+                      <span v-if="log.targetType">{{ log.targetType }}</span>
+                      <code>{{ log.targetId }}</code>
+                    </template>
+                    <span v-else class="admin-audit__muted">{{ log.path }}</span>
+                  </td>
+                  <td>
+                    <span
+                      class="admin-audit__status"
+                      :class="`admin-audit__status--${auditStatusTone(log.status)}`"
+                    >
+                      {{ auditStatusLabel(log.status) }} {{ log.status }}
+                    </span>
+                  </td>
+                  <td class="admin-audit__time">{{ log.ip || '—' }}</td>
+                  <td class="admin-audit__detail" :title="log.detail">{{ log.detail || '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+
+          <div v-if="auditTotal > auditPageSize" class="admin-pager">
+            <SlPagination
+              :page="auditPage"
+              :page-size="auditPageSize"
+              :total="auditTotal"
+              :disabled="auditLoading"
+              @update:page="(p: number) => loadAuditLogs(p)"
+            />
+          </div>
+          <p v-else-if="auditTotal" class="admin-hint admin-hint--tight">共 {{ auditTotal }} 条</p>
         </section>
 
         <section v-show="activeSection === 'codewiki-quota'" class="admin-section iwiki-surface">
@@ -1182,6 +1312,79 @@ const navGroups: { label: string; items: { key: SectionKey; label: string }[] }[
   background: var(--iwiki-primary);
   transition: width var(--iwiki-duration) var(--iwiki-ease);
 }
+
+/* ---- 操作审计 ---- */
+.admin-audit__filters {
+  flex-wrap: wrap;
+  align-items: center;
+}
+.admin-audit__select,
+.admin-audit__date {
+  padding: 0.35rem 0.5rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: var(--iwiki-radius-sm, 6px);
+  background: var(--iwiki-card);
+  color: var(--iwiki-fg);
+  font: inherit;
+  font-size: 0.78rem;
+}
+.admin-audit__tilde { color: var(--iwiki-muted-fg); font-size: 0.78rem; }
+.admin-audit__wrap {
+  overflow-x: auto;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: var(--iwiki-radius-sm, 6px);
+}
+.admin-audit__table {
+  width: 100%;
+  min-width: 880px;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+}
+.admin-audit__table th,
+.admin-audit__table td {
+  padding: 0.5rem 0.65rem;
+  border-bottom: 1px solid var(--iwiki-border-subtle);
+  text-align: left;
+  vertical-align: top;
+}
+.admin-audit__table th {
+  background: var(--iwiki-primary-soft);
+  color: var(--iwiki-muted-fg);
+  font-weight: 600;
+  white-space: nowrap;
+}
+.admin-audit__table tbody tr:last-child td { border-bottom: 0; }
+.admin-audit__time {
+  white-space: nowrap;
+  color: var(--iwiki-muted-fg);
+  font-variant-numeric: tabular-nums;
+}
+.admin-audit__target {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  max-width: 16rem;
+  overflow-wrap: anywhere;
+}
+.admin-audit__target code { font-size: 0.72rem; }
+.admin-audit__muted { color: var(--iwiki-muted-fg); }
+.admin-audit__detail {
+  max-width: 20rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.admin-audit__status {
+  display: inline-block;
+  padding: 0.05rem 0.4rem;
+  border-radius: 999px;
+  border: 1px solid var(--iwiki-border-subtle);
+  font-size: 0.72rem;
+  white-space: nowrap;
+}
+.admin-audit__status--ok { color: var(--iwiki-primary); border-color: var(--iwiki-primary-border); }
+.admin-audit__status--warn { color: var(--iwiki-warning, #b45309); border-color: var(--iwiki-warning, #b45309); }
+.admin-audit__status--bad { color: var(--iwiki-danger, #b91c1c); border-color: var(--iwiki-danger, #b91c1c); }
 
 @media (max-width: 900px) {
   .admin-page { padding: 1rem 1rem 2rem; }

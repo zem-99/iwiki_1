@@ -163,3 +163,20 @@ export interface FavoriteRecord {
   pinned: boolean;
   favoritedAt: string;
 }
+
+/** 操作审计日志（谁、在什么时候、对什么做了什么、结果如何） */
+export interface AuditLog {
+  id: string;
+  userId: string;
+  userName: string;
+  method: string;
+  path: string;
+  action: string;
+  targetType: string;
+  targetId: string;
+  status: number;
+  ip: string;
+  detail: string;
+  durationMs: number;
+  createdAt: string;
+}

@@ -392,6 +392,60 @@ export const api = {
     });
   },
 
+  /** 知识库文档列表（含子空间文档）：排序 / 筛选 / 搜索，仅元数据 */
+  listSpaceDocuments(
+    spaceId: string,
+    params?: {
+      sort?: import('@/types/document-list').SpaceDocumentSort;
+      published?: import('@/types/document-list').SpaceDocumentPublished;
+      favorited?: import('@/types/document-list').SpaceDocumentFavorited;
+      q?: string;
+      limit?: number;
+      offset?: number;
+    }
+  ) {
+    const qs = new URLSearchParams();
+    if (params?.sort) qs.set('sort', params.sort);
+    if (params?.published) qs.set('published', params.published);
+    if (params?.favorited) qs.set('favorited', params.favorited);
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
+    const s = qs.toString();
+    return request<import('@/types/document-list').SpaceDocumentPage>(
+      `/spaces/${encodeURIComponent(spaceId)}/documents${s ? `?${s}` : ''}`
+    );
+  },
+
+  /** 操作审计日志（平台管理员）：支持按操作人 / 动作 / 关键词 / 时间范围筛选 */
+  getAuditLogs(params?: {
+    userId?: string;
+    action?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.userId) qs.set('userId', params.userId);
+    if (params?.action) qs.set('action', params.action);
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const s = qs.toString();
+    return request<{
+      logs: import('@/types/audit').AuditLog[];
+      total: number;
+      page: number;
+      pageSize: number;
+      actions: import('@/types/audit').AuditActionOption[];
+      users: import('@/types/audit').AuditUserOption[];
+    }>(`/admin/audit-logs${s ? `?${s}` : ''}`);
+  },
+
   listTeams() {
     return request<{ teams: WikiTeam[] }>('/teams');
   },

@@ -258,10 +258,33 @@ export function getParentIdsWithChildren(pageIds: string[]): Set<string> {
   return new Set(rows.map((r) => r.id));
 }
 
-/** 一次性读取全部页面可见成员，避免目录树逐页 N+1 查询 */
-export function getAllowedUserIdsByPage(): Map<string, string[]> {
+/** SQLite 变量上限保护：IN (...) 列表超过此值就分批查询 */
+const SQL_VAR_CHUNK = 500;
+
+function chunkIds(ids: string[]): string[][] {
+  const chunks: string[][] = [];
+  for (let i = 0; i < ids.length; i += SQL_VAR_CHUNK) chunks.push(ids.slice(i, i + SQL_VAR_CHUNK));
+  return chunks;
+}
+
+/**
+ * 一次性读取页面可见成员，避免目录树逐页 N+1 查询。
+ * 传 pageIds 时只读这些文档：列表接口按空间子树限定范围，避免整表读进内存。
+ */
+export function getAllowedUserIdsByPage(pageIds?: string[]): Map<string, string[]> {
   const map = new Map<string, string[]>();
-  const rows = db.prepare('SELECT page_id, user_id FROM page_allowed_users').all() as {
+  const rows = (pageIds
+    ? chunkIds(pageIds).flatMap(
+        (ids) =>
+          db
+            .prepare(
+              `SELECT page_id, user_id FROM page_allowed_users WHERE page_id IN (${ids
+                .map(() => '?')
+                .join(',')})`
+            )
+            .all(...ids) as { page_id: string; user_id: string }[]
+      )
+    : db.prepare('SELECT page_id, user_id FROM page_allowed_users').all()) as {
     page_id: string;
     user_id: string;
   }[];
@@ -273,12 +296,30 @@ export function getAllowedUserIdsByPage(): Map<string, string[]> {
   return map;
 }
 
-/** 一次性读取全部文档级用户组授权，避免目录树逐页 N+1 查询 */
-export function getAllowedPageTeamsByPage(): Map<string, { teamId: string; role: SpaceAccessRole }[]> {
+/** 一次性读取文档级用户组授权；传 pageIds 时只读这些文档（同上，避免整表进内存） */
+export function getAllowedPageTeamsByPage(
+  pageIds?: string[]
+): Map<string, { teamId: string; role: SpaceAccessRole }[]> {
   const map = new Map<string, { teamId: string; role: SpaceAccessRole }[]>();
-  const rows = db
-    .prepare('SELECT page_id, team_id, access_role FROM page_allowed_teams')
-    .all() as { page_id: string; team_id: string; access_role: SpaceAccessRole }[];
+  const rows = (pageIds
+    ? chunkIds(pageIds).flatMap(
+        (ids) =>
+          db
+            .prepare(
+              `SELECT page_id, team_id, access_role FROM page_allowed_teams
+               WHERE page_id IN (${ids.map(() => '?').join(',')})`
+            )
+            .all(...ids) as {
+            page_id: string;
+            team_id: string;
+            access_role: SpaceAccessRole;
+          }[]
+      )
+    : db.prepare('SELECT page_id, team_id, access_role FROM page_allowed_teams').all()) as {
+    page_id: string;
+    team_id: string;
+    access_role: SpaceAccessRole;
+  }[];
   for (const r of rows) {
     const list = map.get(r.page_id) ?? [];
     list.push({ teamId: r.team_id, role: r.access_role });
