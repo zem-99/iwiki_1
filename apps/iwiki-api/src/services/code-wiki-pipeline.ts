@@ -16,6 +16,7 @@ import { buildRepoTreeSummary, collectRepoFiles, type RepoFile } from './code-wi
 import { completeChat, resolveCodeWikiModelId } from './code-wiki-llm.js';
 import { getCodeWikiWorkDir } from './code-wiki-paths.js';
 import { ensureCodeWikiSubSpace } from './code-wiki-space.js';
+import { assertSpaceQuota } from './space-quota.js';
 import { appPath } from './public-url.js';
 import { NotificationIntegration } from './notification/notification-integration.js';
 import { fetchRepoArchive } from './code-wiki-fetch.js';
@@ -705,6 +706,8 @@ function insertPage(opts: {
   content: string;
   editorId: string;
 }) {
+  // 空间配额：CodeWiki 生成的文档同样占额度，超限直接抛错让任务失败并给出原因
+  assertSpaceQuota(opts.spaceId, { pages: 1, bytes: Buffer.byteLength(opts.content, 'utf8') });
   const id = `page-${nanoid(8)}`;
   const now = new Date().toISOString().slice(0, 10);
   db.prepare(

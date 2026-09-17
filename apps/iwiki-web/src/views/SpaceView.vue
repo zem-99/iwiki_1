@@ -6,6 +6,8 @@ import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
+import SpaceDocumentList from '@/components/SpaceDocumentList.vue';
+import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
 import { onCatalogChange } from '@/services/websocket-client';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
@@ -20,6 +22,12 @@ const space = computed(() => wiki.getSpace(spaceId.value));
 const loading = ref(false);
 const notFound = ref(false);
 
+/** 空间配额弹窗（知识库页显式入口，权限足够时才显示按钮） */
+const showQuotaDialog = ref(false);
+function openQuotaDialog() {
+  if (space.value && wiki.canManageSpace(space.value)) showQuotaDialog.value = true;
+}
+
 const childSpacesAll = computed(() =>
   wiki.getChildSpaces(spaceId.value).sort((a, b) => a.name.localeCompare(b.name, 'zh'))
 );
@@ -31,34 +39,13 @@ const rootPagesAll = computed(() =>
     .sort((a, b) => a.title.localeCompare(b.title, 'zh'))
 );
 
-/** 文档分页：空间文档多时不再一次性罗列 */
-const page = ref(1);
-const PAGE_SIZE = 12;
-const rootPages = computed(() =>
-  rootPagesAll.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE)
-);
-
 const childSpaces = computed(() => childSpacesAll.value);
-
-const totalPages = computed(() => wiki.catalogTotalOf(spaceId.value, null));
-const hasMore = computed(() => wiki.catalogHasMoreEntries(spaceId.value, null));
-const loadingMore = ref(false);
-
-async function loadMore() {
-  loadingMore.value = true;
-  try {
-    await wiki.loadMoreSpaceCatalog(spaceId.value, null);
-  } finally {
-    loadingMore.value = false;
-  }
-}
 
 const hasEntries = computed(() => childSpacesAll.value.length > 0 || rootPagesAll.value.length > 0);
 
 async function loadSpace() {
   loading.value = true;
   notFound.value = false;
-  page.value = 1;
   try {
     await wiki.ensureCatalog(spaceId.value, null);
     if (!wiki.getSpace(spaceId.value)) {
@@ -252,6 +239,14 @@ async function submitSubSpace() {
         </div>
         <div class="space-view__actions">
           <SlButton
+            v-if="wiki.canManageSpace(space)"
+            size="sm"
+            variant="secondary"
+            @click="openQuotaDialog"
+          >
+            空间配额
+          </SlButton>
+          <SlButton
             v-if="!space.isPersonal && space.visibility === 'team' && space.teamId"
             size="sm"
             variant="secondary"
@@ -289,63 +284,12 @@ async function submitSubSpace() {
         </ul>
       </section>
 
-      <section v-if="rootPages.length" class="space-view__section">
+      <section v-if="!loading" class="space-view__section">
         <div class="space-view__section-head">
           <h2 class="space-view__section-title">文档</h2>
-          <span class="space-view__section-count">
-            {{ rootPagesAll.length }}<template v-if="totalPages > rootPagesAll.length"> / {{ totalPages }}</template> 篇
-          </span>
+          <span class="space-view__section-count">含子空间文档</span>
         </div>
-        <ul class="space-view__list">
-          <li v-for="p in rootPages" :key="p.id">
-            <button
-              type="button"
-              class="space-view__item"
-              :title="p.title"
-              @click="openPage(p.spaceId, p.id)"
-              @contextmenu="onPageItemContextMenu($event, p)"
-            >
-              <span class="space-view__item-icon space-view__item-icon--doc" aria-hidden="true">
-                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-                  <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                  <path d="M14 2v6h6" />
-                </svg>
-              </span>
-              <span class="space-view__item-label">{{ p.title }}</span>
-              <span
-                v-if="p.collabMode === 'collab'"
-                class="space-view__item-badge"
-                title="共享在线文档（多人实时协作）"
-                aria-label="共享在线文档"
-              >
-                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8">
-                  <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                  <circle cx="9" cy="7" r="4" />
-                  <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                  <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                </svg>
-              </span>
-              <span class="space-view__item-arrow" aria-hidden="true">→</span>
-            </button>
-          </li>
-        </ul>
-        <div v-if="rootPagesAll.length > PAGE_SIZE" class="space-view__pager">
-          <SlPagination
-            :page="page"
-            :page-size="PAGE_SIZE"
-            :total="rootPagesAll.length"
-            @update:page="(p: number) => (page = p)"
-          />
-        </div>
-        <button
-          v-else-if="hasMore"
-          type="button"
-          class="space-view__more"
-          :disabled="loadingMore"
-          @click="loadMore"
-        >
-          {{ loadingMore ? '加载中…' : '加载更多' }}
-        </button>
+        <SpaceDocumentList :space-id="spaceId" />
       </section>
 
       <div v-if="!loading && !hasEntries" class="space-view__empty">
@@ -380,6 +324,12 @@ async function submitSubSpace() {
       <SlButton :disabled="!subSpaceName.trim()" @click="submitSubSpace">创建</SlButton>
     </template>
   </SlModal>
+
+  <SpaceQuotaDialog
+    v-model="showQuotaDialog"
+    :space-id="spaceId"
+    :space-name="space?.name ?? ''"
+  />
 </template>
 
 <style scoped>

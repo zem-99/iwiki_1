@@ -76,6 +76,14 @@ export function initSchema() {
       PRIMARY KEY (space_id, user_id)
     );
 
+    CREATE TABLE IF NOT EXISTS space_quotas (
+      space_id TEXT PRIMARY KEY REFERENCES spaces(id) ON DELETE CASCADE,
+      max_pages INTEGER,
+      max_bytes INTEGER,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT
+    );
+
     CREATE TABLE IF NOT EXISTS pages (
       id TEXT PRIMARY KEY,
       space_id TEXT NOT NULL REFERENCES spaces(id) ON DELETE CASCADE,
@@ -94,6 +102,9 @@ export function initSchema() {
       user_id TEXT NOT NULL REFERENCES users(id),
       PRIMARY KEY (page_id, user_id)
     );
+
+    -- 目录/配额/统计都按 space_id 过滤文档，缺索引会退化成全表扫描
+    CREATE INDEX IF NOT EXISTS idx_pages_space ON pages(space_id);
 
     CREATE TABLE IF NOT EXISTS page_drafts (
       page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
@@ -129,6 +140,39 @@ export function initSchema() {
     );
 
     CREATE INDEX IF NOT EXISTS idx_page_views_user ON page_views(user_id, viewed_at DESC);
+
+    CREATE TABLE IF NOT EXISTS page_favorites (
+      user_id TEXT NOT NULL REFERENCES users(id),
+      page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+      space_id TEXT NOT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      favorited_at TEXT NOT NULL,
+      pinned_at TEXT,
+      PRIMARY KEY (user_id, page_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_page_favorites_user
+      ON page_favorites(user_id, pinned DESC, favorited_at DESC);
+
+    CREATE TABLE IF NOT EXISTS audit_logs (
+      id TEXT PRIMARY KEY,
+      user_id TEXT NOT NULL DEFAULT '',
+      user_name TEXT NOT NULL DEFAULT '',
+      method TEXT NOT NULL,
+      path TEXT NOT NULL,
+      action TEXT NOT NULL,
+      target_type TEXT NOT NULL DEFAULT '',
+      target_id TEXT NOT NULL DEFAULT '',
+      status INTEGER NOT NULL DEFAULT 0,
+      ip TEXT NOT NULL DEFAULT '',
+      detail TEXT NOT NULL DEFAULT '',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_created ON audit_logs(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_user ON audit_logs(user_id, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_audit_logs_action ON audit_logs(action, created_at DESC);
 
     CREATE TABLE IF NOT EXISTS user_posts (
       id TEXT PRIMARY KEY,
@@ -655,6 +699,8 @@ export function isSeeded(): boolean {
 export function resetDatabase() {
   db.exec('PRAGMA foreign_keys = OFF');
   const tables = [
+    'audit_logs',
+    'page_favorites',
     'page_views',
     'api_tokens',
     'email_action_tokens',
@@ -675,6 +721,7 @@ export function resetDatabase() {
     'page_allowed_users',
     'page_allowed_teams',
     'pages',
+    'space_quotas',
     'space_allowed_users',
     'space_allowed_teams',
     'spaces',

@@ -18,6 +18,7 @@ import {
 } from '@/composables/wiki/permission';
 import { useAccessRequestStore } from './wiki/useAccessRequestStore';
 import { useRecentReadStore } from './wiki/useRecentReadStore';
+import { useFavoriteStore } from './wiki/useFavoriteStore';
 import { useCollabStore } from './wiki/useCollabStore';
 
 export type PageVisibility = 'public' | 'private' | 'restricted' | 'team';
@@ -159,6 +160,7 @@ function buildTree(pages: WikiPage[], parentId: string | null = null): TreeNode[
 export const useWikiStore = defineStore('wiki', () => {
   const accessRequestStore = useAccessRequestStore();
   const recentReadStore = useRecentReadStore();
+  const favoriteStore = useFavoriteStore();
   const collabStore = useCollabStore();
 
   const loading = ref(false);
@@ -289,6 +291,7 @@ export const useWikiStore = defineStore('wiki', () => {
     prefetched.clear();
     accessRequestStore.reset();
     recentReadStore.reset();
+    favoriteStore.reset();
     bootstrapPromise = null;
   }
 
@@ -340,8 +343,12 @@ export const useWikiStore = defineStore('wiki', () => {
       myTeamIds.value = data.myTeamIds ?? [];
       accessRequestStore.setPendingRequestPageIds(data.pendingRequestPageIds ?? []);
       initialized.value = true;
-      await recentReadStore.refreshRecentRead();
-      await accessRequestStore.loadMyAccessRequests();
+      // 三者互不依赖：并发拉取，避免串成三段等待
+      await Promise.all([
+        recentReadStore.refreshRecentRead(),
+        accessRequestStore.loadMyAccessRequests(),
+        favoriteStore.refreshFavorites(),
+      ]);
     } catch (e) {
       const raw = e instanceof Error ? e.message : '加载失败';
       // 技术措辞（如「无法连接后端 API」）对用户无意义，统一换成可读文案
@@ -1118,13 +1125,19 @@ export const useWikiStore = defineStore('wiki', () => {
         if (p.parentId === cur) stack.push(p.id);
       }
     }
-    for (const id of removeIds) pages.value.delete(id);
+    for (const id of removeIds) {
+      pages.value.delete(id);
+      favoriteStore.forget(id);
+    }
   }
 
   /** 本地移除一批页面（如 CodeWiki 删除后同步侧栏） */
   function removePagesLocal(pageIds: string[]) {
     if (!pageIds.length) return;
-    for (const id of pageIds) pages.value.delete(id);
+    for (const id of pageIds) {
+      pages.value.delete(id);
+      favoriteStore.forget(id);
+    }
   }
 
   async function publishPageToSpace(
@@ -1242,6 +1255,13 @@ export const useWikiStore = defineStore('wiki', () => {
     getEditRequestForPage: accessRequestStore.getEditRequestForPage,
     recordPageView,
     getRecentRead: recentReadStore.getRecentRead,
+    favorites: favoriteStore.favorites,
+    getFavorites: favoriteStore.getFavorites,
+    isFavorited: favoriteStore.isFavorited,
+    isPinned: favoriteStore.isPinned,
+    toggleFavorite: favoriteStore.toggleFavorite,
+    togglePinned: favoriteStore.togglePinned,
+    refreshFavorites: favoriteStore.refreshFavorites,
     updatePage,
     publishPage,
     saveDraft: collabStore.saveDraft,

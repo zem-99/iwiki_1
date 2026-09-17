@@ -7,6 +7,7 @@ import { useSidebarResize } from '@/composables/useSidebarResize';
 import { onCatalogChange } from '@/services/websocket-client';
 import WikiTreeBranch, { type BranchNode } from '@/components/WikiTreeBranch.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
+import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
 import { useWikiTreeContextMenu } from '@/composables/wiki/useWikiTreeContextMenu';
 import type { TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
@@ -40,6 +41,9 @@ const {
   showRenamePage,
   renamePageTitle,
   submitRenamePage,
+  showSpaceQuota,
+  quotaSpaceId,
+  quotaSpaceName,
   showPublish,
   publishTargetSpaceId,
   publishVisibility,
@@ -778,6 +782,12 @@ function onHeadAdd(e: MouseEvent) {
         <SlButton :disabled="!renamePageTitle.trim()" @click="submitRenamePage">保存</SlButton>
       </template>
     </SlModal>
+
+    <SpaceQuotaDialog
+      v-model="showSpaceQuota"
+      :space-id="quotaSpaceId"
+      :space-name="quotaSpaceName"
+    />
 
     <SlModal v-model="showPublish" title="发布到空间" width="420px">
       <p class="wiki-tree__publish-hint">将文档从个人空间移动到所选共享空间，并设置可见性。</p>

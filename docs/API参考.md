@@ -51,6 +51,8 @@
 |------|------|------|
 | GET | `/api/spaces` | 空间列表 |
 | POST | `/api/spaces` | 创建空间 |
+| GET | `/api/spaces/:id/documents` | **知识库文档列表**（含子空间）：排序 / 筛选 / 搜索，见 4.2 |
+| GET/PUT/DELETE | `/api/spaces/:id/quota` | **空间配额**（文档数 / 存储上限），见 4.4 |
 | GET | `/api/pages` | 可访问页面列表 |
 | GET | `/api/pages/:id` | 页面详情（**正式版**） |
 | POST | `/api/pages` | 新建页面 |
@@ -59,6 +61,10 @@
 | GET | `/api/pages/search?q=` | 全文搜索 |
 | GET | `/api/pages/hot` | 热榜 |
 | GET | `/api/pages/recent` | 最近阅读 |
+| GET | `/api/pages/favorites` | 我的收藏（置顶优先） |
+| POST | `/api/pages/:id/favorite` | 收藏文档（body：`pinned` 可选） |
+| PATCH | `/api/pages/:id/favorite` | 置顶 / 取消置顶（body：`pinned`） |
+| DELETE | `/api/pages/:id/favorite` | 取消收藏 |
 | POST | `/api/pages/:id/view` | 记录浏览 |
 | POST | `/api/pages/:id/publish-to-space` | 发布到其他空间 |
 
@@ -90,6 +96,70 @@
 ```
 
 用户组角色为 `owner/admin/member`；额外空间授权为 `viewer/editor`。权限以后端判断为准，前端隐藏按钮不作为安全措施。
+
+### 4.2 文档收藏与置顶
+
+收藏是**用户维度**的数据，与文档权限解耦：只要当前用户可见该文档就能收藏；失去可见权限后该条目不再出现在列表（记录保留，权限恢复后自动回来）。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/pages/favorites` | 我的收藏：置顶在前，其余按收藏时间倒序；返回 `{ favorites: [{ record, page, space }] }` |
+| POST | `/api/pages/:pageId/favorite` | 收藏；body `{ "pinned": true }` 可同时置顶；重复调用幂等 |
+| PATCH | `/api/pages/:pageId/favorite` | 置顶开关；body `{ "pinned": true }` / `{ "pinned": false }`；未收藏时 404 |
+| DELETE | `/api/pages/:pageId/favorite` | 取消收藏（幂等） |
+
+`record` 结构：`{ pageId, spaceId, pinned, favoritedAt, pinnedAt }`。
+
+### 4.3 知识库文档列表（排序 / 筛选 / 搜索）
+
+`GET /api/spaces/:spaceId/documents`：返回该空间**及其全部后代子空间**的文档（仅元数据，不含正文），
+按当前用户权限过滤（子空间内的文档按其所属空间判权）。
+
+| 参数 | 取值 | 说明 |
+|------|------|------|
+| `sort` | `recent`（默认）\| `updated` \| `size` \| `title` | 最近访问（未读的沉底，同档按最近更新）/ 最近更新 / 文件大小（正文 UTF-8 字节数）/ 标题 |
+| `published` | `all`（默认）\| `published` \| `draft` | 发布状态（`published` 为空的历史数据视为已发布） |
+| `favorited` | `all`（默认）\| `yes` \| `no` | 是否已收藏（当前用户维度） |
+| `q` | 关键词 | 同时匹配**文档标题**与**作者名**（不区分大小写） |
+| `limit` / `offset` | 默认 20 / 最大 100 | 分页 |
+
+响应：`{ spaceId, sort, published, favorited, q, total, limit, offset, hasMore, truncated, documents }`，
+`documents[]` 每项为 `{ id, spaceId, spaceName, parentId, title, editorId, editorName, updatedAt, published, collabMode, sizeBytes, lastViewedAt, favorited, pinned }`。
+
+- `lastViewedAt` 为**当前用户**最近一次打开该文档的时间，空串表示未访问过。
+- `truncated=true` 表示文档数超过单次扫描上限（5000 篇），列表只覆盖扫描到的部分，需用筛选/搜索缩小范围。
+- 前端知识库页（`SpaceView` / `SpaceCatalogView`）的「文档」区即调用此接口（[SpaceDocumentList.vue](../apps/iwiki-web/src/components/SpaceDocumentList.vue)）。
+
+### 4.4 空间配额（限制文档数与存储）
+
+给空间设置配额后，**写入该空间及其全部后代子空间**的文档都要先过配额校验（根知识库的配额覆盖整棵子树）。
+配额由空间管理者或平台管理员设置（与「重命名空间」同一权限）。
+前端入口：知识库页右上角「空间配额」按钮，或侧栏中对该空间 / 知识库右键 →「空间配额…」（无权限时不显示）。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/spaces/:spaceId/quota` | 读取配额 + 用量，返回 `{ spaceId, limits, usage, inherited }` |
+| PUT | `/api/spaces/:spaceId/quota` | 设置配额；body `{ "maxPages": 200, "maxBytes": 104857600 }`，`null`/留空表示该项不限，两项都为空等于取消 |
+| DELETE | `/api/spaces/:spaceId/quota` | 取消配额（回到不限） |
+
+- `limits`：`{ maxPages, maxBytes }`，`null` = 不限；`maxBytes` 为**正文 UTF-8 字节数**合计。
+- `usage`：本级 + 全部后代子空间的合计（篇数 / 字节）。
+- `inherited`：祖先空间上仍生效的配额（含各自用量），用于前端提示「上级配额」。
+
+**校验点**（超限返回 403 并附可读原因，例如
+`空间「根知识库」文档数配额不足：已用 2/2 篇，本次操作还需 1 篇`）：
+
+| 写入路径 | 计入 |
+|----------|------|
+| `POST /api/pages` 新建文档 | 1 篇 + 正文字节 |
+| `PATCH /api/pages/:id/move` 跨空间移动 | 目标空间 1 篇 + 正文字节 |
+| `PUT /api/pages/:id` 保存 | 正文增量字节 |
+| `POST /api/pages/:id/draft/publish` 发布云草稿 | 正文增量字节 |
+| `POST /api/wiki/page/:id/save` 协作保存 | 正文增量字节（按提交正文估算） |
+| `POST /api/wiki/page/:id/resolve-conflict` 解决冲突 | 正文增量字节 |
+| CodeWiki 成页（后台任务） | 每篇 1 篇 + 正文字节；超限时任务失败并返回配额原因 |
+
+> 说明：删除文档、把正文改小不受影响；「移动整棵子空间」（`POST /api/spaces/:id/move`）暂不做预校验。
 
 ---
 
@@ -276,6 +346,18 @@ GET /api/wiki/page/:pageId/draft
 | DELETE | `/api/admin/pages/:id` | 删除页面 |
 | POST | `/api/admin/spaces` | 创建空间 |
 | PUT/DELETE | `/api/admin/spaces/:id` | 空间管理 |
+| GET | `/api/admin/audit-logs` | **操作审计日志**：按 `userId` / `action` / `q` / `from` / `to` / `page` / `pageSize` 筛选，返回 `{ logs, total, page, pageSize, actions, users }` |
+
+### 9.1 操作审计
+
+后端在 `/api` 上挂了审计中间件：凡写操作（`POST/PUT/PATCH/DELETE`）在响应结束时落库一条记录，字段为
+`{ id, userId, userName, method, path, action, targetType, targetId, status, ip, detail, durationMs, createdAt }`。
+
+- **记录时机**：响应 `finish` 之后写入，因此能拿到鉴权中间件解析出的用户与最终状态码（登录失败的尝试也会被记下）。
+- **动作名**：按路由映射成中文可读动作（新建文档 / 更新文档 / 删除文档 / 发布到空间 / 收藏文档 / 调整文档权限 / 登录…）；未登记的新写接口统一记为「其他写操作」，不会漏审。
+- **不入库**：浏览打点 `POST /api/pages/:id/view`、正文预取 `/api/pages/batch-content`、云草稿自动暂存、AI 问答 `/api/ai/*`、通知已读 `/api/notifications/*`。
+- **脱敏**：请求体里字段名含 `secret/password/token/key/credential` 的值一律记为 `<已隐藏>`；其余字段只记标题、名称、空间 id、可见性等白名单值，正文等大字段只记字段名与类型。
+- **容量**：最多保留最近 20000 条，超出后按时间淘汰最旧的（每 200 次写入检查一次）。
 
 ---
 

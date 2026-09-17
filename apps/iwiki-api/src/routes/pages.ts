@@ -35,6 +35,7 @@ import { deleteOwnPage, publishPageToSpace } from '../services/page-publish.js';
 import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { indexPageAsync } from '../services/rag-index.js';
 import { setPublished } from '../services/page-state.js';
+import { ensureSpaceQuota } from '../services/space-quota.js';
 import {
   normalizeMarkdownContent,
   parseEditorMode,
@@ -561,6 +562,142 @@ router.get('/:pageId/meta', authMiddleware, (req, res) => {
   });
 });
 
+/* ---------------- 文档收藏 / 置顶（按用户维度，与文档权限解耦） ---------------- */
+
+/** 收藏动作前的统一校验：文档存在且当前用户可见；返回 null 表示不可操作 */
+function viewablePageForFavorite(user: { id: string; role: string }, pageId: string) {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) return null;
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) return null;
+  const granted = getGrantedPageIds(user.id);
+  if (!canViewPage(page, mapSpace(spaceRow), user.id, granted, user.role)) return null;
+  return page;
+}
+
+/** 我的收藏：置顶优先，其次按收藏时间倒序；权限变化后自动从列表消失 */
+router.get('/favorites', authMiddleware, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT page_id, space_id, pinned, favorited_at, pinned_at
+       FROM page_favorites
+       WHERE user_id = ?
+       ORDER BY pinned DESC, COALESCE(pinned_at, favorited_at) DESC, favorited_at DESC`
+    )
+    .all(req.user!.id) as {
+    page_id: string;
+    space_id: string;
+    pinned: number;
+    favorited_at: string;
+    pinned_at: string | null;
+  }[];
+
+  // 与「最近阅读」一致：批量装配权限数据，正文在 SQL 层截断，避免整篇正文进内存
+  const ctx = buildAccessContext(req.user!);
+  const pageIds = [...new Set(rows.map((r) => r.page_id))];
+  const byId = new Map<string, Parameters<typeof mapPageForList>[0]>();
+  if (pageIds.length) {
+    const placeholders = pageIds.map(() => '?').join(',');
+    const pageRows = db
+      .prepare(
+        `SELECT id, space_id, parent_id, title, substr(content, 1, 800) AS content,
+                visibility, editor_id, view_count, updated_at, editor_mode, published
+         FROM pages WHERE id IN (${placeholders})`
+      )
+      .all(...pageIds) as Parameters<typeof mapPageForList>[0][];
+    for (const row of pageRows) byId.set(row.id, row);
+  }
+
+  const favorites = rows
+    .map((r) => {
+      const row = byId.get(r.page_id);
+      if (!row) return null;
+      const page = mapPageForList(row, ctx);
+      const space = ctx.spaceMap.get(page.spaceId);
+      if (!space) return null;
+      if (!canViewPageInContext(page, space, ctx)) return null;
+      return {
+        record: {
+          pageId: r.page_id,
+          spaceId: r.space_id,
+          pinned: Boolean(r.pinned),
+          favoritedAt: r.favorited_at,
+          pinnedAt: r.pinned_at ?? null,
+        },
+        page,
+        space,
+      };
+    })
+    .filter(Boolean);
+
+  res.json({ favorites });
+});
+
+/** 收藏文档（已收藏时幂等，可顺带指定是否置顶） */
+router.post('/:pageId/favorite', authMiddleware, (req, res) => {
+  const page = viewablePageForFavorite(req.user!, req.params.pageId);
+  if (!page) {
+    res.status(404).json({ error: '文档不存在或无权访问' });
+    return;
+  }
+  const pinned = req.body?.pinned === true;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO page_favorites (user_id, page_id, space_id, pinned, favorited_at, pinned_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, page_id) DO UPDATE SET
+       pinned = excluded.pinned,
+       pinned_at = CASE WHEN excluded.pinned = 1 THEN excluded.pinned_at ELSE NULL END`
+  ).run(req.user!.id, page.id, page.spaceId, pinned ? 1 : 0, now, pinned ? now : null);
+  res.json({
+    ok: true,
+    favorite: {
+      pageId: page.id,
+      spaceId: page.spaceId,
+      pinned,
+      favoritedAt: now,
+      pinnedAt: pinned ? now : null,
+    },
+  });
+});
+
+/** 置顶 / 取消置顶（仅对已收藏的文档生效） */
+router.patch('/:pageId/favorite', authMiddleware, (req, res) => {
+  const page = viewablePageForFavorite(req.user!, req.params.pageId);
+  if (!page) {
+    res.status(404).json({ error: '文档不存在或无权访问' });
+    return;
+  }
+  const pinned = req.body?.pinned === true;
+  const pinnedAt = pinned ? new Date().toISOString() : null;
+  const info = db
+    .prepare(
+      `UPDATE page_favorites SET pinned = ?, pinned_at = ?
+       WHERE user_id = ? AND page_id = ?`
+    )
+    .run(pinned ? 1 : 0, pinnedAt, req.user!.id, page.id);
+  if (!info.changes) {
+    res.status(404).json({ error: '尚未收藏该文档' });
+    return;
+  }
+  res.json({
+    ok: true,
+    favorite: { pageId: page.id, spaceId: page.spaceId, pinned, pinnedAt },
+  });
+});
+
+/** 取消收藏（未收藏时同样返回 ok，幂等） */
+router.delete('/:pageId/favorite', authMiddleware, (req, res) => {
+  db.prepare('DELETE FROM page_favorites WHERE user_id = ? AND page_id = ?').run(
+    req.user!.id,
+    req.params.pageId
+  );
+  res.json({ ok: true });
+});
+
 router.get('/:pageId', authMiddleware, (req, res) => {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
     | Parameters<typeof mapPage>[0]
@@ -709,6 +846,15 @@ router.post('/', authMiddleware, (req, res) => {
   const normalizedContent = normalizeMarkdownContent(rawContent);
   const mode = resolveCreateEditorMode(editorMode, normalizedContent);
   const collab = collabMode === 'normal' ? 'normal' : 'collab';
+  // 空间配额：新增文档占用 1 篇 + 正文字节数（含祖先空间配额）
+  if (
+    !ensureSpaceQuota(res, spaceId, {
+      pages: 1,
+      bytes: Buffer.byteLength(normalizedContent, 'utf8'),
+    })
+  ) {
+    return;
+  }
   const id = `page-${nanoid(8)}`;
   const now = new Date().toISOString().slice(0, 10);
   // 新建即落库，但 published=0：这是创建者的「未发布草稿」，他人不可见；
@@ -819,6 +965,12 @@ router.put('/:pageId', authMiddleware, (req, res) => {
       ? normalizeMarkdownContent(typeof content === 'string' ? content : '')
       : page.content;
   const mode = parseEditorMode(editorMode) ?? page.editorMode ?? 'rich';
+  // 空间配额：只校验「增量字节」，改小正文不受影响（含祖先空间配额）
+  const sizeDelta = Math.max(
+    0,
+    Buffer.byteLength(nextContent, 'utf8') - Buffer.byteLength(page.content, 'utf8')
+  );
+  if (!ensureSpaceQuota(res, page.spaceId, { bytes: sizeDelta })) return;
   // PUT 是「正式保存」：无论之前是不是未发布草稿，保存即发布（published=1）
   db.prepare(`
     UPDATE pages SET title = ?, content = ?, visibility = ?, updated_at = ?, editor_mode = ?, published = 1
@@ -927,6 +1079,15 @@ router.patch('/:pageId/move', authMiddleware, (req, res) => {
     }
     if (!canCreateInSpace(mapSpace(targetSpaceRow), req.user!.id)) {
       res.status(403).json({ error: '无权在目标空间创建文档' });
+      return;
+    }
+    // 跨空间移动相当于在目标空间新增一篇（含祖先空间配额）
+    if (
+      !ensureSpaceQuota(res, nextSpaceId, {
+        pages: 1,
+        bytes: Buffer.byteLength(page.content, 'utf8'),
+      })
+    ) {
       return;
     }
   }

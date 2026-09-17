@@ -34,6 +34,7 @@ import { backfillCodeWikiSubSpaces } from './services/code-wiki.js';
 import { startCodeWikiWorker } from './services/code-wiki-queue.js';
 import { getUploadDir } from './services/upload-store.js';
 import { apiConcurrencyMiddleware } from './services/api-concurrency.js';
+import { auditMiddleware } from './middleware/audit.js';
 import { WebSocketServerManager } from './websocket-server-new.js';
 import { setupCollabServer } from './collab/yjs-server.js';
 
@@ -87,6 +88,8 @@ app.get('/api/health', (_req, res) => {
 
 // 应用API并发控制中间件
 app.use('/api', apiConcurrencyMiddleware);
+// 操作审计：记录所有写操作（响应结束时落库，拿到用户与状态码）
+app.use('/api', auditMiddleware);
 
 // 设置路由
 app.use('/api/auth', authRoutes);

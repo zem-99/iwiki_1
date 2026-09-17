@@ -1,5 +1,7 @@
 import { Router } from 'express';
+import { db } from '../db/init.js';
 import { authMiddleware } from '../middleware/auth.js';
+import { ensureSpaceQuota } from '../services/space-quota.js';
 import {
   getConflictDraft,
   getPageEditInfo,
@@ -54,6 +56,19 @@ router.post('/:pageId/save', authMiddleware, async (req, res) => {
       return;
     }
 
+    // 空间配额：按「本次提交正文 vs 当前正文」的增量估算（三路合并结果可能略有出入）
+    const currentRow = db
+      .prepare('SELECT space_id, content FROM pages WHERE id = ?')
+      .get(req.params.pageId) as { space_id: string; content: string } | undefined;
+    if (currentRow) {
+      const sizeDelta = Math.max(
+        0,
+        Buffer.byteLength(body.draftContent, 'utf8') -
+          Buffer.byteLength(currentRow.content, 'utf8')
+      );
+      if (!ensureSpaceQuota(res, currentRow.space_id, { bytes: sizeDelta })) return;
+    }
+
     const result = await savePageWithMerge({
       pageId: req.params.pageId,
       userId: req.user!.id,
@@ -97,6 +112,18 @@ router.post('/:pageId/resolve-conflict', authMiddleware, async (req, res) => {
     if (typeof body.finalContent !== 'string') {
       res.status(400).json({ code: 400, msg: '缺少 finalContent' });
       return;
+    }
+
+    // 空间配额：解决冲突同样会写入正文，按增量字节校验
+    const conflictRow = db
+      .prepare('SELECT space_id, content FROM pages WHERE id = ?')
+      .get(req.params.pageId) as { space_id: string; content: string } | undefined;
+    if (conflictRow) {
+      const sizeDelta = Math.max(
+        0,
+        Buffer.byteLength(body.finalContent, 'utf8') - Buffer.byteLength(conflictRow.content, 'utf8')
+      );
+      if (!ensureSpaceQuota(res, conflictRow.space_id, { bytes: sizeDelta })) return;
     }
 
     const result = await resolveConflictSave(

@@ -148,6 +148,8 @@ router.post('/oauth/callback', async (req, res) => {
     const token = await exchangeCodeForToken(code, appSecret);
     const profile = await fetchOAuthUserInfo(token.access_token);
     const user = upsertOAuthUser(profile);
+    // 交给审计中间件：登录接口本身没有 req.user，这里补上「谁登录了」
+    res.locals.auditUser = { id: user.id, name: user.name };
     res.json({ token: user.id, user: mapUser(user) });
   } catch (e) {
     res.status(401).json({ error: e instanceof Error ? e.message : 'OAuth 登录失败' });

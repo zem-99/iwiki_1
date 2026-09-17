@@ -338,6 +338,137 @@ export const api = {
     }>('/pages/recent');
   },
 
+  /** 我的收藏文档（置顶优先，服务端已按权限过滤） */
+  getFavorites() {
+    return request<{
+      favorites: {
+        record: {
+          pageId: string;
+          spaceId: string;
+          pinned: boolean;
+          favoritedAt: string;
+          pinnedAt: string | null;
+        };
+        page: import('@/stores/wiki').WikiPage;
+        space: import('@/stores/wiki').WikiSpace;
+      }[];
+    }>('/pages/favorites');
+  },
+
+  addFavorite(pageId: string, pinned = false) {
+    return request<{
+      ok: boolean;
+      favorite: {
+        pageId: string;
+        spaceId: string;
+        pinned: boolean;
+        favoritedAt: string;
+        pinnedAt: string | null;
+      };
+    }>(`/pages/${encodeURIComponent(pageId)}/favorite`, {
+      method: 'POST',
+      body: JSON.stringify({ pinned }),
+    });
+  },
+
+  setFavoritePinned(pageId: string, pinned: boolean) {
+    return request<{
+      ok: boolean;
+      favorite: {
+        pageId: string;
+        spaceId: string;
+        pinned: boolean;
+        pinnedAt: string | null;
+      };
+    }>(
+      `/pages/${encodeURIComponent(pageId)}/favorite`,
+      { method: 'PATCH', body: JSON.stringify({ pinned }) }
+    );
+  },
+
+  removeFavorite(pageId: string) {
+    return request<{ ok: boolean }>(`/pages/${encodeURIComponent(pageId)}/favorite`, {
+      method: 'DELETE',
+    });
+  },
+
+  /** 知识库文档列表（含子空间文档）：排序 / 筛选 / 搜索，仅元数据 */
+  listSpaceDocuments(
+    spaceId: string,
+    params?: {
+      sort?: import('@/types/document-list').SpaceDocumentSort;
+      published?: import('@/types/document-list').SpaceDocumentPublished;
+      favorited?: import('@/types/document-list').SpaceDocumentFavorited;
+      q?: string;
+      limit?: number;
+      offset?: number;
+    }
+  ) {
+    const qs = new URLSearchParams();
+    if (params?.sort) qs.set('sort', params.sort);
+    if (params?.published) qs.set('published', params.published);
+    if (params?.favorited) qs.set('favorited', params.favorited);
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.limit) qs.set('limit', String(params.limit));
+    if (params?.offset) qs.set('offset', String(params.offset));
+    const s = qs.toString();
+    return request<import('@/types/document-list').SpaceDocumentPage>(
+      `/spaces/${encodeURIComponent(spaceId)}/documents${s ? `?${s}` : ''}`
+    );
+  },
+
+  /** 空间配额（含本级与子空间用量、祖先配额） */
+  getSpaceQuota(spaceId: string) {
+    return request<import('@/types/space-quota').SpaceQuotaInfo>(
+      `/spaces/${encodeURIComponent(spaceId)}/quota`
+    );
+  },
+
+  /** 设置空间配额；maxPages / maxBytes 传 null 表示该项不限 */
+  setSpaceQuota(spaceId: string, body: { maxPages: number | null; maxBytes: number | null }) {
+    return request<import('@/types/space-quota').SpaceQuotaInfo>(
+      `/spaces/${encodeURIComponent(spaceId)}/quota`,
+      { method: 'PUT', body: JSON.stringify(body) }
+    );
+  },
+
+  /** 取消空间配额（回到不限） */
+  clearSpaceQuota(spaceId: string) {
+    return request<import('@/types/space-quota').SpaceQuotaInfo>(
+      `/spaces/${encodeURIComponent(spaceId)}/quota`,
+      { method: 'DELETE' }
+    );
+  },
+
+  /** 操作审计日志（平台管理员）：支持按操作人 / 动作 / 关键词 / 时间范围筛选 */
+  getAuditLogs(params?: {
+    userId?: string;
+    action?: string;
+    q?: string;
+    from?: string;
+    to?: string;
+    page?: number;
+    pageSize?: number;
+  }) {
+    const qs = new URLSearchParams();
+    if (params?.userId) qs.set('userId', params.userId);
+    if (params?.action) qs.set('action', params.action);
+    if (params?.q?.trim()) qs.set('q', params.q.trim());
+    if (params?.from) qs.set('from', params.from);
+    if (params?.to) qs.set('to', params.to);
+    if (params?.page) qs.set('page', String(params.page));
+    if (params?.pageSize) qs.set('pageSize', String(params.pageSize));
+    const s = qs.toString();
+    return request<{
+      logs: import('@/types/audit').AuditLog[];
+      total: number;
+      page: number;
+      pageSize: number;
+      actions: import('@/types/audit').AuditActionOption[];
+      users: import('@/types/audit').AuditUserOption[];
+    }>(`/admin/audit-logs${s ? `?${s}` : ''}`);
+  },
+
   listTeams() {
     return request<{ teams: WikiTeam[] }>('/teams');
   },

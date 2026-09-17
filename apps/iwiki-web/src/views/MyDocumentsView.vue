@@ -2,12 +2,14 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
+import { useFavoriteStore, type FavoriteEntry } from '@/stores/wiki/useFavoriteStore';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import { onCatalogChange } from '@/services/websocket-client';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
 
 const wiki = useWikiStore();
+const favoriteStore = useFavoriteStore();
 const router = useRouter();
 const { startNewDocument, starting } = useStartNewDocument();
 const loading = ref(false);
@@ -30,6 +32,25 @@ const pagedDocuments = computed(() =>
 );
 
 const recentDocuments = computed(() => documents.value.slice(0, 6));
+
+/** 我的收藏：置顶的排在最前（store 内已按服务端规则排序） */
+const favoriteEntries = computed(() => favoriteStore.favorites);
+
+async function toggleFavoritePin(entry: FavoriteEntry) {
+  try {
+    await favoriteStore.setPinned(entry.page, entry.space, !entry.record.pinned);
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '操作失败');
+  }
+}
+
+async function removeFavorite(entry: FavoriteEntry) {
+  try {
+    await favoriteStore.unfavorite(entry.page.id);
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '取消收藏失败');
+  }
+}
 
 function spaceLabel(spaceId: string) {
   const space = wiki.getSpace(spaceId);
@@ -54,6 +75,18 @@ function onPageContextMenu(e: MouseEvent, page: { id: string; spaceId: string; t
   e.preventDefault();
   e.stopPropagation();
   const items: TreeContextMenuItem[] = [{ id: 'open-page', label: '打开' }];
+  // 收藏 / 置顶与文档权限无关，只要看得见就能收藏
+  const favorited = favoriteStore.isFavorited(p.id);
+  items.push(
+    favorited ? { id: 'unfavorite-page', label: '取消收藏' } : { id: 'favorite-page', label: '收藏' }
+  );
+  if (favorited) {
+    items.push(
+      favoriteStore.isPinned(p.id)
+        ? { id: 'unpin-page', label: '取消置顶' }
+        : { id: 'pin-page', label: '置顶' }
+    );
+  }
   if (wiki.canDeletePage(p)) {
     items.push({ id: 'delete-page', label: '删除', danger: true, dividerBefore: true });
   }
@@ -74,6 +107,24 @@ async function handleCtxSelect(id: string) {
   if (!target) return;
   if (id === 'open-page') {
     openPage(target.spaceId, target.id);
+    return;
+  }
+  if (
+    id === 'favorite-page' ||
+    id === 'unfavorite-page' ||
+    id === 'pin-page' ||
+    id === 'unpin-page'
+  ) {
+    const page = wiki.getPage(target.id);
+    const space = page ? wiki.getSpace(page.spaceId) : undefined;
+    if (!page || !space) return;
+    try {
+      if (id === 'favorite-page') await favoriteStore.favorite(page, space);
+      else if (id === 'unfavorite-page') await favoriteStore.unfavorite(page.id);
+      else await favoriteStore.setPinned(page, space, id === 'pin-page');
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '操作失败');
+    }
     return;
   }
   if (id === 'delete-page') {
@@ -97,6 +148,8 @@ async function createDocument(mode: 'rich' | 'markdown') {
 }
 
 onMounted(async () => {
+  // 收藏已由 bootstrap 拉过一次；这里只做兜底（未加载时才发请求）
+  void favoriteStore.refreshFavorites();
   const space = personalSpace.value;
   if (!space) return;
   loading.value = true;
@@ -147,6 +200,43 @@ onBeforeUnmount(() => {
       <p v-if="loading" class="my-docs__loading">正在加载个人文档…</p>
 
       <template v-else-if="personalSpace">
+        <section v-if="favoriteEntries.length" class="my-docs__section">
+          <div class="my-docs__section-head">
+            <h2 class="iwiki-section-label">我的收藏</h2>
+            <span class="my-docs__count">{{ favoriteEntries.length }} 篇</span>
+          </div>
+          <ul class="my-docs__fav-list iwiki-surface">
+            <li v-for="entry in favoriteEntries" :key="entry.page.id" class="my-docs__fav-row">
+              <button
+                type="button"
+                class="my-docs__fav-main"
+                @click="openPage(entry.page.spaceId, entry.page.id)"
+                @contextmenu="onPageContextMenu($event, { id: entry.page.id, spaceId: entry.page.spaceId, title: entry.page.title || '无标题文档' })"
+              >
+                <span class="my-docs__doc-icon" aria-hidden="true">▤</span>
+                <span class="my-docs__row-main">
+                  <strong>
+                    {{ entry.page.title || '无标题文档' }}
+                    <span v-if="entry.record.pinned" class="my-docs__fav-tag">已置顶</span>
+                  </strong>
+                  <small>{{ entry.space.name || spaceLabel(entry.page.spaceId) }}</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                class="my-docs__fav-btn"
+                :aria-pressed="entry.record.pinned"
+                @click="toggleFavoritePin(entry)"
+              >
+                {{ entry.record.pinned ? '取消置顶' : '置顶' }}
+              </button>
+              <button type="button" class="my-docs__fav-btn" @click="removeFavorite(entry)">
+                取消收藏
+              </button>
+            </li>
+          </ul>
+        </section>
+
         <section v-if="recentDocuments.length" class="my-docs__section">
           <h2 class="iwiki-section-label">最近编辑</h2>
           <div class="my-docs__recent-grid">
@@ -349,6 +439,56 @@ onBeforeUnmount(() => {
   color: var(--iwiki-muted-fg);
 }
 .my-docs__mode { text-align: center; }
+.my-docs__fav-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+}
+.my-docs__fav-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 0.5rem;
+  padding-right: 0.875rem;
+  border-bottom: 1px solid var(--iwiki-border-subtle);
+}
+.my-docs__fav-row:last-child { border-bottom: 0; }
+.my-docs__fav-main {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 0.35rem 0.65rem;
+  align-items: center;
+  padding: 0.75rem 1rem;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.my-docs__fav-main:hover strong { color: var(--iwiki-primary); }
+.my-docs__fav-tag {
+  margin-left: 0.35rem;
+  padding: 0.05rem 0.35rem;
+  border: 1px solid var(--iwiki-primary-border);
+  border-radius: 999px;
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--iwiki-primary);
+}
+.my-docs__fav-btn {
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  background: var(--iwiki-card);
+  color: var(--iwiki-muted-fg);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.my-docs__fav-btn:hover {
+  border-color: var(--iwiki-primary-border);
+  color: var(--iwiki-primary);
+}
 .my-docs__pager {
   display: flex;
   justify-content: flex-end;

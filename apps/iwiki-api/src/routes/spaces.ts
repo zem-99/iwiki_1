@@ -32,11 +32,16 @@ import {
   invalidateCatalogAfterMove,
   rootOfSpace,
 } from '../services/space-tree.js';
+import { getSpaceQuotaInfo, setSpaceQuota } from '../services/space-quota.js';
 import type { SpaceMemberAccess, Visibility } from '../types.js';
 
 const router = Router();
 const DEFAULT_CATALOG_LIMIT = 12;
 const MAX_CATALOG_LIMIT = 100;
+const DEFAULT_DOC_LIST_LIMIT = 20;
+const MAX_DOC_LIST_LIMIT = 100;
+/** 单次最多扫描的文档行数：超大知识库下避免把整库元数据读进内存 */
+const MAX_DOC_SCAN = 5000;
 
 router.get('/', authMiddleware, (req, res) => {
   const rows = db.prepare('SELECT * FROM spaces ORDER BY updated_at DESC').all() as Parameters<
@@ -150,6 +155,231 @@ router.get('/:spaceId/catalog', authMiddleware, (req, res) => {
     offset,
     hasMore,
   });
+});
+
+type DocListSort = 'recent' | 'updated' | 'size' | 'title';
+type DocListPublished = 'all' | 'published' | 'draft';
+type DocListFavorited = 'all' | 'yes' | 'no';
+
+/**
+ * 知识库文档列表（含全部后代子空间，仅元数据无正文）：排序 / 筛选 / 搜索。
+ * - sort=recent（最近一次访问，未读的排最后，同档按最近更新）/ updated / size（正文 UTF-8 字节数）/ title
+ * - published=all|published|draft；favorited=all|yes|no（收藏为当前用户维度）
+ * - q：同时匹配文档标题与作者名
+ */
+router.get('/:spaceId/documents', authMiddleware, (req, res) => {
+  const spaceRow = getSpaceRow(req.params.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  const userId = req.user!.id;
+  if (!canViewSpace(space, userId)) {
+    res.status(403).json({ error: '无权查看该空间' });
+    return;
+  }
+
+  const pick = <T extends string>(value: unknown, allowed: readonly T[], fallback: T): T =>
+    allowed.includes(String(value) as T) ? (String(value) as T) : fallback;
+
+  const sort = pick(req.query.sort, ['recent', 'updated', 'size', 'title'] as const, 'recent');
+  const published = pick(req.query.published, ['all', 'published', 'draft'] as const, 'all');
+  const favorited = pick(req.query.favorited, ['all', 'yes', 'no'] as const, 'all');
+  const q = String(req.query.q ?? '').trim().toLowerCase();
+  const limitRaw = Number(req.query.limit ?? DEFAULT_DOC_LIST_LIMIT);
+  const offsetRaw = Number(req.query.offset ?? 0);
+  const limit = Number.isFinite(limitRaw)
+    ? Math.min(MAX_DOC_LIST_LIMIT, Math.max(1, Math.floor(limitRaw)))
+    : DEFAULT_DOC_LIST_LIMIT;
+  const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.floor(offsetRaw)) : 0;
+
+  // 可见子空间（含自身）：既限定查询范围，也用于逐篇按所属空间判权
+  const spaceRows = db.prepare('SELECT * FROM spaces').all() as Parameters<typeof mapSpace>[0][];
+  const visibleByParent = new Map<string, ReturnType<typeof mapSpace>[]>();
+  for (const row of spaceRows) {
+    const s = mapSpace(row);
+    if (!canViewSpace(s, userId)) continue;
+    const key = s.parentId ?? '';
+    const list = visibleByParent.get(key) ?? [];
+    list.push(s);
+    visibleByParent.set(key, list);
+  }
+  const subtree: ReturnType<typeof mapSpace>[] = [space];
+  const collect = (parentId: string) => {
+    for (const s of visibleByParent.get(parentId) ?? []) {
+      subtree.push(s);
+      collect(s.id);
+    }
+  };
+  collect(space.id);
+  const spaceById = new Map(subtree.map((s) => [s.id, s] as const));
+
+  type DocRow = Parameters<typeof mapPageTreeMeta>[0] & {
+    size_bytes: number | null;
+    last_viewed_at: string | null;
+    pinned: number | null;
+  };
+
+  // 子空间可能很多，IN (...) 的占位符数量有上限，分批查询并按扫描上限提前收手
+  const rows: DocRow[] = [];
+  for (let i = 0; i < subtree.length && rows.length <= MAX_DOC_SCAN; i += 400) {
+    const ids = subtree.slice(i, i + 400).map((s) => s.id);
+    const remaining = MAX_DOC_SCAN + 1 - rows.length;
+    const chunkRows = db
+      .prepare(
+        `SELECT p.id, p.space_id, p.parent_id, p.title, p.editor_id, p.visibility, p.updated_at,
+                p.editor_mode, p.published, p.collab_mode,
+                length(CAST(p.content AS BLOB)) AS size_bytes,
+                pv.viewed_at AS last_viewed_at,
+                pf.pinned AS pinned
+         FROM pages p
+         LEFT JOIN page_views pv ON pv.page_id = p.id AND pv.user_id = ?
+         LEFT JOIN page_favorites pf ON pf.page_id = p.id AND pf.user_id = ?
+         WHERE p.space_id IN (${ids.map(() => '?').join(',')})
+         LIMIT ?`
+      )
+      .all(userId, userId, ...ids, remaining) as DocRow[];
+    rows.push(...chunkRows);
+  }
+
+  // 命中扫描上限时截断并告知前端，避免静默少数据
+  const truncated = rows.length > MAX_DOC_SCAN;
+  const scanRows = truncated ? rows.slice(0, MAX_DOC_SCAN) : rows;
+
+  const granted = getGrantedPageIds(userId);
+  // 只取本批文档的授权数据：不发全表读取，避免大库下整表进内存
+  const scannedPageIds = scanRows.map((r) => r.id);
+  const allowedByPage = getAllowedUserIdsByPage(scannedPageIds);
+  const teamsByPage = getAllowedPageTeamsByPage(scannedPageIds);
+  const userNames = getUserNameMap();
+
+  let docs = scanRows
+    .map((row) => ({
+      page: mapPageTreeMeta(
+        row,
+        allowedByPage.get(row.id) ?? [],
+        teamsByPage.get(row.id) ?? [],
+        userNames
+      ),
+      spaceName: spaceById.get(row.space_id)?.name ?? '',
+      sizeBytes: Number(row.size_bytes ?? 0),
+      lastViewedAt: row.last_viewed_at ?? '',
+      // pf 未命中时 pinned 为 null：据此区分「未收藏」与「收藏但未置顶」
+      favorited: row.pinned !== null,
+      pinned: Boolean(row.pinned),
+    }))
+    .filter((d) => canViewPage(d.page, spaceById.get(d.page.spaceId)!, userId, granted));
+
+  if (published === 'draft') docs = docs.filter((d) => d.page.published === false);
+  else if (published === 'published') docs = docs.filter((d) => d.page.published !== false);
+  if (favorited === 'yes') docs = docs.filter((d) => d.favorited);
+  else if (favorited === 'no') docs = docs.filter((d) => !d.favorited);
+  if (q) {
+    docs = docs.filter(
+      (d) =>
+        d.page.title.toLowerCase().includes(q) || (d.page.editor ?? '').toLowerCase().includes(q)
+    );
+  }
+
+  switch (sort) {
+    case 'size':
+      docs.sort((a, b) => b.sizeBytes - a.sizeBytes || a.page.title.localeCompare(b.page.title, 'zh'));
+      break;
+    case 'updated':
+      docs.sort((a, b) => b.page.updatedAt.localeCompare(a.page.updatedAt));
+      break;
+    case 'title':
+      docs.sort((a, b) => a.page.title.localeCompare(b.page.title, 'zh'));
+      break;
+    default:
+      // 最近访问：读过的时间倒序，没读过的沉底（用更新时间兜底排序）
+      docs.sort(
+        (a, b) =>
+          b.lastViewedAt.localeCompare(a.lastViewedAt) ||
+          b.page.updatedAt.localeCompare(a.page.updatedAt)
+      );
+  }
+
+  const total = docs.length;
+  const slice = docs.slice(offset, offset + limit);
+
+  res.json({
+    spaceId: space.id,
+    sort,
+    published,
+    favorited,
+    q,
+    total,
+    limit,
+    offset,
+    hasMore: offset + slice.length < total,
+    truncated,
+    documents: slice.map((d) => ({
+      id: d.page.id,
+      spaceId: d.page.spaceId,
+      spaceName: d.spaceName,
+      parentId: d.page.parentId,
+      title: d.page.title,
+      editorId: d.page.editorId,
+      editorName: d.page.editor,
+      updatedAt: d.page.updatedAt,
+      published: d.page.published !== false,
+      collabMode: d.page.collabMode,
+      sizeBytes: d.sizeBytes,
+      lastViewedAt: d.lastViewedAt,
+      favorited: d.favorited,
+      pinned: d.pinned,
+    })),
+  });
+});
+
+/** 读取空间配额（含本级用量与祖先配额）；空间管理者或平台管理员可见 */
+router.get('/:spaceId/quota', authMiddleware, (req, res) => {
+  const spaceRow = getSpaceRow(req.params.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canManageSpace(space, req.user!.id)) {
+    res.status(403).json({ error: '无权查看该空间配额' });
+    return;
+  }
+  res.json(getSpaceQuotaInfo(space.id));
+});
+
+/** 设置空间配额：留空 / null 表示不限，两项都为空等于取消配额 */
+router.put('/:spaceId/quota', authMiddleware, (req, res) => {
+  const spaceRow = getSpaceRow(req.params.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canManageSpace(space, req.user!.id)) {
+    res.status(403).json({ error: '无权设置该空间配额' });
+    return;
+  }
+  const { maxPages, maxBytes } = req.body as { maxPages?: unknown; maxBytes?: unknown };
+  const limits = setSpaceQuota(space.id, { maxPages, maxBytes }, req.user!.id);
+  res.json({ ...getSpaceQuotaInfo(space.id), limits });
+});
+
+/** 取消空间配额（回到不限） */
+router.delete('/:spaceId/quota', authMiddleware, (req, res) => {
+  const spaceRow = getSpaceRow(req.params.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canManageSpace(space, req.user!.id)) {
+    res.status(403).json({ error: '无权修改该空间配额' });
+    return;
+  }
+  setSpaceQuota(space.id, { maxPages: null, maxBytes: null }, req.user!.id);
+  res.json(getSpaceQuotaInfo(space.id));
 });
 
 /**
