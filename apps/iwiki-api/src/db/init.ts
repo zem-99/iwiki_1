@@ -130,6 +130,19 @@ export function initSchema() {
 
     CREATE INDEX IF NOT EXISTS idx_page_views_user ON page_views(user_id, viewed_at DESC);
 
+    CREATE TABLE IF NOT EXISTS page_favorites (
+      user_id TEXT NOT NULL REFERENCES users(id),
+      page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+      space_id TEXT NOT NULL,
+      pinned INTEGER NOT NULL DEFAULT 0,
+      favorited_at TEXT NOT NULL,
+      pinned_at TEXT,
+      PRIMARY KEY (user_id, page_id)
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_page_favorites_user
+      ON page_favorites(user_id, pinned DESC, favorited_at DESC);
+
     CREATE TABLE IF NOT EXISTS user_posts (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL REFERENCES users(id),
@@ -655,6 +668,7 @@ export function isSeeded(): boolean {
 export function resetDatabase() {
   db.exec('PRAGMA foreign_keys = OFF');
   const tables = [
+    'page_favorites',
     'page_views',
     'api_tokens',
     'email_action_tokens',

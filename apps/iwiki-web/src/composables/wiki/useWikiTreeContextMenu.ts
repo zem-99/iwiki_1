@@ -4,6 +4,7 @@ import { useWikiStore } from '@/stores/wiki';
 import type { PageVisibility } from '@/stores/wiki';
 import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
+import { useFavoriteStore } from '@/stores/wiki/useFavoriteStore';
 import type { TreeContextMenuItem, TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
 export function useWikiTreeContextMenu(options: {
@@ -12,6 +13,7 @@ export function useWikiTreeContextMenu(options: {
 } = {}) {
   const router = useRouter();
   const wiki = useWikiStore();
+  const favoriteStore = useFavoriteStore();
   const collabChoice = useCollabModeChoice();
   const { startNewDocument } = useStartNewDocument();
 
@@ -129,6 +131,21 @@ export function useWikiTreeContextMenu(options: {
 
       items.push({ id: 'open-page', label: '打开' });
 
+      // 收藏 / 置顶：两者解耦于文档权限，任何可见文档都能收进「我的收藏」
+      const favorited = favoriteStore.isFavorited(page.id);
+      items.push(
+        favorited
+          ? { id: 'unfavorite-page', label: '取消收藏' }
+          : { id: 'favorite-page', label: '收藏' }
+      );
+      if (favorited) {
+        items.push(
+          favoriteStore.isPinned(page.id)
+            ? { id: 'unpin-page', label: '取消置顶' }
+            : { id: 'pin-page', label: '置顶' }
+        );
+      }
+
       if (wiki.canEditPage(page)) {
         items.push({ id: 'create-sub-page-rich', label: '新建子文档', dividerBefore: true });
         items.push({ id: 'create-sub-page-md', label: '新建 Markdown 子文档' });
@@ -175,6 +192,27 @@ export function useWikiTreeContextMenu(options: {
 
   async function handleMenuSelect(id: string) {
     const t = target.value;
+
+    if (
+      t?.pageId &&
+      (id === 'favorite-page' ||
+        id === 'unfavorite-page' ||
+        id === 'pin-page' ||
+        id === 'unpin-page')
+    ) {
+      const page = wiki.getPage(t.pageId);
+      const space = page ? wiki.getSpace(page.spaceId) : undefined;
+      closeMenu();
+      if (!page || !space) return;
+      try {
+        if (id === 'favorite-page') await favoriteStore.favorite(page, space);
+        else if (id === 'unfavorite-page') await favoriteStore.unfavorite(page.id);
+        else await favoriteStore.setPinned(page, space, id === 'pin-page');
+      } catch (e) {
+        window.alert(e instanceof Error ? e.message : '操作失败');
+      }
+      return;
+    }
 
     if (id === 'publish-page' && t?.pageId) {
       publishPageId.value = t.pageId;

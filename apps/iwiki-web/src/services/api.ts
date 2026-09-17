@@ -338,6 +338,60 @@ export const api = {
     }>('/pages/recent');
   },
 
+  /** 我的收藏文档（置顶优先，服务端已按权限过滤） */
+  getFavorites() {
+    return request<{
+      favorites: {
+        record: {
+          pageId: string;
+          spaceId: string;
+          pinned: boolean;
+          favoritedAt: string;
+          pinnedAt: string | null;
+        };
+        page: import('@/stores/wiki').WikiPage;
+        space: import('@/stores/wiki').WikiSpace;
+      }[];
+    }>('/pages/favorites');
+  },
+
+  addFavorite(pageId: string, pinned = false) {
+    return request<{
+      ok: boolean;
+      favorite: {
+        pageId: string;
+        spaceId: string;
+        pinned: boolean;
+        favoritedAt: string;
+        pinnedAt: string | null;
+      };
+    }>(`/pages/${encodeURIComponent(pageId)}/favorite`, {
+      method: 'POST',
+      body: JSON.stringify({ pinned }),
+    });
+  },
+
+  setFavoritePinned(pageId: string, pinned: boolean) {
+    return request<{
+      ok: boolean;
+      favorite: {
+        pageId: string;
+        spaceId: string;
+        pinned: boolean;
+        pinnedAt: string | null;
+      };
+    }>(
+      `/pages/${encodeURIComponent(pageId)}/favorite`,
+      { method: 'PATCH', body: JSON.stringify({ pinned }) }
+    );
+  },
+
+  removeFavorite(pageId: string) {
+    return request<{ ok: boolean }>(`/pages/${encodeURIComponent(pageId)}/favorite`, {
+      method: 'DELETE',
+    });
+  },
+
   listTeams() {
     return request<{ teams: WikiTeam[] }>('/teams');
   },

@@ -10,6 +10,7 @@ import { normalizeAppRoute } from '@/config/app-base';
 import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import { findPageByTitleToken, titleTokenFromHref } from '@/utils/wiki-link';
+import { useFavoriteStore } from '@/stores/wiki/useFavoriteStore';
 
 const {
   wiki,
@@ -24,6 +25,32 @@ const {
   retryLoad,
   goSpaces,
 } = usePageReader();
+
+const favoriteStore = useFavoriteStore();
+const pageFavorited = computed(() => (page.value ? favoriteStore.isFavorited(page.value.id) : false));
+const pagePinned = computed(() => (page.value ? favoriteStore.isPinned(page.value.id) : false));
+
+async function onToggleFavorite() {
+  const p = page.value;
+  const s = space.value;
+  if (!p || !s) return;
+  try {
+    await favoriteStore.toggleFavorite(p, s);
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '操作失败');
+  }
+}
+
+async function onTogglePinned() {
+  const p = page.value;
+  const s = space.value;
+  if (!p || !s) return;
+  try {
+    await favoriteStore.togglePinned(p, s);
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '操作失败');
+  }
+}
 
 const retrying = ref(false);
 async function onRetryLoad() {
@@ -360,6 +387,27 @@ function formatReadTime(readAt: string): string {
               <SlTag>{{ wiki.visibilityLabel(page.visibility) }}</SlTag>
             </div>
           </div>
+          <div class="doc-article__fav">
+            <button
+              type="button"
+              class="doc-article__fav-btn"
+              :class="{ 'doc-article__fav-btn--on': pageFavorited }"
+              :aria-pressed="pageFavorited"
+              @click="onToggleFavorite"
+            >
+              {{ pageFavorited ? '已收藏' : '收藏' }}
+            </button>
+            <button
+              v-if="pageFavorited"
+              type="button"
+              class="doc-article__fav-btn"
+              :class="{ 'doc-article__fav-btn--on': pagePinned }"
+              :aria-pressed="pagePinned"
+              @click="onTogglePinned"
+            >
+              {{ pagePinned ? '取消置顶' : '置顶' }}
+            </button>
+          </div>
         </header>
 
         <div class="doc-article__body iwiki-prose">
@@ -502,11 +550,40 @@ function formatReadTime(readAt: string): string {
   display: none;
 }
 .doc-article__header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0.75rem;
   margin-bottom: 1.5rem;
   padding-bottom: 1.25rem;
   border-bottom: 1px solid var(--iwiki-border-subtle);
 }
 .doc-article__header-main { min-width: 0; }
+.doc-article__fav {
+  display: flex;
+  gap: 0.4rem;
+  flex-shrink: 0;
+}
+.doc-article__fav-btn {
+  padding: 0.3rem 0.7rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: 999px;
+  background: var(--iwiki-card);
+  color: var(--iwiki-muted-fg);
+  font: inherit;
+  font-size: 0.72rem;
+  cursor: pointer;
+}
+.doc-article__fav-btn:hover {
+  border-color: var(--iwiki-primary-border);
+  color: var(--iwiki-primary);
+}
+.doc-article__fav-btn--on {
+  border-color: var(--iwiki-primary-border);
+  background: var(--iwiki-primary-soft);
+  color: var(--iwiki-primary);
+}
 .doc-article__title {
   font-family: var(--iwiki-font-display);
   font-size: 1.75rem;

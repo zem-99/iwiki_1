@@ -59,6 +59,10 @@
 | GET | `/api/pages/search?q=` | 全文搜索 |
 | GET | `/api/pages/hot` | 热榜 |
 | GET | `/api/pages/recent` | 最近阅读 |
+| GET | `/api/pages/favorites` | 我的收藏（置顶优先） |
+| POST | `/api/pages/:id/favorite` | 收藏文档（body：`pinned` 可选） |
+| PATCH | `/api/pages/:id/favorite` | 置顶 / 取消置顶（body：`pinned`） |
+| DELETE | `/api/pages/:id/favorite` | 取消收藏 |
 | POST | `/api/pages/:id/view` | 记录浏览 |
 | POST | `/api/pages/:id/publish-to-space` | 发布到其他空间 |
 
@@ -90,6 +94,19 @@
 ```
 
 用户组角色为 `owner/admin/member`；额外空间授权为 `viewer/editor`。权限以后端判断为准，前端隐藏按钮不作为安全措施。
+
+### 4.2 文档收藏与置顶
+
+收藏是**用户维度**的数据，与文档权限解耦：只要当前用户可见该文档就能收藏；失去可见权限后该条目不再出现在列表（记录保留，权限恢复后自动回来）。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/pages/favorites` | 我的收藏：置顶在前，其余按收藏时间倒序；返回 `{ favorites: [{ record, page, space }] }` |
+| POST | `/api/pages/:pageId/favorite` | 收藏；body `{ "pinned": true }` 可同时置顶；重复调用幂等 |
+| PATCH | `/api/pages/:pageId/favorite` | 置顶开关；body `{ "pinned": true }` / `{ "pinned": false }`；未收藏时 404 |
+| DELETE | `/api/pages/:pageId/favorite` | 取消收藏（幂等） |
+
+`record` 结构：`{ pageId, spaceId, pinned, favoritedAt, pinnedAt }`。
 
 ---
 

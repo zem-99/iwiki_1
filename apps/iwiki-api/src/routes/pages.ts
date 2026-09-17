@@ -561,6 +561,142 @@ router.get('/:pageId/meta', authMiddleware, (req, res) => {
   });
 });
 
+/* ---------------- 文档收藏 / 置顶（按用户维度，与文档权限解耦） ---------------- */
+
+/** 收藏动作前的统一校验：文档存在且当前用户可见；返回 null 表示不可操作 */
+function viewablePageForFavorite(user: { id: string; role: string }, pageId: string) {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) return null;
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) return null;
+  const granted = getGrantedPageIds(user.id);
+  if (!canViewPage(page, mapSpace(spaceRow), user.id, granted, user.role)) return null;
+  return page;
+}
+
+/** 我的收藏：置顶优先，其次按收藏时间倒序；权限变化后自动从列表消失 */
+router.get('/favorites', authMiddleware, (req, res) => {
+  const rows = db
+    .prepare(
+      `SELECT page_id, space_id, pinned, favorited_at, pinned_at
+       FROM page_favorites
+       WHERE user_id = ?
+       ORDER BY pinned DESC, COALESCE(pinned_at, favorited_at) DESC, favorited_at DESC`
+    )
+    .all(req.user!.id) as {
+    page_id: string;
+    space_id: string;
+    pinned: number;
+    favorited_at: string;
+    pinned_at: string | null;
+  }[];
+
+  // 与「最近阅读」一致：批量装配权限数据，正文在 SQL 层截断，避免整篇正文进内存
+  const ctx = buildAccessContext(req.user!);
+  const pageIds = [...new Set(rows.map((r) => r.page_id))];
+  const byId = new Map<string, Parameters<typeof mapPageForList>[0]>();
+  if (pageIds.length) {
+    const placeholders = pageIds.map(() => '?').join(',');
+    const pageRows = db
+      .prepare(
+        `SELECT id, space_id, parent_id, title, substr(content, 1, 800) AS content,
+                visibility, editor_id, view_count, updated_at, editor_mode, published
+         FROM pages WHERE id IN (${placeholders})`
+      )
+      .all(...pageIds) as Parameters<typeof mapPageForList>[0][];
+    for (const row of pageRows) byId.set(row.id, row);
+  }
+
+  const favorites = rows
+    .map((r) => {
+      const row = byId.get(r.page_id);
+      if (!row) return null;
+      const page = mapPageForList(row, ctx);
+      const space = ctx.spaceMap.get(page.spaceId);
+      if (!space) return null;
+      if (!canViewPageInContext(page, space, ctx)) return null;
+      return {
+        record: {
+          pageId: r.page_id,
+          spaceId: r.space_id,
+          pinned: Boolean(r.pinned),
+          favoritedAt: r.favorited_at,
+          pinnedAt: r.pinned_at ?? null,
+        },
+        page,
+        space,
+      };
+    })
+    .filter(Boolean);
+
+  res.json({ favorites });
+});
+
+/** 收藏文档（已收藏时幂等，可顺带指定是否置顶） */
+router.post('/:pageId/favorite', authMiddleware, (req, res) => {
+  const page = viewablePageForFavorite(req.user!, req.params.pageId);
+  if (!page) {
+    res.status(404).json({ error: '文档不存在或无权访问' });
+    return;
+  }
+  const pinned = req.body?.pinned === true;
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO page_favorites (user_id, page_id, space_id, pinned, favorited_at, pinned_at)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON CONFLICT(user_id, page_id) DO UPDATE SET
+       pinned = excluded.pinned,
+       pinned_at = CASE WHEN excluded.pinned = 1 THEN excluded.pinned_at ELSE NULL END`
+  ).run(req.user!.id, page.id, page.spaceId, pinned ? 1 : 0, now, pinned ? now : null);
+  res.json({
+    ok: true,
+    favorite: {
+      pageId: page.id,
+      spaceId: page.spaceId,
+      pinned,
+      favoritedAt: now,
+      pinnedAt: pinned ? now : null,
+    },
+  });
+});
+
+/** 置顶 / 取消置顶（仅对已收藏的文档生效） */
+router.patch('/:pageId/favorite', authMiddleware, (req, res) => {
+  const page = viewablePageForFavorite(req.user!, req.params.pageId);
+  if (!page) {
+    res.status(404).json({ error: '文档不存在或无权访问' });
+    return;
+  }
+  const pinned = req.body?.pinned === true;
+  const pinnedAt = pinned ? new Date().toISOString() : null;
+  const info = db
+    .prepare(
+      `UPDATE page_favorites SET pinned = ?, pinned_at = ?
+       WHERE user_id = ? AND page_id = ?`
+    )
+    .run(pinned ? 1 : 0, pinnedAt, req.user!.id, page.id);
+  if (!info.changes) {
+    res.status(404).json({ error: '尚未收藏该文档' });
+    return;
+  }
+  res.json({
+    ok: true,
+    favorite: { pageId: page.id, spaceId: page.spaceId, pinned, pinnedAt },
+  });
+});
+
+/** 取消收藏（未收藏时同样返回 ok，幂等） */
+router.delete('/:pageId/favorite', authMiddleware, (req, res) => {
+  db.prepare('DELETE FROM page_favorites WHERE user_id = ? AND page_id = ?').run(
+    req.user!.id,
+    req.params.pageId
+  );
+  res.json({ ok: true });
+});
+
 router.get('/:pageId', authMiddleware, (req, res) => {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
     | Parameters<typeof mapPage>[0]

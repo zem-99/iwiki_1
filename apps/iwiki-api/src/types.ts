@@ -155,3 +155,11 @@ export interface ReadRecord {
   spaceId: string;
   readAt: string;
 }
+
+/** 文档收藏记录；pinned=1 表示在收藏列表里置顶 */
+export interface FavoriteRecord {
+  pageId: string;
+  spaceId: string;
+  pinned: boolean;
+  favoritedAt: string;
+}
