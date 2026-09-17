@@ -24,6 +24,7 @@ import tokensRoutes from './routes/tokens.js';
 import codeWikiRoutes from './routes/code-wiki.js';
 import uploadsRoutes from './routes/uploads.js';
 import notificationsRoutes from './routes/notifications.js';
+import commentsRoutes from './routes/comments.js';
 import { oauthConfig } from './config/oauth.js';
 import { runCollabMaintenance } from './services/collab/maintenance.js';
 import { countStaleChunks } from './services/rag-index.js';
@@ -106,6 +107,7 @@ app.use('/api/tokens', tokensRoutes);
 app.use('/api/code-wiki', codeWikiRoutes);
 app.use('/api/uploads', uploadsRoutes);
 app.use('/api/notifications', notificationsRoutes);
+app.use('/api', commentsRoutes);
 app.use('/api/uploads/files', express.static(getUploadDir(), { fallthrough: false, maxAge: '7d' }));
 app.use('/api', bootstrapRoutes);
 

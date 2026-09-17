@@ -521,3 +521,24 @@ html, body {
   background: var(--iwiki-muted);
   border-color: var(--iwiki-border-strong);
 }
+
+/* ---- 行内批注高亮 ---- */
+.anno-mark {
+  cursor: pointer;
+  border-radius: 2px;
+  /* 默认：发布者批注（全员可见） */
+  background: rgba(56, 189, 248, 0.24);
+  border-bottom: 1px solid rgba(56, 189, 248, 0.75);
+  color: inherit;
+}
+.anno-mark:hover {
+  background: rgba(56, 189, 248, 0.36);
+}
+/* 本人批注（仅自己可见）用暖色区分 */
+.anno-mark--own {
+  background: rgba(250, 204, 21, 0.3);
+  border-bottom-color: rgba(202, 138, 4, 0.8);
+}
+.anno-mark--own:hover {
+  background: rgba(250, 204, 21, 0.45);
+}

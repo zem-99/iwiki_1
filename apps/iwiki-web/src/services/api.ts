@@ -440,6 +440,72 @@ export const api = {
     );
   },
 
+  /* ---------- 文档评论与行内批注 ---------- */
+
+  /** 评论 + 可见批注（发布者批注全员可见，他人批注仅自己可见） */
+  getPageComments(pageId: string) {
+    return request<import('@/types/comment').PageCommentsResponse>(
+      `/pages/${encodeURIComponent(pageId)}/comments`
+    );
+  },
+
+  getPageAnnotations(pageId: string) {
+    return request<import('@/types/comment').PageAnnotationsResponse>(
+      `/pages/${encodeURIComponent(pageId)}/annotations`
+    );
+  },
+
+  createPageComment(pageId: string, content: string, parentId?: string | null) {
+    return request<{ comment: import('@/types/comment').PageComment }>(
+      `/pages/${encodeURIComponent(pageId)}/comments`,
+      { method: 'POST', body: JSON.stringify({ content, parentId: parentId ?? null }) }
+    );
+  },
+
+  updatePageComment(commentId: string, content: string) {
+    return request<{ comment: import('@/types/comment').PageComment }>(
+      `/comments/${encodeURIComponent(commentId)}`,
+      { method: 'PUT', body: JSON.stringify({ content }) }
+    );
+  },
+
+  deletePageComment(commentId: string) {
+    return request<{ ok: boolean }>(`/comments/${encodeURIComponent(commentId)}`, {
+      method: 'DELETE',
+    });
+  },
+
+  createPageAnnotation(
+    pageId: string,
+    body: {
+      quote: string;
+      prefix?: string;
+      suffix?: string;
+      startOffset?: number;
+      endOffset?: number;
+      body: string;
+      commentId?: string | null;
+    }
+  ) {
+    return request<{ annotation: import('@/types/comment').PageAnnotation }>(
+      `/pages/${encodeURIComponent(pageId)}/annotations`,
+      { method: 'POST', body: JSON.stringify(body) }
+    );
+  },
+
+  updatePageAnnotation(annotationId: string, body: string) {
+    return request<{ annotation: import('@/types/comment').PageAnnotation }>(
+      `/annotations/${encodeURIComponent(annotationId)}`,
+      { method: 'PUT', body: JSON.stringify({ body }) }
+    );
+  },
+
+  deletePageAnnotation(annotationId: string) {
+    return request<{ ok: boolean }>(`/annotations/${encodeURIComponent(annotationId)}`, {
+      method: 'DELETE',
+    });
+  },
+
   /** 操作审计日志（平台管理员）：支持按操作人 / 动作 / 关键词 / 时间范围筛选 */
   getAuditLogs(params?: {
     userId?: string;

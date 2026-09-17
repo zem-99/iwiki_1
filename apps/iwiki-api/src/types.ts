@@ -164,6 +164,43 @@ export interface FavoriteRecord {
   favoritedAt: string;
 }
 
+/** 文档评论（Markdown 正文） */
+export interface PageComment {
+  id: string;
+  pageId: string;
+  userId: string;
+  userName: string;
+  avatarUrl?: string;
+  /** 楼中楼：回复的顶层评论 id；顶层评论为 null */
+  parentId: string | null;
+  content: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/**
+ * 行内批注：quote / 前后文用于在渲染结果里重新定位。
+ * scope=author 表示发布者的批注（全员可见），mine 表示当前用户自己的批注（仅本人可见）。
+ */
+export interface PageAnnotation {
+  id: string;
+  pageId: string;
+  commentId: string | null;
+  userId: string;
+  userName: string;
+  quote: string;
+  prefix: string;
+  suffix: string;
+  startOffset: number;
+  endOffset: number;
+  body: string;
+  scope: 'author' | 'mine';
+  /** 是否当前用户自己的批注（决定能否编辑/删除，与 scope 的可见性含义分开） */
+  own: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
 /** 操作审计日志（谁、在什么时候、对什么做了什么、结果如何） */
 export interface AuditLog {
   id: string;

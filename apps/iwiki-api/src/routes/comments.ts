@@ -1,0 +1,293 @@
+import { Router } from 'express';
+import type { Request, Response } from 'express';
+import { db } from '../db/init.js';
+import { authMiddleware } from '../middleware/auth.js';
+import {
+  canViewPage,
+  getGrantedPageIds,
+  getSpaceRow,
+  mapPage,
+  mapSpace,
+} from '../services/permission.js';
+import { isPlatformAdmin } from '../services/platform-admin.js';
+import {
+  commentsEnabledForPage,
+  createAnnotation,
+  createComment,
+  deleteAnnotation,
+  deleteComment,
+  getAnnotation,
+  getComment,
+  listComments,
+  listVisibleAnnotations,
+  updateAnnotationBody,
+  updateComment,
+} from '../services/page-comments.js';
+import type { Page } from '../types.js';
+
+const router = Router();
+
+const MAX_COMMENT_LENGTH = 8000;
+const MAX_ANNOTATION_BODY = 4000;
+const MAX_QUOTE_LENGTH = 2000;
+
+/** 简易防刷：同一用户 60 秒内最多 30 条评论/批注（内存滑动窗口，挡住误触与脚本刷屏） */
+const WRITE_LIMIT = 30;
+const WRITE_WINDOW_MS = 60_000;
+const recentWrites = new Map<string, number[]>();
+
+function allowWrite(userId: string): boolean {
+  const now = Date.now();
+  const list = (recentWrites.get(userId) ?? []).filter((time) => now - time < WRITE_WINDOW_MS);
+  if (list.length >= WRITE_LIMIT) {
+    recentWrites.set(userId, list);
+    return false;
+  }
+  list.push(now);
+  recentWrites.set(userId, list);
+  return true;
+}
+
+function tooManyWrites(res: Response) {
+  res.status(429).json({ error: '操作过于频繁，请稍后再试' });
+}
+
+/** 取文档并校验可见性；不可见时已写响应并返回 null */
+function loadViewablePage(req: Request, res: Response): Page | null {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: '页面不存在' });
+    return null;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return null;
+  }
+  const userId = req.user!.id;
+  if (!canViewPage(page, mapSpace(spaceRow), userId, getGrantedPageIds(userId), req.user!.role)) {
+    res.status(403).json({ error: '无权查看该文档' });
+    return null;
+  }
+  return page;
+}
+
+// 评论列表 + 批注。批注可见性：发布者（文档创建者）的批注全员可见，
+// 其他阅读者的批注仅本人可见（服务端过滤，前端拿不到别人的）。
+router.get('/pages/:pageId/comments', authMiddleware, (req, res) => {
+  const page = loadViewablePage(req, res);
+  if (!page) return;
+  const viewerId = req.user!.id;
+  res.json({
+    enabled: commentsEnabledForPage(page),
+    publisherId: page.editorId,
+    comments: listComments(page.id),
+    annotations: listVisibleAnnotations(page.id, viewerId, page.editorId),
+  });
+});
+
+/** 仅批注（评论列表未打开时用于渲染文档高亮） */
+router.get('/pages/:pageId/annotations', authMiddleware, (req, res) => {
+  const page = loadViewablePage(req, res);
+  if (!page) return;
+  const viewerId = req.user!.id;
+  res.json({
+    publisherId: page.editorId,
+    annotations: listVisibleAnnotations(page.id, viewerId, page.editorId),
+  });
+});
+
+/** 发表评论：仅「已发布 + 公开」的文档可评论 */
+router.post('/pages/:pageId/comments', authMiddleware, (req, res) => {
+  const page = loadViewablePage(req, res);
+  if (!page) return;
+  if (!commentsEnabledForPage(page)) {
+    res.status(403).json({ error: '该文档未发布或非公开，暂不支持评论' });
+    return;
+  }
+  if (!allowWrite(req.user!.id)) {
+    tooManyWrites(res);
+    return;
+  }
+  const content = String((req.body as { content?: unknown })?.content ?? '').trim();
+  if (!content) {
+    res.status(400).json({ error: '评论内容不能为空' });
+    return;
+  }
+  if (content.length > MAX_COMMENT_LENGTH) {
+    res.status(400).json({ error: `评论过长（上限 ${MAX_COMMENT_LENGTH} 字）` });
+    return;
+  }
+  // 楼中楼：只允许回复顶层评论（最多两级），避免无限嵌套
+  const parentIdRaw = (req.body as { parentId?: unknown })?.parentId;
+  let parentId: string | null = null;
+  if (typeof parentIdRaw === 'string' && parentIdRaw.trim()) {
+    const parent = getComment(parentIdRaw.trim());
+    if (!parent || parent.page_id !== page.id) {
+      res.status(404).json({ error: '被回复的评论不存在' });
+      return;
+    }
+    if (parent.parent_id) {
+      res.status(400).json({ error: '只支持两级评论，请回复顶层评论' });
+      return;
+    }
+    parentId = parent.id;
+  }
+  res.status(201).json({ comment: createComment(page.id, req.user!.id, content, parentId) });
+});
+
+/** 修改评论：仅作者本人（平台管理员可代为修改） */
+router.put('/comments/:commentId', authMiddleware, (req, res) => {
+  const comment = getComment(req.params.commentId);
+  if (!comment) {
+    res.status(404).json({ error: '评论不存在' });
+    return;
+  }
+  if (comment.user_id !== req.user!.id && !isPlatformAdmin(req.user!.id)) {
+    res.status(403).json({ error: '只能修改自己的评论' });
+    return;
+  }
+  const content = String((req.body as { content?: unknown })?.content ?? '').trim();
+  if (!content) {
+    res.status(400).json({ error: '评论内容不能为空' });
+    return;
+  }
+  if (content.length > MAX_COMMENT_LENGTH) {
+    res.status(400).json({ error: `评论过长（上限 ${MAX_COMMENT_LENGTH} 字）` });
+    return;
+  }
+  res.json({ comment: updateComment(comment.id, content) });
+});
+
+/** 删除评论：仅作者本人或平台管理员（其下的批注随外键级联删除） */
+router.delete('/comments/:commentId', authMiddleware, (req, res) => {
+  const comment = getComment(req.params.commentId);
+  if (!comment) {
+    res.status(404).json({ error: '评论不存在' });
+    return;
+  }
+  if (comment.user_id !== req.user!.id && !isPlatformAdmin(req.user!.id)) {
+    res.status(403).json({ error: '只能删除自己的评论' });
+    return;
+  }
+  deleteComment(comment.id);
+  res.json({ ok: true });
+});
+
+/** 新增批注：commentId 为空表示批注文档正文，否则批注该条评论 */
+router.post('/pages/:pageId/annotations', authMiddleware, (req, res) => {
+  const page = loadViewablePage(req, res);
+  if (!page) return;
+  const body = req.body as {
+    quote?: unknown;
+    prefix?: unknown;
+    suffix?: unknown;
+    startOffset?: unknown;
+    endOffset?: unknown;
+    body?: unknown;
+    commentId?: unknown;
+  };
+  const quote = String(body.quote ?? '').trim();
+  if (!quote) {
+    res.status(400).json({ error: '缺少被批注的文本' });
+    return;
+  }
+  if (!allowWrite(req.user!.id)) {
+    tooManyWrites(res);
+    return;
+  }
+  if (quote.length > MAX_QUOTE_LENGTH) {
+    res.status(400).json({ error: `批注文本过长（上限 ${MAX_QUOTE_LENGTH} 字）` });
+    return;
+  }
+  const annotationBody = String(body.body ?? '').trim();
+  if (!annotationBody) {
+    res.status(400).json({ error: '批注内容不能为空' });
+    return;
+  }
+  if (annotationBody.length > MAX_ANNOTATION_BODY) {
+    res.status(400).json({ error: `批注过长（上限 ${MAX_ANNOTATION_BODY} 字）` });
+    return;
+  }
+
+  const commentId =
+    typeof body.commentId === 'string' && body.commentId.trim() ? body.commentId.trim() : null;
+  if (commentId) {
+    const comment = getComment(commentId);
+    if (!comment || comment.page_id !== page.id) {
+      res.status(404).json({ error: '被批注的评论不存在' });
+      return;
+    }
+  }
+
+  const viewerId = req.user!.id;
+  const annotation = createAnnotation(
+    {
+      pageId: page.id,
+      commentId,
+      userId: viewerId,
+      quote,
+      prefix: String(body.prefix ?? '').slice(0, 200),
+      suffix: String(body.suffix ?? '').slice(0, 200),
+      startOffset: Number(body.startOffset ?? -1),
+      endOffset: Number(body.endOffset ?? -1),
+      body: annotationBody,
+    },
+    page.editorId,
+    viewerId
+  );
+  res.status(201).json({ annotation });
+});
+
+/** 修改批注内容：仅本人或平台管理员 */
+router.put('/annotations/:annotationId', authMiddleware, (req, res) => {
+  const annotation = getAnnotation(req.params.annotationId);
+  if (!annotation) {
+    res.status(404).json({ error: '批注不存在' });
+    return;
+  }
+  if (annotation.user_id !== req.user!.id && !isPlatformAdmin(req.user!.id)) {
+    res.status(403).json({ error: '只能修改自己的批注' });
+    return;
+  }
+  const body = String((req.body as { body?: unknown })?.body ?? '').trim();
+  if (!body) {
+    res.status(400).json({ error: '批注内容不能为空' });
+    return;
+  }
+  if (body.length > MAX_ANNOTATION_BODY) {
+    res.status(400).json({ error: `批注过长（上限 ${MAX_ANNOTATION_BODY} 字）` });
+    return;
+  }
+  const pageRow = db.prepare('SELECT editor_id FROM pages WHERE id = ?').get(annotation.page_id) as
+    | { editor_id: string }
+    | undefined;
+  res.json({
+    annotation: updateAnnotationBody(
+      annotation.id,
+      body,
+      pageRow?.editor_id ?? '',
+      req.user!.id
+    ),
+  });
+});
+
+/** 删除批注：仅本人或平台管理员 */
+router.delete('/annotations/:annotationId', authMiddleware, (req, res) => {
+  const annotation = getAnnotation(req.params.annotationId);
+  if (!annotation) {
+    res.status(404).json({ error: '批注不存在' });
+    return;
+  }
+  if (annotation.user_id !== req.user!.id && !isPlatformAdmin(req.user!.id)) {
+    res.status(403).json({ error: '只能取消自己的批注' });
+    return;
+  }
+  deleteAnnotation(annotation.id);
+  res.json({ ok: true });
+});
+
+export default router;
