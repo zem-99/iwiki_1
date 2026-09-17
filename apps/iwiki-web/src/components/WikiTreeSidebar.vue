@@ -40,6 +40,16 @@ const {
   showRenamePage,
   renamePageTitle,
   submitRenamePage,
+  showSpaceQuota,
+  quotaSpaceName,
+  quotaInfo,
+  quotaLoading,
+  quotaSaving,
+  quotaMaxPages,
+  quotaMaxBytesMb,
+  submitSpaceQuota,
+  clearSpaceQuotaLimits,
+  formatQuotaBytes,
   showPublish,
   publishTargetSpaceId,
   publishVisibility,
@@ -776,6 +786,43 @@ function onHeadAdd(e: MouseEvent) {
       <template #footer>
         <SlButton variant="secondary" @click="showRenamePage = false">取消</SlButton>
         <SlButton :disabled="!renamePageTitle.trim()" @click="submitRenamePage">保存</SlButton>
+      </template>
+    </SlModal>
+
+    <SlModal v-model="showSpaceQuota" title="空间配额" width="460px">
+      <p class="wiki-tree__publish-hint">
+        「{{ quotaSpaceName }}」及其全部子空间的文档都计入该配额；两项留空表示不限。
+      </p>
+      <p v-if="quotaLoading" class="wiki-tree__subspace-hint">读取中…</p>
+      <template v-else>
+        <p class="wiki-tree__subspace-hint">
+          当前用量：{{ quotaInfo?.usage.pages ?? 0 }} 篇 ·
+          {{ formatQuotaBytes(quotaInfo?.usage.bytes ?? 0) }}
+        </p>
+        <SlInput v-model="quotaMaxPages" label="文档数上限（篇）" placeholder="留空 = 不限" />
+        <SlInput v-model="quotaMaxBytesMb" label="存储上限（MB）" placeholder="留空 = 不限" />
+        <p v-if="quotaInfo?.inherited.length" class="wiki-tree__subspace-hint">
+          上级配额：
+          <template v-for="item in quotaInfo.inherited" :key="item.spaceId">
+            {{ item.spaceName }}（已用 {{ item.usage.pages }} 篇<template
+              v-if="item.limits.maxPages !== null"
+            >, 上限 {{ item.limits.maxPages }} 篇</template><template
+              v-if="item.limits.maxBytes !== null"
+            >, {{ formatQuotaBytes(item.limits.maxBytes) }}</template>）
+          </template>
+        </p>
+      </template>
+      <template #footer>
+        <SlButton variant="secondary" @click="showSpaceQuota = false">取消</SlButton>
+        <SlButton
+          v-if="quotaInfo && (quotaInfo.limits.maxPages !== null || quotaInfo.limits.maxBytes !== null)"
+          variant="secondary"
+          :disabled="quotaSaving"
+          @click="clearSpaceQuotaLimits"
+        >
+          取消配额
+        </SlButton>
+        <SlButton :disabled="quotaLoading || quotaSaving" @click="submitSpaceQuota">保存</SlButton>
       </template>
     </SlModal>
 

@@ -5,6 +5,8 @@ import type { PageVisibility } from '@/stores/wiki';
 import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import { useFavoriteStore } from '@/stores/wiki/useFavoriteStore';
+import { api } from '@/services/api';
+import type { SpaceQuotaInfo } from '@/types/space-quota';
 import type { TreeContextMenuItem, TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
 export function useWikiTreeContextMenu(options: {
@@ -33,6 +35,15 @@ export function useWikiTreeContextMenu(options: {
   const renameSpaceId = ref('');
   const renameSpaceName = ref('');
 
+  /* ---- 空间配额 ---- */
+  const showSpaceQuota = ref(false);
+  const quotaSpaceId = ref('');
+  const quotaSpaceName = ref('');
+  const quotaInfo = ref<SpaceQuotaInfo | null>(null);
+  const quotaLoading = ref(false);
+  const quotaSaving = ref(false);
+  const quotaMaxPages = ref('');
+  const quotaMaxBytesMb = ref('');
   /** 迁移至空间 */
   const showMoveSpace = ref(false);
   const moveSpaceId = ref('');
@@ -100,6 +111,7 @@ export function useWikiTreeContextMenu(options: {
 
       if (wiki.canManageSpace(space)) {
         items.push({ id: 'rename-space', label: '重命名', dividerBefore: items.length > 0 });
+        items.push({ id: 'space-quota', label: '空间配额…' });
         // 臃肿根空间的拆分动作只给管理员：整棵子空间树随迁，成为独立知识库
         if (wiki.isPlatformAdmin && space.parentId) {
           items.push({ id: 'make-root-space', label: '迁移成根空间' });
@@ -231,6 +243,14 @@ export function useWikiTreeContextMenu(options: {
       renameSpaceName.value = space.name;
       closeMenu();
       showRenameSpace.value = true;
+      return;
+    }
+
+    if (id === 'space-quota' && t?.spaceId) {
+      const space = wiki.getSpace(t.spaceId);
+      if (!space || !wiki.canManageSpace(space)) return;
+      closeMenu();
+      void openSpaceQuota(space.id, space.name);
       return;
     }
 
@@ -445,6 +465,82 @@ export function useWikiTreeContextMenu(options: {
     }
   }
 
+  /** 空字符串 = 不限；非法输入返回 'invalid' */
+  function parseQuotaInput(value: string): number | null | 'invalid' {
+    const text = value.trim();
+    if (!text) return null;
+    const n = Number(text);
+    if (!Number.isFinite(n) || n < 0) return 'invalid';
+    return n;
+  }
+
+  function formatQuotaBytes(bytes: number) {
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / 1024 / 1024).toFixed(2)} MB`;
+  }
+
+  async function openSpaceQuota(spaceId: string, spaceName: string) {
+    quotaSpaceId.value = spaceId;
+    quotaSpaceName.value = spaceName;
+    quotaMaxPages.value = '';
+    quotaMaxBytesMb.value = '';
+    quotaInfo.value = null;
+    quotaLoading.value = true;
+    showSpaceQuota.value = true;
+    try {
+      const info = await api.getSpaceQuota(spaceId);
+      quotaInfo.value = info;
+      quotaMaxPages.value = info.limits.maxPages === null ? '' : String(info.limits.maxPages);
+      quotaMaxBytesMb.value =
+        info.limits.maxBytes === null
+          ? ''
+          : String(Math.round((info.limits.maxBytes / 1024 / 1024) * 100) / 100);
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '读取空间配额失败');
+      showSpaceQuota.value = false;
+    } finally {
+      quotaLoading.value = false;
+    }
+  }
+
+  async function submitSpaceQuota() {
+    if (!quotaSpaceId.value) return;
+    const maxPages = parseQuotaInput(quotaMaxPages.value);
+    const maxBytesMb = parseQuotaInput(quotaMaxBytesMb.value);
+    if (maxPages === 'invalid' || maxBytesMb === 'invalid') {
+      window.alert('文档数与存储上限请填写非负数字；留空表示不限。');
+      return;
+    }
+    quotaSaving.value = true;
+    try {
+      quotaInfo.value = await api.setSpaceQuota(quotaSpaceId.value, {
+        maxPages: maxPages === null ? null : Math.floor(maxPages),
+        maxBytes: maxBytesMb === null ? null : Math.round(maxBytesMb * 1024 * 1024),
+      });
+      showSpaceQuota.value = false;
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '保存空间配额失败');
+    } finally {
+      quotaSaving.value = false;
+    }
+  }
+
+  async function clearSpaceQuotaLimits() {
+    if (!quotaSpaceId.value) return;
+    quotaSaving.value = true;
+    try {
+      quotaInfo.value = await api.clearSpaceQuota(quotaSpaceId.value);
+      quotaMaxPages.value = '';
+      quotaMaxBytesMb.value = '';
+      showSpaceQuota.value = false;
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '取消空间配额失败');
+    } finally {
+      quotaSaving.value = false;
+    }
+  }
+
   async function submitRenamePage() {
     const title = renamePageTitle.value.trim();
     if (!title || !renamePageId.value) return;
@@ -500,6 +596,16 @@ export function useWikiTreeContextMenu(options: {
     showRenamePage,
     renamePageTitle,
     submitRenamePage,
+    showSpaceQuota,
+    quotaSpaceName,
+    quotaInfo,
+    quotaLoading,
+    quotaSaving,
+    quotaMaxPages,
+    quotaMaxBytesMb,
+    submitSpaceQuota,
+    clearSpaceQuotaLimits,
+    formatQuotaBytes,
     showPublish,
     publishTargetSpaceId,
     publishVisibility,

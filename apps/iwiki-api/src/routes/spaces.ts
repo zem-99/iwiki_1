@@ -32,6 +32,7 @@ import {
   invalidateCatalogAfterMove,
   rootOfSpace,
 } from '../services/space-tree.js';
+import { getSpaceQuotaInfo, setSpaceQuota } from '../services/space-quota.js';
 import type { SpaceMemberAccess, Visibility } from '../types.js';
 
 const router = Router();
@@ -331,6 +332,54 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
       pinned: d.pinned,
     })),
   });
+});
+
+/** 读取空间配额（含本级用量与祖先配额）；空间管理者或平台管理员可见 */
+router.get('/:spaceId/quota', authMiddleware, (req, res) => {
+  const spaceRow = getSpaceRow(req.params.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canManageSpace(space, req.user!.id)) {
+    res.status(403).json({ error: '无权查看该空间配额' });
+    return;
+  }
+  res.json(getSpaceQuotaInfo(space.id));
+});
+
+/** 设置空间配额：留空 / null 表示不限，两项都为空等于取消配额 */
+router.put('/:spaceId/quota', authMiddleware, (req, res) => {
+  const spaceRow = getSpaceRow(req.params.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canManageSpace(space, req.user!.id)) {
+    res.status(403).json({ error: '无权设置该空间配额' });
+    return;
+  }
+  const { maxPages, maxBytes } = req.body as { maxPages?: unknown; maxBytes?: unknown };
+  const limits = setSpaceQuota(space.id, { maxPages, maxBytes }, req.user!.id);
+  res.json({ ...getSpaceQuotaInfo(space.id), limits });
+});
+
+/** 取消空间配额（回到不限） */
+router.delete('/:spaceId/quota', authMiddleware, (req, res) => {
+  const spaceRow = getSpaceRow(req.params.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canManageSpace(space, req.user!.id)) {
+    res.status(403).json({ error: '无权修改该空间配额' });
+    return;
+  }
+  setSpaceQuota(space.id, { maxPages: null, maxBytes: null }, req.user!.id);
+  res.json(getSpaceQuotaInfo(space.id));
 });
 
 /**

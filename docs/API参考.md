@@ -52,6 +52,7 @@
 | GET | `/api/spaces` | 空间列表 |
 | POST | `/api/spaces` | 创建空间 |
 | GET | `/api/spaces/:id/documents` | **知识库文档列表**（含子空间）：排序 / 筛选 / 搜索，见 4.2 |
+| GET/PUT/DELETE | `/api/spaces/:id/quota` | **空间配额**（文档数 / 存储上限），见 4.4 |
 | GET | `/api/pages` | 可访问页面列表 |
 | GET | `/api/pages/:id` | 页面详情（**正式版**） |
 | POST | `/api/pages` | 新建页面 |
@@ -128,6 +129,36 @@
 - `lastViewedAt` 为**当前用户**最近一次打开该文档的时间，空串表示未访问过。
 - `truncated=true` 表示文档数超过单次扫描上限（5000 篇），列表只覆盖扫描到的部分，需用筛选/搜索缩小范围。
 - 前端知识库页（`SpaceView` / `SpaceCatalogView`）的「文档」区即调用此接口（[SpaceDocumentList.vue](../apps/iwiki-web/src/components/SpaceDocumentList.vue)）。
+
+### 4.4 空间配额（限制文档数与存储）
+
+给空间设置配额后，**写入该空间及其全部后代子空间**的文档都要先过配额校验（根知识库的配额覆盖整棵子树）。
+配额由空间管理者或平台管理员设置（与「重命名空间」同一权限）。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/spaces/:spaceId/quota` | 读取配额 + 用量，返回 `{ spaceId, limits, usage, inherited }` |
+| PUT | `/api/spaces/:spaceId/quota` | 设置配额；body `{ "maxPages": 200, "maxBytes": 104857600 }`，`null`/留空表示该项不限，两项都为空等于取消 |
+| DELETE | `/api/spaces/:spaceId/quota` | 取消配额（回到不限） |
+
+- `limits`：`{ maxPages, maxBytes }`，`null` = 不限；`maxBytes` 为**正文 UTF-8 字节数**合计。
+- `usage`：本级 + 全部后代子空间的合计（篇数 / 字节）。
+- `inherited`：祖先空间上仍生效的配额（含各自用量），用于前端提示「上级配额」。
+
+**校验点**（超限返回 403 并附可读原因，例如
+`空间「根知识库」文档数配额不足：已用 2/2 篇，本次操作还需 1 篇`）：
+
+| 写入路径 | 计入 |
+|----------|------|
+| `POST /api/pages` 新建文档 | 1 篇 + 正文字节 |
+| `PATCH /api/pages/:id/move` 跨空间移动 | 目标空间 1 篇 + 正文字节 |
+| `PUT /api/pages/:id` 保存 | 正文增量字节 |
+| `POST /api/pages/:id/draft/publish` 发布云草稿 | 正文增量字节 |
+| `POST /api/wiki/page/:id/save` 协作保存 | 正文增量字节（按提交正文估算） |
+| `POST /api/wiki/page/:id/resolve-conflict` 解决冲突 | 正文增量字节 |
+| CodeWiki 成页（后台任务） | 每篇 1 篇 + 正文字节；超限时任务失败并返回配额原因 |
+
+> 说明：删除文档、把正文改小不受影响；「移动整棵子空间」（`POST /api/spaces/:id/move`）暂不做预校验。
 
 ---
 

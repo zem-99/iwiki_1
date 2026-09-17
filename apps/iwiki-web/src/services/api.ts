@@ -417,6 +417,29 @@ export const api = {
     );
   },
 
+  /** 空间配额（含本级与子空间用量、祖先配额） */
+  getSpaceQuota(spaceId: string) {
+    return request<import('@/types/space-quota').SpaceQuotaInfo>(
+      `/spaces/${encodeURIComponent(spaceId)}/quota`
+    );
+  },
+
+  /** 设置空间配额；maxPages / maxBytes 传 null 表示该项不限 */
+  setSpaceQuota(spaceId: string, body: { maxPages: number | null; maxBytes: number | null }) {
+    return request<import('@/types/space-quota').SpaceQuotaInfo>(
+      `/spaces/${encodeURIComponent(spaceId)}/quota`,
+      { method: 'PUT', body: JSON.stringify(body) }
+    );
+  },
+
+  /** 取消空间配额（回到不限） */
+  clearSpaceQuota(spaceId: string) {
+    return request<import('@/types/space-quota').SpaceQuotaInfo>(
+      `/spaces/${encodeURIComponent(spaceId)}/quota`,
+      { method: 'DELETE' }
+    );
+  },
+
   /** 操作审计日志（平台管理员）：支持按操作人 / 动作 / 关键词 / 时间范围筛选 */
   getAuditLogs(params?: {
     userId?: string;

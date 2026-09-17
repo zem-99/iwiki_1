@@ -44,6 +44,8 @@ const RULES: AuditRule[] = [
   { methods: ['POST'], pattern: /^\/api\/wiki\/page\/[^/]+\/resolve-conflict$/, action: '解决编辑冲突', targetType: 'page' },
 
   { methods: ['POST'], pattern: /^\/api\/spaces$/, action: '新建空间', targetType: 'space' },
+  { methods: ['PUT'], pattern: /^\/api\/spaces\/[^/]+\/quota$/, action: '设置空间配额', targetType: 'space' },
+  { methods: ['DELETE'], pattern: /^\/api\/spaces\/[^/]+\/quota$/, action: '取消空间配额', targetType: 'space' },
   { methods: ['POST'], pattern: /^\/api\/spaces\/[^/]+\/make-root$/, action: '迁移为根空间', targetType: 'space' },
   { methods: ['POST'], pattern: /^\/api\/spaces\/[^/]+\/move$/, action: '迁移空间', targetType: 'space' },
   { methods: ['PUT'], pattern: /^\/api\/spaces\/[^/]+$/, action: '修改空间', targetType: 'space' },

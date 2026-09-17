@@ -15,6 +15,7 @@ import {
   withCreatorAllowed,
 } from '../services/permission.js';
 import { setPublished } from '../services/page-state.js';
+import { ensureSpaceQuota } from '../services/space-quota.js';
 import type { Visibility } from '../types.js';
 
 const router = Router({ mergeParams: true });
@@ -164,6 +165,12 @@ router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
   );
 
   const now = new Date().toISOString().slice(0, 10);
+  // 发布即写入正式正文：只校验增量字节（含祖先空间配额）
+  const sizeDelta = Math.max(
+    0,
+    Buffer.byteLength(content, 'utf8') - Buffer.byteLength(check.page!.content, 'utf8')
+  );
+  if (!ensureSpaceQuota(res, check.page!.spaceId, { bytes: sizeDelta })) return;
   db.prepare(`
     UPDATE pages SET title = ?, content = ?, visibility = ?, updated_at = ?
     WHERE id = ?

@@ -35,6 +35,7 @@ import { deleteOwnPage, publishPageToSpace } from '../services/page-publish.js';
 import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { indexPageAsync } from '../services/rag-index.js';
 import { setPublished } from '../services/page-state.js';
+import { ensureSpaceQuota } from '../services/space-quota.js';
 import {
   normalizeMarkdownContent,
   parseEditorMode,
@@ -845,6 +846,15 @@ router.post('/', authMiddleware, (req, res) => {
   const normalizedContent = normalizeMarkdownContent(rawContent);
   const mode = resolveCreateEditorMode(editorMode, normalizedContent);
   const collab = collabMode === 'normal' ? 'normal' : 'collab';
+  // 空间配额：新增文档占用 1 篇 + 正文字节数（含祖先空间配额）
+  if (
+    !ensureSpaceQuota(res, spaceId, {
+      pages: 1,
+      bytes: Buffer.byteLength(normalizedContent, 'utf8'),
+    })
+  ) {
+    return;
+  }
   const id = `page-${nanoid(8)}`;
   const now = new Date().toISOString().slice(0, 10);
   // 新建即落库，但 published=0：这是创建者的「未发布草稿」，他人不可见；
@@ -955,6 +965,12 @@ router.put('/:pageId', authMiddleware, (req, res) => {
       ? normalizeMarkdownContent(typeof content === 'string' ? content : '')
       : page.content;
   const mode = parseEditorMode(editorMode) ?? page.editorMode ?? 'rich';
+  // 空间配额：只校验「增量字节」，改小正文不受影响（含祖先空间配额）
+  const sizeDelta = Math.max(
+    0,
+    Buffer.byteLength(nextContent, 'utf8') - Buffer.byteLength(page.content, 'utf8')
+  );
+  if (!ensureSpaceQuota(res, page.spaceId, { bytes: sizeDelta })) return;
   // PUT 是「正式保存」：无论之前是不是未发布草稿，保存即发布（published=1）
   db.prepare(`
     UPDATE pages SET title = ?, content = ?, visibility = ?, updated_at = ?, editor_mode = ?, published = 1
@@ -1063,6 +1079,15 @@ router.patch('/:pageId/move', authMiddleware, (req, res) => {
     }
     if (!canCreateInSpace(mapSpace(targetSpaceRow), req.user!.id)) {
       res.status(403).json({ error: '无权在目标空间创建文档' });
+      return;
+    }
+    // 跨空间移动相当于在目标空间新增一篇（含祖先空间配额）
+    if (
+      !ensureSpaceQuota(res, nextSpaceId, {
+        pages: 1,
+        bytes: Buffer.byteLength(page.content, 'utf8'),
+      })
+    ) {
       return;
     }
   }
