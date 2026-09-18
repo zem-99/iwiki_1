@@ -15,6 +15,52 @@ export const useWikiUiStore = defineStore('wikiUi', () => {
   const routePageId = ref<string | undefined>();
   const routeSpaceId = ref<string | undefined>();
 
+  /** ---- Agent 模式 / 浮窗形态偏好（localStorage 持久化） ---- */
+  function loadBool(key: string, fallback: boolean): boolean {
+    try {
+      const v = localStorage.getItem(key);
+      return v === null ? fallback : v === '1';
+    } catch {
+      return fallback;
+    }
+  }
+  function saveItem(key: string, value: string) {
+    try {
+      localStorage.setItem(key, value);
+    } catch {
+      /* 忽略隐私模式等存储失败 */
+    }
+  }
+
+  /** Agent 工具模式（后端总开关关闭时面板自动隐藏该入口） */
+  const agentMode = ref(loadBool('iwiki-ai-agent-mode', false));
+  function setAgentMode(v: boolean) {
+    agentMode.value = v;
+    saveItem('iwiki-ai-agent-mode', v ? '1' : '0');
+  }
+
+  /** 浮窗收起时右缘 24px 图钉形态 */
+  const aiPinned = ref(loadBool('iwiki-ai-pinned', false));
+  function setAiPinned(v: boolean) {
+    aiPinned.value = v;
+    saveItem('iwiki-ai-pinned', v ? '1' : '0');
+  }
+
+  /** 浮窗宽度（可拖拽调整） */
+  const aiFloatWidth = ref((() => {
+    try {
+      const n = Number(localStorage.getItem('iwiki-ai-float-width'));
+      if (Number.isFinite(n) && n >= 320 && n <= 680) return Math.round(n);
+    } catch {
+      /* ignore */
+    }
+    return 420;
+  })());
+  function setAiFloatWidth(px: number) {
+    aiFloatWidth.value = Math.min(680, Math.max(320, Math.round(px)));
+    saveItem('iwiki-ai-float-width', String(aiFloatWidth.value));
+  }
+
   const isReadingDoc = computed(
     () => routeName.value === 'page' || routeName.value === 'page-edit'
   );
@@ -133,6 +179,12 @@ export const useWikiUiStore = defineStore('wikiUi', () => {
     aiModel,
     aiPromptSeed,
     aiPromptText,
+    agentMode,
+    setAgentMode,
+    aiPinned,
+    setAiPinned,
+    aiFloatWidth,
+    setAiFloatWidth,
     aiFloating,
     aiContext,
     aiPlacement,

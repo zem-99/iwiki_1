@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref, triggerRef } from 'vue';
 import type { RagMessage } from '@/services/ai-rag';
+import type { AgentStep } from '@/services/ai-agent-client';
 
 const STORAGE_PREFIX = 'iwiki-ai-chat-v2';
 const LEGACY_PREFIX = 'iwiki-ai-home';
@@ -48,7 +49,33 @@ function newId() {
 function toPersistedMessages(messages: RagMessage[]): RagMessage[] {
   return messages
     .filter((m) => !m.streaming)
-    .map(({ streaming: _s, ...rest }) => rest);
+    .map(({ streaming: _s, ...rest }) => compactAgentPayload(rest));
+}
+
+/** 落盘时压缩 agent 过程数据：保留完整过程展示，但控制 localStorage 体积（每步摘要 ≤2k 字符） */
+function compactAgentPayload(msg: RagMessage): RagMessage {
+  if (!msg.agentSteps?.length && !msg.kbCitations?.length && !msg.webCitations?.length) {
+    return msg;
+  }
+  const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
+  return {
+    ...msg,
+    agentSteps: msg.agentSteps?.map((step) => ({
+      ...step,
+      summary: step.summary ? clip(step.summary, 2000) : undefined,
+      error: step.error ? clip(step.error, 2000) : undefined,
+      kbHits: step.kbHits
+        ?.slice(0, 8)
+        .map((h) => ({ ...h, excerpt: clip(h.excerpt, 200) })),
+      webHits: step.webHits
+        ?.slice(0, 8)
+        .map((h) => ({ ...h, snippet: clip(h.snippet, 200) })),
+    })),
+    kbCitations: msg.kbCitations
+      ?.slice(0, 20)
+      .map((h) => ({ ...h, excerpt: clip(h.excerpt, 200) })),
+    webCitations: msg.webCitations?.slice(0, 20),
+  };
 }
 
 function deriveTitle(messages: RagMessage[]): string {
@@ -159,6 +186,37 @@ export const useAiHomeChatStore = defineStore('aiHomeChat', () => {
     if (index < 0) return false;
     list.splice(index, 1, { ...list[index]!, ...patch });
     bumpMessages(`patch:${id}`);
+    return true;
+  }
+
+  /** Agent 模式：向消息追加过程步骤卡片 */
+  function pushAgentStep(msgId: string, step: AgentStep): boolean {
+    const list = getActiveMessages();
+    if (!list) return false;
+    const index = list.findIndex((m) => m.id === msgId);
+    if (index < 0) return false;
+    const current = list[index]!;
+    list.splice(index, 1, {
+      ...current,
+      agentSteps: [...(current.agentSteps ?? []), step],
+    });
+    bumpMessages(`step+:${msgId}`);
+    return true;
+  }
+
+  /** Agent 模式：更新某个过程步骤（完成/失败/展开数据） */
+  function patchAgentStep(msgId: string, stepId: string, patch: Partial<AgentStep>): boolean {
+    const list = getActiveMessages();
+    if (!list) return false;
+    const index = list.findIndex((m) => m.id === msgId);
+    if (index < 0) return false;
+    const current = list[index]!;
+    if (!current.agentSteps) return false;
+    list.splice(index, 1, {
+      ...current,
+      agentSteps: current.agentSteps.map((s) => (s.id === stepId ? { ...s, ...patch } : s)),
+    });
+    bumpMessages(`step~:${stepId}`);
     return true;
   }
 
@@ -316,5 +374,7 @@ export const useAiHomeChatStore = defineStore('aiHomeChat', () => {
     pushMessage,
     appendToMessage,
     patchMessage,
+    pushAgentStep,
+    patchAgentStep,
   };
 });

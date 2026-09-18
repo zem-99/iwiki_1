@@ -9,6 +9,7 @@ import { formatPageEditorsSummary, normalizePersonName } from '@/utils/page-edit
 import { normalizeAppRoute } from '@/config/app-base';
 import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
+import SelectionCompanion from '@/components/SelectionCompanion.vue';
 import { findPageByTitleToken, titleTokenFromHref } from '@/utils/wiki-link';
 import { useFavoriteStore } from '@/stores/wiki/useFavoriteStore';
 
@@ -470,6 +471,9 @@ function formatReadTime(readAt: string): string {
         </ResourceNotFound>
       </div>
     </div>
+
+    <!-- 选中文本伴写（仅阅读页，§6）：选区浮动工具条 + 流式结果小窗（组件内部 Teleport 到 body） -->
+    <SelectionCompanion v-if="canView" :title="page.title" :page-id="page.id" />
 
     <SlModal v-model="editorsModalOpen" title="文档编辑人" width="420px">
       <ul class="doc-editors-list">

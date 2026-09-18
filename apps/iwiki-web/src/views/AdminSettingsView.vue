@@ -19,6 +19,12 @@ const {
   aiSavingProvider,
   saveAiKey,
   clearAiKey,
+  agentEnabled,
+  agentSearchWebEnabled,
+  agentSearchWebBaseUrl,
+  agentSearchWebApiKey,
+  agentSaving,
+  saveAgentSettings,
   setModelEnabledForUsers,
   modelAccessSaving,
   customEndpointForm,
@@ -490,6 +496,64 @@ watch(activeSection, (section) => {
                 </label>
               </li>
             </ul>
+          </div>
+
+          <!-- Wiki Agent 工具模式 + search_web（§2/§3） -->
+          <div class="admin-card admin-card--wide">
+            <h3 class="admin-card__title">Wiki Agent 工具模式</h3>
+            <p class="admin-hint admin-hint--tight">
+              开启后 AI 侧边栏提供 Agent 模式：多步调用工具（检索知识库、读文档、联网搜索、写笔记等），
+              过程逐步可视化为步骤卡片。工具能读到的内容始终由当前用户的权限决定。
+            </p>
+            <label class="admin-model-access__switch admin-agent__toggle">
+              <input v-model="agentEnabled" type="checkbox" />
+              <span>{{ agentEnabled ? 'Agent 模式已开启' : 'Agent 模式已关闭' }}</span>
+            </label>
+
+            <div class="admin-agent__web">
+              <h4 class="admin-agent__sub">联网搜索（search_web）</h4>
+              <p class="admin-hint admin-hint--tight">
+                兼容 Tavily 形态的搜索接口，请求路径 <code>{baseUrl}/search</code>；
+                未配置 Key 时该工具返回「未配置」提示，不影响其余工具。
+              </p>
+              <div class="admin-ai-status admin-ai-status--sub">
+                <span
+                  class="admin-ai-status__dot"
+                  :class="aiSettings.agent?.searchWeb.configured ? 'admin-ai-status__dot--ok' : 'admin-ai-status__dot--off'"
+                />
+                <span v-if="aiSettings.agent?.searchWeb.configured">
+                  已配置
+                  <template v-if="aiSettings.agent.searchWeb.maskedKey">
+                    （{{ aiSettings.agent.searchWeb.maskedKey }}）
+                  </template>
+                </span>
+                <span v-else>未配置</span>
+              </div>
+              <form class="admin-form admin-form--stack" @submit.prevent="saveAgentSettings">
+                <label class="admin-custom-ep__radio">
+                  <input v-model="agentSearchWebEnabled" type="checkbox" />
+                  允许 Agent 联网搜索（用户仍可在面板按次关闭「含全网」）
+                </label>
+                <SlInput
+                  v-model="agentSearchWebBaseUrl"
+                  placeholder="搜索服务 Base URL（如 https://api.tavily.com）"
+                  autocomplete="off"
+                />
+                <SlInput
+                  v-model="agentSearchWebApiKey"
+                  type="password"
+                  :placeholder="
+                    aiSettings.agent?.searchWeb.configured
+                      ? 'API Key（留空则保持原值；输入 __clear__ 清除）'
+                      : 'API Key'
+                  "
+                  autocomplete="off"
+                />
+                <div class="admin-form__actions">
+                  <SlButton type="submit" size="sm" :disabled="agentSaving">保存 Agent 配置</SlButton>
+                </div>
+              </form>
+            </div>
           </div>
         </section>
 
@@ -1129,6 +1193,21 @@ watch(activeSection, (section) => {
   font-size: 0.8125rem;
   cursor: pointer;
   user-select: none;
+}
+/* Wiki Agent 工具模式卡片 */
+.admin-agent__toggle {
+  margin: 0.25rem 0 0.875rem;
+  font-weight: 600;
+}
+.admin-agent__web {
+  border-top: 1px solid var(--iwiki-border-subtle);
+  padding-top: 0.875rem;
+  max-width: 560px;
+}
+.admin-agent__sub {
+  margin: 0 0 0.25rem;
+  font-size: 0.875rem;
+  font-weight: 700;
 }
 .admin-list {
   list-style: none;

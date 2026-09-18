@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { computed, nextTick, onErrorCaptured, onMounted, onUnmounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import { useWikiUiStore, type AiContext } from '@/stores/wiki-ui';
@@ -11,8 +11,20 @@ import {
 import { askRagStream, type AskRagOptions, type RagMessage } from '@/services/ai-rag';
 import { api, getToken } from '@/services/api';
 import { useUserAvatar } from '@/composables/useUserAvatar';
+import ToolCallCard from './ai/ToolCallCard.vue';
+import {
+  runAgentStream,
+  retryAgentTool,
+  type AgentStep,
+  type AgentStreamEvent,
+} from '@/services/ai-agent-client';
 
 const aiModels = ref<{ id: string; label: string; available: boolean }[]>([]);
+/** 后端 Agent 工具模式总开关（GET /models 返回） */
+const agentEnabled = ref(false);
+/** Agent 检索范围是否包含全网（search_web） */
+const webIncluded = ref(true);
+const stepRetryRunning = ref(false);
 
 const HERO_PROMPTS = [
   'OAuth 登录流程是怎么配置的？',
@@ -136,6 +148,7 @@ async function refreshAiStatus() {
     const res = await api.getAiModels();
     aiModels.value = res.models;
     aiAvailable.value = res.configured;
+    agentEnabled.value = Boolean((res as { agentEnabled?: boolean }).agentEnabled);
     const current = res.models.find((model) => model.id === ui.aiModel && model.available);
     if (!current && res.default) {
       ui.aiModel = res.default;
@@ -143,6 +156,7 @@ async function refreshAiStatus() {
   } catch {
     aiAvailable.value = null;
     aiModels.value = [];
+    agentEnabled.value = false;
   }
 }
 
@@ -169,7 +183,11 @@ const floatExpanded = computed({
 });
 
 const showPanel = computed(() => (isFloat.value ? floatExpanded.value : true));
-const showFloatTrigger = computed(() => isFloat.value && !floatExpanded.value);
+const showFloatTrigger = computed(
+  () => isFloat.value && !floatExpanded.value && !ui.aiPinned
+);
+/** 右缘 24px 图钉形态（偏好 aiPinned 时替代悬浮按钮） */
+const showPin = computed(() => isFloat.value && !floatExpanded.value && ui.aiPinned);
 
 const mountLabel = computed(() => {
   const m = currentMount.value;
@@ -285,6 +303,9 @@ function appendToMessage(id: string, field: 'content' | 'thinking', chunk: strin
 }
 
 const userAvatarUrl = useUserAvatar();
+
+// 防御性兜底：任何子节点渲染异常只降级该消息，不再让「打开 AI 问答」按钮无反应
+onErrorCaptured(onRenderError);
 
 const chatHistory = computed(() =>
   messages.value
@@ -529,11 +550,14 @@ watch(
 );
 
 watch(floatExpanded, (open) => {
-  if (open) {
+  if (!open) return;
+  try {
     ensureSessionReady();
-    void refreshAiStatus();
-    nextTick(() => scrollToBottom(true));
+  } catch (e) {
+    console.error('[AiChatPanel] 会话初始化失败，已跳过:', e);
   }
+  void refreshAiStatus();
+  nextTick(() => scrollToBottom(true));
 });
 
 async function send() {
@@ -558,6 +582,17 @@ async function send() {
   appendMessage({ id: `u-${Date.now()}`, role: 'user', content: q });
   input.value = '';
   syncDraft('');
+
+  // Agent 工具模式：走多步工具循环（卡片过程 + 最终回答）
+  if (agentActive.value) {
+    const mount = currentMount.value;
+    await runAgent(q, {
+      pageId: mount.mode === 'document' ? mount.pageId : effectivePageId.value,
+      spaceId: mount.mode === 'space' ? mount.spaceId : effectiveSpaceId.value,
+      history: historyForApi,
+    });
+    return;
+  }
 
   const assistantId = `a-${Date.now()}`;
   appendMessage({
@@ -636,6 +671,252 @@ function applyPrompt(text: string) {
   input.value = text;
   ui.focusAiInline();
   nextTick(() => inputRef.value?.focus());
+}
+
+/* ==================== Wiki Agent 工具模式 ==================== */
+
+const agentActive = computed(() => agentEnabled.value && ui.agentMode);
+
+let agentBuffer = '';
+let narrationSeq = 0;
+
+/** Agent 事件 → 过程步骤卡片 + 流式正文 */
+async function runAgent(q: string, options: { pageId?: string; spaceId?: string; history: { role: 'user' | 'assistant'; content: string }[] }) {
+  const assistantId = `a-${Date.now()}`;
+  appendMessage({ id: assistantId, role: 'assistant', content: '', thinking: '', streaming: true });
+  persistChat();
+
+  streaming.value = true;
+  streamingDisplay.value = '';
+  pendingStreamContent = '';
+  agentBuffer = '';
+  const controller = new AbortController();
+  abortRef.value = controller;
+  stickToBottom.value = true;
+  nextTick(() => scrollToBottom(true));
+
+  /** 同轮已流出的正文在工具调用前折叠为旁白卡片 */
+  const foldNarration = (turn: number) => {
+    if (!agentBuffer.trim()) return;
+    chat.pushAgentStep(assistantId, {
+      id: `n-${assistantId}-${++narrationSeq}`,
+      name: '_narration',
+      argsSummary: '',
+      turn,
+      status: 'ok',
+      summary: agentBuffer.trim(),
+    });
+    agentBuffer = '';
+    streamingDisplay.value = '';
+    pendingStreamContent = '';
+  };
+
+  const onEvent = (event: AgentStreamEvent) => {
+    switch (event.type) {
+      case 'meta':
+        break;
+      case 'thinking':
+        appendToMessage(assistantId, 'thinking', event.content);
+        break;
+      case 'delta':
+      case 'interlude': {
+        const msg = findMessage(assistantId);
+        if (msg && event.content && msg.thinking && !msg.content && !agentBuffer) {
+          thinkingExpanded.value[assistantId] = false;
+        }
+        agentBuffer += event.content;
+        queueStreamRender(agentBuffer);
+        break;
+      }
+      case 'tool_call': {
+        foldNarration(event.turn);
+        chat.pushAgentStep(assistantId, {
+          id: event.id,
+          name: event.name,
+          argsSummary: event.argsSummary,
+          turn: event.turn,
+          status: 'running',
+        });
+        nextTick(() => scrollToBottom());
+        break;
+      }
+      case 'tool_result': {
+        const current = findMessage(assistantId);
+        const step = current?.agentSteps?.find((s) => s.id === event.id);
+        chat.patchAgentStep(assistantId, event.id, {
+          status: event.ok ? 'ok' : 'error',
+          ms: event.ms,
+          summary: event.summary,
+          error: event.error,
+          kbHits: event.kbHits,
+          webHits: event.webHits,
+          noteRef: event.noteRef,
+          args: step?.args,
+        });
+        nextTick(() => scrollToBottom());
+        break;
+      }
+      case 'clarify': {
+        foldNarration(99);
+        chat.patchMessage(assistantId, { content: event.question });
+        streamingDisplay.value = event.question;
+        break;
+      }
+      case 'done': {
+        // 剩余 buffer 即终稿正文：落入正文气泡（不能折叠成旁白，否则终稿不可见）
+        const finalText = agentBuffer.trim();
+        agentBuffer = '';
+        pendingStreamContent = '';
+        streamingDisplay.value = '';
+        chat.patchMessage(assistantId, {
+          content: finalText,
+          kbCitations: event.kbCitations,
+          webCitations: event.webCitations,
+          notes: event.notes,
+        });
+        break;
+      }
+      case 'error':
+        // 结束时由 runAgentStream 抛出，统一走 catch
+        break;
+    }
+  };
+
+  try {
+    await runAgentStream(
+      {
+        question: q,
+        model: ui.aiModel,
+        pageId: options.pageId,
+        spaceId: options.spaceId,
+        history: options.history,
+        allowWeb: webIncluded.value,
+      },
+      { onEvent },
+      controller.signal
+    );
+  } catch (e) {
+    if (controller.signal.aborted) return;
+    const msg = findMessage(assistantId);
+    const errText = e instanceof Error ? e.message : 'Agent 执行失败，请稍后重试';
+    if (msg && (msg.content.trim() || msg.agentSteps?.length)) {
+      chat.patchMessage(assistantId, {
+        content: msg.content ? `${msg.content}\n\n（${errText}）` : errText,
+      });
+    } else {
+      chat.patchMessage(assistantId, { content: errText });
+    }
+  } finally {
+    flushStreamRender();
+    const msg = findMessage(assistantId);
+    if (msg) {
+      const hasSteps = Boolean(msg.agentSteps?.length);
+      const content = msg.content.trim()
+        ? msg.content
+        : hasSteps
+          ? ''
+          : '未收到回复，请稍后重试。';
+      chat.patchMessage(assistantId, { streaming: false, content });
+    }
+    streaming.value = false;
+    abortRef.value = null;
+    persistChat();
+    nextTick(() => {
+      scrollToBottom();
+      inputRef.value?.focus();
+    });
+  }
+}
+
+/** 失败步骤「重试」：单独重跑该工具 */
+async function retryStep(step: AgentStep) {
+  if (stepRetryRunning.value || streaming.value) return;
+  if (!step.args) {
+    applyPrompt(input.value || '');
+    return;
+  }
+  stepRetryRunning.value = true;
+  try {
+    const result = await retryAgentTool(step.name, step.args, {
+      pageId: effectivePageId.value,
+      spaceId: effectiveSpaceId.value,
+    });
+    chat.patchAgentStep(activeMsgIdForStep(step.id) ?? '', step.id, {
+      status: result.ok ? 'ok' : 'error',
+      ms: result.ms,
+      summary: result.summary,
+      error: result.error,
+      kbHits: result.kbHits,
+      webHits: result.webHits,
+      noteRef: result.noteRef,
+    });
+    persistChat();
+  } catch (e) {
+    chat.patchAgentStep(activeMsgIdForStep(step.id) ?? '', step.id, {
+      status: 'error',
+      error: e instanceof Error ? e.message : '重试失败',
+    });
+  } finally {
+    stepRetryRunning.value = false;
+  }
+}
+
+/** 重试时在最近一条含该步骤的助手消息里找 */
+function activeMsgIdForStep(stepId: string): string | null {
+  const list = [...messages.value].reverse();
+  for (const m of list) {
+    if (m.agentSteps?.some((s) => s.id === stepId)) return m.id;
+  }
+  return null;
+}
+
+function openUrl(url: string) {
+  window.open(url, '_blank', 'noopener,noreferrer');
+}
+
+/* ---- 浮窗宽度拖拽 + 全局快捷键 ---- */
+
+let widthDragging = false;
+
+function onWidthDragStart(e: MouseEvent) {
+  if (!isFloat.value) return;
+  e.preventDefault();
+  widthDragging = true;
+  const startX = e.clientX;
+  const startWidth = ui.aiFloatWidth;
+  const onMove = (ev: MouseEvent) => {
+    if (!widthDragging) return;
+    // 面板贴右缘：向左拖 = 变宽
+    ui.setAiFloatWidth(startWidth + (startX - ev.clientX));
+  };
+  const onUp = () => {
+    widthDragging = false;
+    window.removeEventListener('mousemove', onMove);
+    window.removeEventListener('mouseup', onUp);
+  };
+  window.addEventListener('mousemove', onMove);
+  window.addEventListener('mouseup', onUp);
+}
+
+function onGlobalKeydown(e: KeyboardEvent) {
+  if ((e.ctrlKey || e.metaKey) && (e.key === 'j' || e.key === 'J')) {
+    if (!isFloat.value) return;
+    const target = e.target as HTMLElement | null;
+    if (target && ['INPUT', 'TEXTAREA'].includes(target.tagName) && !floatExpanded.value) {
+      // 输入中也能唤起
+    }
+    e.preventDefault();
+    ui.aiExpanded = !ui.aiExpanded;
+    if (ui.aiExpanded) {
+      nextTick(() => inputRef.value?.focus());
+    }
+  }
+}
+
+/** 渲染异常兜底：单条消息渲染出错不影响整个面板（对应「打开 AI 问答无反应」防御性修复） */
+function onRenderError(err: unknown, _vm: unknown, info: string) {
+  console.error('[AiChatPanel] 渲染异常已拦截:', err, info);
+  return false;
 }
 
 function onComposerKeydown(e: KeyboardEvent) {
@@ -758,10 +1039,12 @@ onMounted(() => {
   }
   void refreshAiStatus();
   document.addEventListener('mousedown', onDocumentPointerDown, true);
+  document.addEventListener('keydown', onGlobalKeydown);
 });
 
 onUnmounted(() => {
   document.removeEventListener('mousedown', onDocumentPointerDown, true);
+  document.removeEventListener('keydown', onGlobalKeydown);
   if (streamRenderTimer !== null) {
     window.clearTimeout(streamRenderTimer);
     streamRenderTimer = null;
@@ -786,10 +1069,29 @@ onUnmounted(() => {
     <span class="ai-float-trigger__label">AI 助手</span>
   </button>
 
+  <!-- 右缘 24px 图钉形态：贴边常驻，点击展开 -->
+  <button
+    v-if="showPin"
+    type="button"
+    class="ai-pin"
+    aria-label="打开 AI 问答"
+    title="AI 问答（⌘/Ctrl+J）· 双击切换图钉/悬浮"
+    @click="toggleFloat"
+    @dblclick="ui.setAiPinned(false)"
+  >
+    <span class="ai-pin__icon" aria-hidden="true">
+      <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75">
+        <path d="M12 3a7 7 0 0 1 7 7c0 2.5-1.2 4.7-3 6.1V19l-3.5-2.1A7 7 0 1 1 12 3z"/>
+      </svg>
+    </span>
+    <span class="ai-pin__label">AI 问答</span>
+  </button>
+
   <section
     v-else-if="showPanel"
     ref="panelRef"
     class="ai-panel"
+    :style="isFloat ? { '--ai-float-w': `${ui.aiFloatWidth}px` } : undefined"
     :class="{
       'iwiki-surface': isFloat,
       'ai-panel--inline': !isFloat,
@@ -818,6 +1120,15 @@ onUnmounted(() => {
     </button>
 
     <template v-else>
+      <!-- 浮窗左缘拖拽手柄：横向拖动调整宽度 -->
+      <div
+        v-if="isFloat"
+        class="ai-panel__resize"
+        role="separator"
+        aria-orientation="vertical"
+        title="拖拽调整宽度"
+        @mousedown="onWidthDragStart"
+      />
       <div class="ai-panel__head">
         <div class="ai-panel__head-left">
           <div class="ai-panel__brand">
@@ -962,6 +1273,22 @@ onUnmounted(() => {
               </button>
             </div>
           </div>
+
+          <button
+            v-if="agentEnabled"
+            type="button"
+            class="ai-panel__tool-btn"
+            :class="{ 'ai-panel__tool-btn--on': ui.agentMode }"
+            :title="ui.agentMode ? 'Agent 工具模式：开启（多步检索 · 可写笔记 · 全程可见）' : 'Agent 工具模式：关闭'"
+            :aria-pressed="ui.agentMode"
+            @click="ui.setAgentMode(!ui.agentMode)"
+          >
+            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+              <path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2 19 19M19 5l-2.8 2.8M7.8 16.2 5 19" />
+              <circle cx="12" cy="12" r="3.2" />
+            </svg>
+            Agent
+          </button>
         </div>
 
         <button
@@ -1024,6 +1351,14 @@ onUnmounted(() => {
         >
           添加文档
         </button>
+        <label
+          v-if="agentActive"
+          class="ai-panel__web-toggle"
+          title="开启后 Agent 可使用全网搜索工具补充知识库没有的内容"
+        >
+          <input v-model="webIncluded" type="checkbox" />
+          <span>含全网</span>
+        </label>
       </div>
 
       <div v-if="pickerOpen" class="ai-panel__picker">
@@ -1133,6 +1468,19 @@ onUnmounted(() => {
                 </div>
               </div>
 
+              <!-- Agent 过程步骤卡片（旁白 / 工具调用）：思考块与正文之间 -->
+              <div v-if="msg.agentSteps?.length" class="ai-msg__steps">
+                <ToolCallCard
+                  v-for="step in msg.agentSteps"
+                  :key="step.id"
+                  :step="step"
+                  :live="Boolean(msg.streaming && step === msg.agentSteps?.at(-1))"
+                  @open="openCitation"
+                  @open-url="openUrl"
+                  @retry="retryStep"
+                />
+              </div>
+
               <div v-if="msg.content || (msg.streaming && msg.role === 'assistant')" class="ai-msg__bubble">
                 <SlMarkdownView
                   v-if="msg.role === 'assistant'"
@@ -1157,6 +1505,60 @@ onUnmounted(() => {
                     <span class="ai-msg__cite-excerpt">{{ c.excerpt }}</span>
                   </button>
                 </div>
+              </div>
+
+              <!-- AI 笔记 -->
+              <div v-if="msg.notes?.length && !msg.streaming" class="ai-msg__citations">
+                <span class="ai-msg__cite-label">AI 笔记</span>
+                <div class="ai-msg__cite-list">
+                  <button
+                    v-for="n in msg.notes"
+                    :key="n.pageId"
+                    type="button"
+                    class="ai-msg__cite ai-msg__cite--note"
+                    @click="openCitation(n.spaceId, n.pageId)"
+                  >
+                    <span class="ai-msg__cite-title">《{{ n.title }}》</span>
+                    <span class="ai-msg__cite-excerpt">已创建 → {{ n.spaceName }}</span>
+                  </button>
+                </div>
+              </div>
+
+              <!-- Agent 来源：知识库 / 网络分组 -->
+              <div
+                v-if="(msg.kbCitations?.length || msg.webCitations?.length) && !msg.streaming"
+                class="ai-msg__citations"
+              >
+                <template v-if="msg.kbCitations?.length">
+                  <span class="ai-msg__cite-label">知识库来源</span>
+                  <div class="ai-msg__cite-list">
+                    <button
+                      v-for="c in msg.kbCitations"
+                      :key="`kb-${c.pageId}`"
+                      type="button"
+                      class="ai-msg__cite"
+                      @click="openCitation(c.spaceId, c.pageId)"
+                    >
+                      <span class="ai-msg__cite-title">{{ c.title }}</span>
+                      <span class="ai-msg__cite-excerpt">{{ c.excerpt }}</span>
+                    </button>
+                  </div>
+                </template>
+                <template v-if="msg.webCitations?.length">
+                  <span class="ai-msg__cite-label ai-msg__cite-label--gap">网络来源</span>
+                  <div class="ai-msg__cite-list">
+                    <button
+                      v-for="w in msg.webCitations"
+                      :key="`web-${w.url}`"
+                      type="button"
+                      class="ai-msg__cite"
+                      @click="openUrl(w.url)"
+                    >
+                      <span class="ai-msg__cite-title">{{ w.title }} ↗</span>
+                      <span class="ai-msg__cite-excerpt">{{ w.snippet }}</span>
+                    </button>
+                  </div>
+                </template>
               </div>
             </div>
           </article>
@@ -1261,7 +1663,7 @@ onUnmounted(() => {
   position: fixed;
   right: 1.25rem;
   bottom: 1.25rem;
-  width: 28rem;
+  width: var(--ai-float-w, 28rem);
   max-width: calc(100vw - 2.5rem);
   max-height: min(40rem, calc(100vh - 5rem));
   z-index: 90;
@@ -1270,6 +1672,83 @@ onUnmounted(() => {
   display: flex;
   flex-direction: column;
   animation: ai-float-in 0.25s var(--iwiki-ease);
+}
+/* 浮窗左缘拖拽手柄 */
+.ai-panel__resize {
+  position: absolute;
+  left: 0;
+  top: 0;
+  bottom: 0;
+  width: 6px;
+  cursor: ew-resize;
+  z-index: 5;
+  background: transparent;
+  transition: background 0.15s ease;
+}
+.ai-panel__resize:hover,
+.ai-panel__resize:active {
+  background: color-mix(in srgb, var(--iwiki-primary, #4f6ef7) 30%, transparent);
+}
+/* 右缘 24px 图钉形态 */
+.ai-pin {
+  position: fixed;
+  right: 0;
+  top: 45%;
+  z-index: 89;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 0.375rem;
+  width: 24px;
+  padding: 0.625rem 0;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-right: none;
+  border-radius: 8px 0 0 8px;
+  background: var(--iwiki-card);
+  color: var(--iwiki-fg);
+  box-shadow: var(--iwiki-shadow-sm);
+  cursor: pointer;
+}
+.ai-pin:hover {
+  color: var(--iwiki-primary, #4f6ef7);
+}
+.ai-pin__icon {
+  display: inline-flex;
+}
+.ai-pin__label {
+  writing-mode: vertical-rl;
+  font-size: 0.6875rem;
+  letter-spacing: 0.15em;
+  color: var(--iwiki-text-secondary, var(--iwiki-text-2, #6b7280));
+}
+/* 「含全网」勾选 */
+.ai-panel__web-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3125rem;
+  font-size: 0.75rem;
+  color: var(--iwiki-text-secondary, var(--iwiki-text-2, #6b7280));
+  cursor: pointer;
+  white-space: nowrap;
+  user-select: none;
+}
+.ai-panel__web-toggle input {
+  accent-color: var(--iwiki-primary, #4f6ef7);
+  cursor: pointer;
+}
+/* Agent 步骤卡片容器 */
+.ai-msg__steps {
+  margin: 0.25rem 0 0.5rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+  min-width: 0;
+}
+.ai-msg__cite-label--gap {
+  margin-top: 0.5rem;
+}
+.ai-msg__cite--note {
+  border: 1px dashed color-mix(in srgb, var(--iwiki-primary, #4f6ef7) 40%, transparent);
 }
 .ai-panel--float.ai-panel--chatting {
   height: min(40rem, calc(100vh - 5rem));

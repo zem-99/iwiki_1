@@ -1225,6 +1225,17 @@ export const api = {
     });
   },
 
+  /** Wiki Agent 开关 + search_web 配置（apiKey 需前端 SM2 加密；''=保留，'__clear__'=清除） */
+  saveAdminAgentSettings(data: {
+    agentEnabled?: boolean;
+    searchWeb?: { enabled?: boolean; baseUrl?: string; apiKey?: string };
+  }) {
+    return request<AiSettingsStatus>('/admin/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify({ agent: data }),
+    });
+  },
+
   clearAdminAiSettings(provider: AiProviderId = 'deepseek') {
     return request<AiSettingsStatus>('/admin/settings/ai', {
       method: 'DELETE',
@@ -1658,6 +1669,16 @@ export type AiSettingsStatus = {
     configured: boolean;
     enabledForUsers: boolean;
   }[];
+  /** Wiki Agent 工具模式 + search_web 配置（platform-settings getAgentAdminSettings） */
+  agent?: {
+    agentEnabled: boolean;
+    searchWeb: {
+      enabled: boolean;
+      baseUrl: string;
+      configured: boolean;
+      maskedKey: string | null;
+    };
+  };
 };
 
 export type RagSettingsStatus = {

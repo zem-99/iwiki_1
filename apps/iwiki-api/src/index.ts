@@ -17,6 +17,7 @@ import draftsRoutes from './routes/drafts.js';
 import permissionsRoutes from './routes/permissions.js';
 import postsRoutes from './routes/posts.js';
 import aiRoutes from './routes/ai.js';
+import { mcpHttpRouter } from './mcp/http.js';
 import bootstrapRoutes from './routes/bootstrap.js';
 import adminRoutes from './routes/admin.js';
 import wikiCollabRoutes from './routes/wiki-collab.js';
@@ -100,6 +101,8 @@ app.use('/api/pages', draftsRoutes);
 app.use('/api/permissions', permissionsRoutes);
 app.use('/api/posts', postsRoutes);
 app.use('/api/ai', aiRoutes);
+// MCP Server（Streamable HTTP）：自带 Bearer 鉴权（会话 token / iwk_ API Token），不依赖全局 authMiddleware
+app.use('/api/mcp', mcpHttpRouter());
 app.use('/api/admin', adminRoutes);
 app.use('/api/wiki/page', wikiCollabRoutes);
 app.use('/api/tokens', tokensRoutes);

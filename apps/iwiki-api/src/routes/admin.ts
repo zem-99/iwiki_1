@@ -18,6 +18,7 @@ import {
 import {
   clearProviderApiKey,
   getAiSettingsForAdmin,
+  setAgentAdminSettings,
   setProviderApiKey,
   setUserModelEnabled,
 } from '../services/platform-settings.js';
@@ -139,6 +140,33 @@ router.put('/settings/ai', (req, res) => {
     provider?: string;
     modelUserAccess?: Record<string, boolean>;
   };
+
+  // Wiki Agent 开关 / search_web 配置（apiKey 前端 SM2 加密传输；空=保留，'__clear__'=清除）
+  if (req.body?.agent && typeof req.body.agent === 'object') {
+    const agentInput = req.body.agent as {
+      agentEnabled?: boolean;
+      searchWeb?: { enabled?: boolean; baseUrl?: string; apiKey?: string };
+    };
+    try {
+      let apiKeyInput = agentInput.searchWeb?.apiKey;
+      if (apiKeyInput && apiKeyInput !== '__clear__') {
+        apiKeyInput = decryptFromClient(apiKeyInput);
+      }
+      setAgentAdminSettings(
+        {
+          agentEnabled: agentInput.agentEnabled,
+          searchWeb: agentInput.searchWeb
+            ? { ...agentInput.searchWeb, apiKey: apiKeyInput }
+            : undefined,
+        },
+        req.user!.id
+      );
+      res.json(getAiSettingsForAdmin());
+    } catch (e) {
+      res.status(400).json({ error: e instanceof Error ? e.message : '保存失败' });
+    }
+    return;
+  }
 
   // 仅更新普通用户模型开关
   if (modelUserAccess && typeof modelUserAccess === 'object' && apiKey === undefined) {

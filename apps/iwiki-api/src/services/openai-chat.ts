@@ -35,6 +35,8 @@ export type ChatToolDefinition = {
 export type StreamChunkHandlers = {
   onContent: (text: string) => void;
   onThinking: (text: string) => void;
+  /** 流式返回 tool_calls 时在流结束后回调一次（Agent 工具循环用） */
+  onToolCalls?: (toolCalls: ChatToolCall[], finishReason: string | null) => void;
 };
 
 export type ChatCompletionResult = {
@@ -205,7 +207,12 @@ async function fetchChatCompletions(
 export async function streamChatCompletion(
   messages: ChatMessage[],
   handlers: StreamChunkHandlers,
-  modelId: string
+  modelId: string,
+  opts?: {
+    tools?: ChatToolDefinition[];
+    tool_choice?: 'auto' | 'none' | 'required';
+    temperature?: number;
+  }
 ): Promise<void> {
   const { apiUrl, apiKey, label, apiModel, requireAuth } = resolveEndpoint(modelId);
 
@@ -214,6 +221,11 @@ export async function streamChatCompletion(
     messages,
     stream: true,
   };
+  if (opts?.tools?.length) {
+    body.tools = opts.tools;
+    body.tool_choice = opts.tool_choice ?? 'auto';
+  }
+  if (opts?.temperature != null) body.temperature = opts.temperature;
 
   const res = await fetchChatCompletions(apiUrl, apiKey, body, label, requireAuth);
 
@@ -230,6 +242,9 @@ export async function streamChatCompletion(
   let buffer = '';
   let gotContent = false;
   let gotThinking = false;
+  let finishReason: string | null = null;
+  // 流式 tool_calls 按 index 累积分片（OpenAI 兼容：delta.tool_calls[i].function.arguments 增量）
+  const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
 
   const handlePayload = (payload: string) => {
     try {
@@ -244,6 +259,8 @@ export async function streamChatCompletion(
 
       const choice = json.choices?.[0];
       const delta = choice?.delta;
+      if (choice?.finish_reason) finishReason = choice.finish_reason;
+
       const content =
         typeof delta?.content === 'string' && delta.content.length > 0 ? delta.content : '';
       const thinking =
@@ -258,6 +275,15 @@ export async function streamChatCompletion(
       if (content) {
         gotContent = true;
         handlers.onContent(content);
+      }
+
+      for (const tc of delta?.tool_calls ?? []) {
+        const idx = typeof tc.index === 'number' ? tc.index : toolAcc.size;
+        const acc = toolAcc.get(idx) ?? { id: '', name: '', arguments: '' };
+        if (tc.id) acc.id = tc.id;
+        if (tc.function?.name) acc.name = tc.function.name;
+        if (tc.function?.arguments) acc.arguments += tc.function.arguments;
+        toolAcc.set(idx, acc);
       }
     } catch (e) {
       if (e instanceof Error && e.message && !e.message.includes('JSON')) {
@@ -279,7 +305,19 @@ export async function streamChatCompletion(
     parseSseLines(`${buffer}\n`, handlePayload);
   }
 
-  if (!gotContent && !gotThinking) {
+  const toolCalls: ChatToolCall[] = [...toolAcc.values()]
+    .filter((tc) => tc.name)
+    .map((tc) => ({
+      id: tc.id || `call_${tc.name}`,
+      type: 'function' as const,
+      function: { name: tc.name, arguments: tc.arguments || '{}' },
+    }));
+
+  if (toolCalls.length) {
+    handlers.onToolCalls?.(toolCalls, finishReason);
+  }
+
+  if (!gotContent && !gotThinking && !toolCalls.length) {
     throw new Error(`${label} 返回内容为空`);
   }
 }

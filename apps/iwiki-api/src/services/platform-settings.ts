@@ -4,6 +4,11 @@ import {
   listCustomEndpoints,
   isCustomEndpointConfigured,
 } from './ai-custom-endpoints.js';
+import {
+  getWebSearchConfig,
+  isWebSearchConfigured,
+  setWebSearchConfig,
+} from './web-search.js';
 import type { BuiltinAiProviderId } from './ai-models.js';
 import { AI_MODELS, isCustomModelConfigured, listAllModels } from './ai-models.js';
 import { decryptSecret, encryptSecret, isStoredEncrypted } from './secret-crypto.js';
@@ -156,6 +161,7 @@ export function getAiSettingsForAdmin() {
       deepseek: getProviderAdminStatus('deepseek'),
     },
     customEndpoints: listCustomEndpointsForAdmin(),
+    agent: getAgentAdminSettings(),
     models: listAllModels().map((model) => ({
       id: model.id,
       label: model.label,
@@ -215,4 +221,57 @@ export function setDeepSeekApiKey(apiKey: string, updatedBy: string | null) {
 /** @deprecated 兼容旧调用 */
 export function clearDeepSeekApiKey() {
   clearProviderApiKey('deepseek');
+}
+
+/** ===== Wiki Agent 工具模式开关（管理后台可控，默认关闭） ===== */
+const AGENT_ENABLED_KEY = 'ai_agent_enabled';
+
+export function isAgentEnabled(): boolean {
+  return getDbSetting(AGENT_ENABLED_KEY) === 'true';
+}
+
+export function setAgentEnabled(enabled: boolean, updatedBy: string | null): void {
+  db.prepare(
+    `INSERT INTO platform_settings (key, value, updated_at, updated_by)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`
+  ).run(AGENT_ENABLED_KEY, enabled ? 'true' : 'false', new Date().toISOString(), updatedBy);
+}
+
+/** ===== Agent / search_web 管理后台聚合读取与保存 ===== */
+export function getAgentAdminSettings() {
+  const cfg = getWebSearchConfig();
+  const plainKey = decryptSecret(cfg.apiKeyEncrypted);
+  return {
+    agentEnabled: isAgentEnabled(),
+    searchWeb: {
+      enabled: cfg.enabled,
+      baseUrl: cfg.baseUrl,
+      configured: isWebSearchConfigured(),
+      maskedKey: plainKey ? maskApiKey(plainKey) : null,
+    },
+  };
+}
+
+export function setAgentAdminSettings(
+  input: {
+    agentEnabled?: boolean;
+    searchWeb?: { enabled?: boolean; baseUrl?: string; apiKey?: string };
+  },
+  updatedBy: string | null
+): void {
+  if (typeof input.agentEnabled === 'boolean') {
+    setAgentEnabled(input.agentEnabled, updatedBy);
+  }
+  if (input.searchWeb && typeof input.searchWeb === 'object') {
+    const current = getWebSearchConfig();
+    setWebSearchConfig(
+      {
+        enabled: input.searchWeb.enabled ?? current.enabled,
+        baseUrl: input.searchWeb.baseUrl ?? current.baseUrl,
+        apiKey: input.searchWeb.apiKey,
+      },
+      updatedBy
+    );
+  }
 }
