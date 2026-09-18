@@ -124,6 +124,15 @@ function createMd(): Md {
   md.renderer.rules.link_open = (tokens, idx, options, env, self) => {
     const token = tokens[idx];
     const href = attrStr(token.attrGet('href'));
+    // 评论里的 @提及：`@[显示名](user:<id>)` 渲染成标签，不是链接（不跳转、不带 href）
+    if (href.startsWith('user:')) {
+      token.tag = 'span';
+      token.attrSet('class', 'sl-md-mention');
+      token.attrSet('data-user-id', href.slice('user:'.length));
+      const hrefIdx = token.attrIndex('href');
+      if (hrefIdx >= 0 && token.attrs) token.attrs.splice(hrefIdx, 1);
+      return defaultLinkOpen(tokens, idx, options, env, self);
+    }
     // 附件/上传文件下载链接：直接走浏览器下载，不走 SPA 路由
     if (isUploadHref(href)) {
       token.attrSet('download', '');
@@ -156,6 +165,9 @@ function createMd(): Md {
       }
     }
     const cls = attrStr(openTok?.attrGet('class'));
+    if (cls.includes('sl-md-mention')) {
+      return '</span>';
+    }
     if (cls.includes('sl-md-ext-link')) {
       return '<span class="sl-md-ext-icon" aria-hidden="true">↗</span></a>';
     }

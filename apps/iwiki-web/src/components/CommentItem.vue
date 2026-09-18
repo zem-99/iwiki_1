@@ -7,6 +7,7 @@ import { useAnnotationSelection } from '@/composables/wiki/useAnnotationSelectio
 import AnnotationToolbar from '@/components/AnnotationToolbar.vue';
 import AnnotationNotes from '@/components/AnnotationNotes.vue';
 import AnnotationEditorModal from '@/components/AnnotationEditorModal.vue';
+import MentionTextarea from '@/components/MentionTextarea.vue';
 import { normalizeAvatarUrl } from '@/utils/avatar';
 
 const props = defineProps<{
@@ -181,7 +182,8 @@ function formatTime(iso: string) {
 </script>
 
 <template>
-  <article class="comment-item">
+  <!-- id 供邮件/通知链接定位（?comment=<id>），回复也挂在自己的 id 上 -->
+  <article :id="`comment-${comment.id}`" class="comment-item">
     <header class="comment-item__head">
       <SlAvatar
         :name="comment.userName || '匿名'"
@@ -216,7 +218,7 @@ function formatTime(iso: string) {
     </header>
 
     <div v-if="editing" class="comment-item__edit">
-      <SlTextarea v-model="draft" :rows="4" />
+      <MentionTextarea v-model="draft" :rows="4" placeholder="支持 Markdown；输入 @ 提及成员" />
       <div class="comment-item__edit-actions">
         <SlButton size="sm" variant="secondary" @click="editing = false">取消</SlButton>
         <SlButton size="sm" :disabled="!draft.trim()" @click="saveEdit">保存</SlButton>
@@ -258,10 +260,10 @@ function formatTime(iso: string) {
     />
 
     <div v-if="replying && !isReply" class="comment-item__reply-box">
-      <SlTextarea
+      <MentionTextarea
         v-model="replyDraft"
         :rows="3"
-        :placeholder="`回复 ${comment.userName || '匿名'}（支持 Markdown）`"
+        :placeholder="`回复 ${comment.userName || '匿名'}（支持 Markdown；输入 @ 提及成员）`"
       />
       <div class="comment-item__edit-actions">
         <SlButton size="sm" variant="secondary" @click="replying = false">取消</SlButton>
@@ -296,6 +298,13 @@ function formatTime(iso: string) {
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: 8px;
   background: var(--iwiki-card);
+  /* 从邮件链接跳进来时，避免被吸顶标题栏挡住 */
+  scroll-margin-top: 5rem;
+}
+/* 定位到某条评论时的短暂高亮（由 PageComments 按 ?comment= 添加/移除） */
+.comment-item--highlight {
+  border-color: var(--iwiki-primary-border);
+  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.16);
 }
 .comment-item__head {
   display: flex;

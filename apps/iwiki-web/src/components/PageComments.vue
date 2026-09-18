@@ -1,14 +1,17 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
 import { api } from '@/services/api';
 import type { PageAnnotation, PageComment } from '@/types/comment';
 import CommentItem from '@/components/CommentItem.vue';
+import MentionTextarea from '@/components/MentionTextarea.vue';
 import { useWikiStore } from '@/stores/wiki';
 import CommentLimitDialog from '@/components/CommentLimitDialog.vue';
 import type { PageCommentLimits } from '@/types/comment';
 
 const props = defineProps<{ pageId: string; publisherId?: string }>();
 const wiki = useWikiStore();
+const route = useRoute();
 const emit = defineEmits<{
   /** 把整份批注回传父组件，避免文档页重复请求一次 */
   'annotations-loaded': [PageAnnotation[]];
@@ -78,6 +81,22 @@ async function load() {
   } finally {
     loading.value = false;
   }
+  await focusCommentFromRoute();
+}
+
+/**
+ * 邮件里的评论链接形如 `?comment=cmt-xxx`（回复则指向该回复自己的 id）。
+ * 评论渲染完成后再滚动并短暂高亮，没匹配到就静默放弃。
+ */
+async function focusCommentFromRoute() {
+  const id = String(route.query.comment ?? '').trim();
+  if (!id) return;
+  await nextTick();
+  const el = document.getElementById(`comment-${id}`);
+  if (!el) return;
+  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  el.classList.add('comment-item--highlight');
+  window.setTimeout(() => el.classList.remove('comment-item--highlight'), 2600);
 }
 
 async function submitComment() {
@@ -135,6 +154,10 @@ const count = computed(() => comments.value.length);
 const topLevelCount = computed(() => topLevelComments.value.length);
 
 watch(() => props.pageId, load, { immediate: true });
+watch(
+  () => route.query.comment,
+  () => void focusCommentFromRoute()
+);
 
 defineExpose({ reload: load });
 </script>
@@ -158,6 +181,7 @@ defineExpose({ reload: load });
     </header>
     <p class="page-comments__hint">
       评论与批注均支持 Markdown。发布者的批注（含正文高亮）对所有读者可见，你自己的批注仅自己可见。
+      在评论或回复里输入 <code>@</code> 可选择要提及的成员，对方会收到一封邮件，邮件中可直接定位到这条评论。
     </p>
     <p v-if="truncatedComments" class="page-comments__hint page-comments__hint--warn">
       评论较多，仅显示最早的前 {{ limits.maxComments }} 条（共 {{ usage.comments }} 条）。
@@ -170,10 +194,10 @@ defineExpose({ reload: load });
     </p>
 
     <div class="page-comments__composer iwiki-surface">
-      <SlTextarea
+      <MentionTextarea
         v-model="draft"
         :rows="4"
-        placeholder="写下你的评论，支持 Markdown（**粗体**、`代码`、- 列表 等）"
+        placeholder="写下你的评论，支持 Markdown（**粗体**、`代码`、- 列表 等）；输入 @ 提及成员"
       />
       <div v-if="preview && draft.trim()" class="page-comments__preview">
         <SlMarkdownView :content="draft" />

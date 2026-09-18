@@ -231,3 +231,32 @@ export function buildCodeWikiQuotaResultMail(data: {
     }`;
   return { subject, html: mailShell(`CodeWiki 配额申请${verdict}`, body) };
 }
+
+/** 评论/回复中有人被 @ 提及：通知被提及者，并给出定位到该条评论的链接 */
+export function buildCommentMentionMail(data: {
+  recipientName: string;
+  authorName: string;
+  pageTitle: string;
+  excerpt: string;
+  commentUrl: string;
+  isReply?: boolean;
+}): { subject: string; html: string } {
+  const where = data.isReply ? '一条回复' : '一条评论';
+  const subject = `[iWiki] ${data.authorName} 在《${data.pageTitle}》的${where}中提到了你`;
+  const body = `
+    <p style="margin:0 0 8px;">${escapeHtml(data.recipientName)}，你好：</p>
+    <p style="margin:0 0 4px;">
+      <strong>${escapeHtml(data.authorName)}</strong> 在文档
+      <strong>《${escapeHtml(data.pageTitle)}》</strong>的${where}中提到了你。
+    </p>
+    <blockquote style="margin:14px 0;padding:10px 14px;background:#f8fafc;border-left:3px solid #93c5fd;color:#475569;font-size:13px;line-height:1.7;">
+      ${escapeHtml(data.excerpt)}
+    </blockquote>
+    <div style="margin:20px 0 8px;">
+      <a href="${data.commentUrl}" style="display:inline-block;padding:10px 28px;background:#1d4ed8;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:600;">查看那条评论</a>
+    </div>
+    <p style="margin:16px 0 0;color:#6b7280;font-size:12px;">
+      打开链接会定位到《${escapeHtml(data.pageTitle)}》页面上被提及的那一条，并按你的账号权限展示内容。
+    </p>`;
+  return { subject, html: mailShell('评论中提到你', body) };
+}

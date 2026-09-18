@@ -11,6 +11,10 @@ import {
 } from '../services/permission.js';
 import { isPlatformAdmin } from '../services/platform-admin.js';
 import {
+  diffAddedMentions,
+  notifyCommentMentionsInBackground,
+} from '../services/comment-mentions.js';
+import {
   commentsEnabledForPage,
   countAnnotations,
   countComments,
@@ -194,7 +198,17 @@ router.post('/pages/:pageId/comments', authMiddleware, (req, res) => {
     }
     parentId = parent.id;
   }
-  res.status(201).json({ comment: createComment(page.id, req.user!.id, content, parentId) });
+  const comment = createComment(page.id, req.user!.id, content, parentId);
+  // 被 @ 的人收邮件：发信失败不影响评论本身
+  notifyCommentMentionsInBackground({
+    page,
+    commentId: comment.id,
+    content,
+    authorId: req.user!.id,
+    authorName: req.user!.name,
+    isReply: Boolean(parentId),
+  });
+  res.status(201).json({ comment });
 });
 
 /** 修改评论：仅作者本人（平台管理员可代为修改） */
@@ -217,7 +231,27 @@ router.put('/comments/:commentId', authMiddleware, (req, res) => {
     res.status(400).json({ error: `评论过长（上限 ${MAX_COMMENT_LENGTH} 字）` });
     return;
   }
-  res.json({ comment: updateComment(comment.id, content) });
+  const previousContent = comment.content;
+  const updated = updateComment(comment.id, content);
+  // 编辑后新增的 @ 才发信：避免只改错别字就给同一个人重复发邮件
+  const addedMentions = diffAddedMentions(previousContent, content);
+  if (addedMentions.length) {
+    const pageRow = db.prepare('SELECT * FROM pages WHERE id = ?').get(comment.page_id) as
+      | Parameters<typeof mapPage>[0]
+      | undefined;
+    if (pageRow) {
+      notifyCommentMentionsInBackground({
+        page: mapPage(pageRow),
+        commentId: updated.id,
+        content,
+        authorId: req.user!.id,
+        authorName: req.user!.name,
+        isReply: Boolean(comment.parent_id),
+        mentions: addedMentions,
+      });
+    }
+  }
+  res.json({ comment: updated });
 });
 
 /** 删除评论：仅作者本人或平台管理员（其下的批注随外键级联删除） */
