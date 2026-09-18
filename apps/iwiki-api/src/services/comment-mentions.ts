@@ -1,5 +1,10 @@
 import { db } from '../db/init.js';
-import { buildCommentMentionMail, isMailConfigured, sendMail } from './mailer.js';
+import {
+  buildCommentMentionMail,
+  isMailConfigured,
+  sendMail,
+  type CommentMentionMailItem,
+} from './mailer.js';
 import { canViewPage, getGrantedPageIds, getSpaceRow, mapSpace } from './permission.js';
 import { publicWebUrl } from './public-url.js';
 import type { Page } from '../types.js';
@@ -15,6 +20,25 @@ const MAX_MENTIONS_PER_COMMENT = 20;
 
 /** 邮件正文里评论摘要的最大长度 */
 const EXCERPT_LENGTH = 240;
+
+function intFromEnv(raw: string | undefined, fallback: number, min: number): number {
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return fallback;
+  const value = Math.floor(n);
+  return value >= min ? value : fallback;
+}
+
+/**
+ * 合并窗口：同一收件人在同一篇文档内被多次 @ 只发一封邮件。
+ * 设为 0 可关闭合并、恢复逐条即时发送。
+ */
+const COALESCE_MS = intFromEnv(process.env.COMMENT_MENTION_COALESCE_MS, 60_000, 0);
+/** 单封合并邮件里最多列出几条提及 */
+const MAX_ITEMS_PER_MAIL = intFromEnv(process.env.COMMENT_MENTION_MAIL_ITEMS, 5, 1);
+/** 单个收件人窗口内最多暂存多少条明细（超出只累加计数，避免占内存） */
+const MAX_ITEMS_TRACKED = intFromEnv(process.env.COMMENT_MENTION_TRACK_ITEMS, 50, 1);
+/** 待合并收件人上限，超出后退化为立即发送 */
+const MAX_PENDING_KEYS = intFromEnv(process.env.COMMENT_MENTION_PENDING, 2000, 1);
 
 export interface CommentMention {
   userId: string;
@@ -132,8 +156,120 @@ export interface CommentMentionNotifyInput {
 }
 
 /**
- * 给被 @ 的人发通知邮件。逐人发送（彼此看不到收件地址），单人失败不影响其他人。
- * 返回成功发信人数，便于调用方与测试观察。
+ * 待合并的提及：key = 收件人 + 文档。
+ * 同一个人在同一篇文档里被连番 @ 时只发一封，避免几百人涌入时把某个人的邮箱刷爆。
+ */
+interface PendingMention {
+  recipientName: string;
+  recipientEmail: string;
+  pageTitle: string;
+  items: CommentMentionMailItem[];
+  total: number;
+  timer: ReturnType<typeof setTimeout> | null;
+}
+
+const pendingMentions = new Map<string, PendingMention>();
+
+/** 合并邮件发送；失败只记日志，不影响评论与其它收件人 */
+async function deliverMentionMail(entry: {
+  recipientName: string;
+  recipientEmail: string;
+  pageTitle: string;
+  items: CommentMentionMailItem[];
+  total: number;
+}): Promise<boolean> {
+  try {
+    const { subject, html } = buildCommentMentionMail({
+      recipientName: entry.recipientName,
+      pageTitle: entry.pageTitle,
+      items: entry.items,
+      totalCount: entry.total,
+    });
+    await sendMail(entry.recipientEmail, subject, html);
+    return true;
+  } catch (e) {
+    console.error(
+      `[mail] 评论提及邮件发送失败（to=${entry.recipientEmail}）:`,
+      e instanceof Error ? e.message : e
+    );
+    return false;
+  }
+}
+
+async function flushMention(key: string): Promise<boolean> {
+  const entry = pendingMentions.get(key);
+  if (!entry) return false;
+  if (entry.timer) clearTimeout(entry.timer);
+  pendingMentions.delete(key);
+  return deliverMentionMail({
+    recipientName: entry.recipientName,
+    recipientEmail: entry.recipientEmail,
+    pageTitle: entry.pageTitle,
+    items: entry.items.slice(0, MAX_ITEMS_PER_MAIL),
+    total: entry.total,
+  });
+}
+
+interface ScheduleMentionInput {
+  key: string;
+  recipientName: string;
+  recipientEmail: string;
+  pageTitle: string;
+  item: CommentMentionMailItem;
+}
+
+function scheduleMention(input: ScheduleMentionInput) {
+  const existing = pendingMentions.get(input.key);
+  if (existing) {
+    existing.total += 1;
+    if (existing.items.length < MAX_ITEMS_TRACKED) existing.items.push(input.item);
+    return;
+  }
+  // 待合并项过多时退化为立即发送：宁可多几封，也不要让内存持续增长
+  if (pendingMentions.size >= MAX_PENDING_KEYS || COALESCE_MS <= 0) {
+    void deliverMentionMail({
+      recipientName: input.recipientName,
+      recipientEmail: input.recipientEmail,
+      pageTitle: input.pageTitle,
+      items: [input.item],
+      total: 1,
+    });
+    return;
+  }
+  const entry: PendingMention = {
+    recipientName: input.recipientName,
+    recipientEmail: input.recipientEmail,
+    pageTitle: input.pageTitle,
+    items: [input.item],
+    total: 1,
+    timer: null,
+  };
+  entry.timer = setTimeout(() => void flushMention(input.key), COALESCE_MS);
+  pendingMentions.set(input.key, entry);
+}
+
+/** 待合并状态（供健康检查/排障观察） */
+export function getMentionMailQueueStatus() {
+  let pendingItems = 0;
+  for (const entry of pendingMentions.values()) pendingItems += entry.total;
+  return {
+    pendingRecipients: pendingMentions.size,
+    pendingItems,
+    windowMs: COALESCE_MS,
+  };
+}
+
+/** 立即把所有待合并的提及发出去（进程退出前或测试用） */
+export async function flushPendingMentionMails(): Promise<number> {
+  const keys = [...pendingMentions.keys()];
+  const results = await Promise.all(keys.map((key) => flushMention(key)));
+  return results.filter(Boolean).length;
+}
+
+/**
+ * 给被 @ 的人发通知邮件。
+ * 同一收件人在同一文档内的多条提及会在窗口内合并成一封，因此返回的是
+ * 「已安排通知的收件人数」而非即时发信数；实际发送失败只记日志。
  */
 export async function notifyCommentMentions(
   input: CommentMentionNotifyInput
@@ -145,28 +281,23 @@ export async function notifyCommentMentions(
 
   const commentUrl = commentPermalink(input.page.spaceId, input.page.id, input.commentId);
   const excerpt = commentExcerpt(input.content);
+  const item: CommentMentionMailItem = {
+    authorName: input.authorName,
+    excerpt,
+    commentUrl,
+    isReply: input.isReply,
+  };
 
-  let sent = 0;
   for (const recipient of recipients) {
-    const { subject, html } = buildCommentMentionMail({
+    scheduleMention({
+      key: `${recipient.userId}::${input.page.id}`,
       recipientName: recipient.name,
-      authorName: input.authorName,
+      recipientEmail: recipient.email,
       pageTitle: input.page.title,
-      excerpt,
-      commentUrl,
-      isReply: input.isReply,
+      item,
     });
-    try {
-      await sendMail(recipient.email, subject, html);
-      sent += 1;
-    } catch (e) {
-      console.error(
-        `[mail] 评论提及邮件发送失败（user=${recipient.userId}）:`,
-        e instanceof Error ? e.message : e
-      );
-    }
   }
-  return sent;
+  return recipients.length;
 }
 
 /** 供路由使用：发信失败不影响评论本身，异常只记日志 */

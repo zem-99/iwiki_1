@@ -34,7 +34,10 @@ import { ensureCodeWikiSpace } from './services/code-wiki-space.js';
 import { backfillCodeWikiSubSpaces } from './services/code-wiki.js';
 import { startCodeWikiWorker } from './services/code-wiki-queue.js';
 import { getUploadDir } from './services/upload-store.js';
-import { apiConcurrencyMiddleware } from './services/api-concurrency.js';
+import { apiConcurrencyMiddleware, getApiConcurrencyStatus } from './services/api-concurrency.js';
+import { getMailQueueStatus } from './services/mailer.js';
+import { getMentionMailQueueStatus } from './services/comment-mentions.js';
+import { getRagIndexQueueStatus } from './services/rag-index.js';
 import { auditMiddleware } from './middleware/audit.js';
 import { WebSocketServerManager } from './websocket-server-new.js';
 import { setupCollabServer } from './collab/yjs-server.js';
@@ -84,7 +87,17 @@ app.use(express.json({ limit: '2mb' }));
 
 // 健康检查
 app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'iwiki-api' });
+  // 顺带暴露各队列水位：健康检查豁免并发闸门，是压力期间唯一能观测到真实排队的地方
+  res.json({
+    ok: true,
+    service: 'iwiki-api',
+    queues: {
+      api: getApiConcurrencyStatus(),
+      mail: getMailQueueStatus(),
+      mentionMail: getMentionMailQueueStatus(),
+      ragIndex: getRagIndexQueueStatus(),
+    },
+  });
 });
 
 // 应用API并发控制中间件
