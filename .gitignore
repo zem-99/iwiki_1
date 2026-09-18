@@ -7,3 +7,5 @@ apps/iwiki-api/data/
 apps/iwiki-api/upload/
 apps/iwiki-api/.env
 deploy/split-out/
+.vs/
+*.tsbuildinfo
