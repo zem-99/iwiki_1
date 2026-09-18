@@ -1,12 +1,20 @@
 <script setup lang="ts">
 /**
- * 支持 @提及 的评论输入框：在文本域里输入 @ 弹出成员选择，
- * 选中后插入 `@[显示名](user:<userId>)`。渲染时该 token 显示为「@显示名」标签，
- * 服务端据此给被提及者发邮件通知。
+ * 支持 @提及 的评论输入框：输入 @ 弹出成员选择，选中后输入框里就是干净的 `@显示名`。
+ *
+ * 对外的 v-model 始终是「可发信的存储形式」`@[显示名](user:<userId>)`：
+ * - 内部把存储形式解码成 `@显示名` 再显示，避免用户看到一长串定位标记；
+ * - 只有从下拉里选过的成员才会被还原成带 id 的标记（手打的 @名字 不会误发通知）。
+ * 这样渲染、预览、提交三处拿到的仍是同一个可用形式，父组件无需关心编解码。
  */
-import { nextTick, onBeforeUnmount, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { api } from '@/services/api';
 import { normalizeAvatarUrl } from '@/utils/avatar';
+import {
+  extractMentionPicks,
+  mentionToDisplay,
+  mentionToStored,
+} from '@/utils/mention-token';
 
 const props = defineProps<{
   modelValue?: string;
@@ -30,6 +38,28 @@ const activeIndex = ref(0);
 const searching = ref(false);
 /** 触发区间：input[start, end) 这段文本会被选中的提及替换 */
 const triggerRange = ref<{ start: number; end: number } | null>(null);
+/** 本次编辑里选过的成员：显示名 → userId，提交时据此还原成带 id 的标记 */
+const picks = ref(new Map<string, string>());
+
+/** 输入框里展示的文本 */
+const display = computed(() => mentionToDisplay(props.modelValue ?? ''));
+
+/** 提交时用的存储形式 */
+function toStored(value: string) {
+  return mentionToStored(value, picks.value);
+}
+
+// 编辑已有评论时，内容里可能已经带着历史提及：先把它们的 id 登记下来，
+// 这样用户改完字再提交，原来的提及仍然是「可发信」的。
+watch(
+  () => props.modelValue,
+  (value) => {
+    for (const pick of extractMentionPicks(value ?? '')) {
+      picks.value.set(pick.name, pick.userId);
+    }
+  },
+  { immediate: true }
+);
 
 let searchTimer: ReturnType<typeof setTimeout> | null = null;
 let searchSeq = 0;
@@ -79,6 +109,8 @@ async function runSearch(query: string) {
 
 function onInput(event: Event) {
   const el = event.target as HTMLTextAreaElement;
+  // 输入框里是显示形式，父组件要的是存储形式：这里统一编码后再回写
+  emit('update:modelValue', toStored(el.value ?? ''));
   const trigger = detectTrigger(el);
   if (!trigger) {
     closePicker();
@@ -95,14 +127,16 @@ function pick(candidate: MentionCandidate) {
   const range = triggerRange.value;
   const el = textareaEl();
   if (!range || !el) return;
-  const value = el.value ?? '';
-  const token = `@[${candidate.name}](user:${candidate.id}) `;
-  const next = value.slice(0, range.start) + token + value.slice(range.end);
-  emit('update:modelValue', next);
+  const current = el.value ?? '';
+  const inserted = `@${candidate.name} `;
+  const nextDisplay = current.slice(0, range.start) + inserted + current.slice(range.end);
+  // 先登记再编码，否则刚选中的这个名字还原不出 userId
+  picks.value = new Map(picks.value).set(candidate.name, candidate.id);
+  emit('update:modelValue', toStored(nextDisplay));
   closePicker();
 
   // v-model 回写后把光标移到插入内容之后，保证可以接着打字
-  const caret = range.start + token.length;
+  const caret = range.start + inserted.length;
   void nextTick(() => {
     const target = textareaEl();
     if (!target) return;
@@ -151,11 +185,10 @@ onBeforeUnmount(() => {
     @focusout="onBlur"
   >
     <SlTextarea
-      :model-value="props.modelValue"
+      :model-value="display"
       :placeholder="props.placeholder"
       :rows="props.rows"
       :disabled="props.disabled"
-      @update:model-value="emit('update:modelValue', $event)"
     />
     <div v-if="open" class="mention-field__menu iwiki-surface">
       <p class="mention-field__title">
@@ -176,7 +209,7 @@ onBeforeUnmount(() => {
           </button>
         </li>
       </ul>
-      <p class="mention-field__hint">选中后按「发表」，被提及的成员会收到邮件通知</p>
+      <p class="mention-field__hint">选中即插入 @名字，发送后被提及的成员会收到邮件通知</p>
     </div>
   </div>
 </template>
