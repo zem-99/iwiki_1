@@ -18,8 +18,11 @@ import {
 import {
   clearProviderApiKey,
   getAiSettingsForAdmin,
+  setAgentAdminSettings,
   setProviderApiKey,
   setUserModelEnabled,
+  setModelDefault,
+  setModelsDisabled,
 } from '../services/platform-settings.js';
 import { decryptFromClient, getSm2PublicKey, isSm2KeyConfigured } from '../services/client-crypto.js';
 import {
@@ -134,33 +137,70 @@ router.get('/settings/ai', (_req, res) => {
 });
 
 router.put('/settings/ai', (req, res) => {
-  const { apiKey, provider: providerRaw, modelUserAccess } = req.body as {
-    apiKey?: string;
-    provider?: string;
-    modelUserAccess?: Record<string, boolean>;
-  };
-
-  // 仅更新普通用户模型开关
-  if (modelUserAccess && typeof modelUserAccess === 'object' && apiKey === undefined) {
-    try {
-      setUserModelEnabled(modelUserAccess, req.user!.id);
-      res.json(getAiSettingsForAdmin());
-    } catch (e) {
-      res.status(400).json({ error: e instanceof Error ? e.message : '保存失败' });
-    }
-    return;
-  }
-
-  const provider = parseProvider(providerRaw) ?? 'deepseek';
-
-  if (!apiKey?.trim()) {
-    res.status(400).json({ error: '缺少 apiKey' });
-    return;
-  }
   try {
-    // 前端用 SM2 公钥加密传输，这里私钥解密（兼容历史明文）
-    const plainKey = decryptFromClient(apiKey);
-    setProviderApiKey(provider, plainKey, req.user!.id);
+    const body: unknown = req.body;
+    const isObject = (value: unknown): value is Record<string, unknown> =>
+      value !== null && typeof value === 'object' && !Array.isArray(value);
+    if (!isObject(body)) throw new Error('配置必须是对象');
+    const { apiKey, provider: providerRaw, modelUserAccess, modelsDisabled, defaultModel, agent } = body;
+    if (![apiKey, modelUserAccess, modelsDisabled, defaultModel, agent].some((v) => v !== undefined)) {
+      throw new Error('缺少配置字段');
+    }
+    const provider = providerRaw === undefined ? 'deepseek' : parseProvider(providerRaw);
+    if (!provider) throw new Error('未知的供应商');
+    if (apiKey !== undefined && (typeof apiKey !== 'string' || !apiKey.trim())) {
+      throw new Error('apiKey 必须是非空字符串');
+    }
+    if (defaultModel !== undefined && defaultModel !== null && typeof defaultModel !== 'string') {
+      throw new Error('defaultModel 必须是模型 id 或 null');
+    }
+    const knownIds = new Set(getAiSettingsForAdmin().models.map((model) => model.id));
+    const parseModelMap = (value: unknown, name: string): Record<string, boolean> | undefined => {
+      if (value === undefined) return undefined;
+      if (!isObject(value)) throw new Error(`${name} 必须是模型开关对象`);
+      for (const [id, enabled] of Object.entries(value)) {
+        if (!knownIds.has(id)) throw new Error(`未知的模型 id：${id}`);
+        if (typeof enabled !== 'boolean') throw new Error(`${name} 开关必须是布尔值`);
+      }
+      return value as Record<string, boolean>;
+    };
+    const userAccess = parseModelMap(modelUserAccess, 'modelUserAccess');
+    const disabled = parseModelMap(modelsDisabled, 'modelsDisabled');
+    let agentInput: Parameters<typeof setAgentAdminSettings>[0] | undefined;
+    if (agent !== undefined) {
+      if (!isObject(agent)) throw new Error('agent 必须是对象');
+      if (agent.agentEnabled !== undefined && typeof agent.agentEnabled !== 'boolean') {
+        throw new Error('agentEnabled 必须是布尔值');
+      }
+      agentInput = { agentEnabled: agent.agentEnabled as boolean | undefined };
+      if (agent.searchWeb !== undefined) {
+        const search = agent.searchWeb;
+        if (!isObject(search)) throw new Error('searchWeb 必须是对象');
+        if (search.enabled !== undefined && typeof search.enabled !== 'boolean') {
+          throw new Error('searchWeb.enabled 必须是布尔值');
+        }
+        for (const field of ['baseUrl', 'apiKey']) {
+          if (search[field] !== undefined && typeof search[field] !== 'string') {
+            throw new Error(`searchWeb.${field} 必须是字符串`);
+          }
+        }
+        const key = search.apiKey as string | undefined;
+        agentInput.searchWeb = {
+          enabled: search.enabled as boolean | undefined,
+          baseUrl: search.baseUrl as string | undefined,
+          apiKey: key && key !== '__clear__' ? decryptFromClient(key) : key,
+        };
+      }
+    }
+    const plainKey = typeof apiKey === 'string' ? decryptFromClient(apiKey) : undefined;
+    // 所有字段一起提交；默认模型按本次更新后的配置校验，失败则全部回滚。
+    db.transaction(() => {
+      if (plainKey !== undefined) setProviderApiKey(provider, plainKey, req.user!.id);
+      if (userAccess) setUserModelEnabled(userAccess, req.user!.id);
+      if (disabled) setModelsDisabled(disabled, req.user!.id);
+      if (defaultModel !== undefined) setModelDefault(defaultModel, req.user!.id);
+      if (agentInput) setAgentAdminSettings(agentInput, req.user!.id);
+    })();
     res.json(getAiSettingsForAdmin());
   } catch (e) {
     res.status(400).json({ error: e instanceof Error ? e.message : '保存失败' });

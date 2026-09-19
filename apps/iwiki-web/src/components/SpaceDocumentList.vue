@@ -153,6 +153,7 @@ function formatTime(iso: string) {
           <span class="doc-list__main">
             <span class="doc-list__title">
               {{ doc.title || '无标题文档' }}
+              <span v-if="doc.aiGenerated" class="doc-list__tag doc-list__tag--ai" title="由 AI Agent 生成">AI</span>
               <span v-if="doc.pinned" class="doc-list__tag doc-list__tag--pin">置顶</span>
               <span v-else-if="doc.favorited" class="doc-list__tag">已收藏</span>
               <span v-if="!doc.published" class="doc-list__tag doc-list__tag--draft">草稿</span>
@@ -294,6 +295,11 @@ function formatTime(iso: string) {
   color: var(--iwiki-primary);
 }
 .doc-list__tag--pin { background: var(--iwiki-primary-soft); }
+.doc-list__tag--ai {
+  border-color: color-mix(in srgb, #7c3aed 45%, transparent);
+  color: #7c3aed;
+  background: color-mix(in srgb, #7c3aed 8%, transparent);
+}
 .doc-list__tag--draft {
   border-color: var(--iwiki-warning, #b45309);
   color: var(--iwiki-warning, #b45309);

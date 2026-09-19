@@ -1170,6 +1170,7 @@ export const api = {
       models: { id: string; label: string; provider: string; available: boolean }[];
       default: string | null;
       configured: boolean;
+      agentEnabled?: boolean;
     }>('/ai/models');
   },
 
@@ -1301,10 +1302,28 @@ export const api = {
     });
   },
 
+  saveAdminAiModelSettings(data: { defaultModel?: string | null; modelsDisabled?: Record<string, boolean> }) {
+    return request<AiSettingsStatus>('/admin/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  },
+
   saveAdminAiModelUserAccess(modelUserAccess: Record<string, boolean>) {
     return request<AiSettingsStatus>('/admin/settings/ai', {
       method: 'PUT',
       body: JSON.stringify({ modelUserAccess }),
+    });
+  },
+
+  /** Wiki Agent 开关 + search_web 配置（apiKey 需前端 SM2 加密；''=保留，'__clear__'=清除） */
+  saveAdminAgentSettings(data: {
+    agentEnabled?: boolean;
+    searchWeb?: { enabled?: boolean; baseUrl?: string; apiKey?: string };
+  }) {
+    return request<AiSettingsStatus>('/admin/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify({ agent: data }),
     });
   },
 
@@ -1730,6 +1749,8 @@ export type AiCustomEndpointInput = {
 
 export type AiSettingsStatus = {
   configured: boolean;
+  defaultModel: string | null;
+  effectiveDefaultModel: string | null;
   providers: Record<AiProviderId, AiProviderSettings>;
   customEndpoints?: AiCustomEndpointStatus[];
   models?: {
@@ -1739,8 +1760,19 @@ export type AiSettingsStatus = {
     format?: AiApiFormat;
     apiModel?: string;
     configured: boolean;
+    enabled: boolean;
     enabledForUsers: boolean;
   }[];
+  /** Wiki Agent 工具模式 + search_web 配置（platform-settings getAgentAdminSettings） */
+  agent?: {
+    agentEnabled: boolean;
+    searchWeb: {
+      enabled: boolean;
+      baseUrl: string;
+      configured: boolean;
+      maskedKey: string | null;
+    };
+  };
 };
 
 export type RagSettingsStatus = {

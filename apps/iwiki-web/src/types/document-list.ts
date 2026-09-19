@@ -12,6 +12,8 @@ export interface SpaceDocument {
   collabMode?: 'collab' | 'normal';
   /** 正文 UTF-8 字节数 */
   sizeBytes: number;
+  /** AI Agent 生成的 note（按正文 AI 标记头部识别，无表结构变更） */
+  aiGenerated?: boolean;
   /** 当前用户最近一次打开时间，空串表示未访问过 */
   lastViewedAt: string;
   favorited: boolean;

@@ -1,6 +1,8 @@
 import { defineStore } from 'pinia';
 import { computed, ref, triggerRef } from 'vue';
 import type { RagMessage } from '@/services/ai-rag';
+import type { AgentStep, AgentStreamEvent } from '@/services/ai-agent-client';
+import { applyAgentEvent } from '@/services/agent-message';
 
 const STORAGE_PREFIX = 'iwiki-ai-chat-v2';
 const LEGACY_PREFIX = 'iwiki-ai-home';
@@ -47,8 +49,34 @@ function newId() {
 
 function toPersistedMessages(messages: RagMessage[]): RagMessage[] {
   return messages
-    .filter((m) => !m.streaming)
-    .map(({ streaming: _s, ...rest }) => rest);
+    .filter((m) => !m.streaming || m.agentRun)
+    .map((m) => m.agentRun?.status === 'running' ? m : compactAgentPayload({ ...m, streaming: false }));
+}
+
+/** 落盘时压缩 agent 过程数据：保留完整过程展示，但控制 localStorage 体积（每步摘要 ≤2k 字符） */
+function compactAgentPayload(msg: RagMessage): RagMessage {
+  if (!msg.agentSteps?.length && !msg.kbCitations?.length && !msg.webCitations?.length) {
+    return msg;
+  }
+  const clip = (s: string, max: number) => (s.length > max ? `${s.slice(0, max)}…` : s);
+  return {
+    ...msg,
+    agentSteps: msg.agentSteps?.map((step) => ({
+      ...step,
+      summary: step.summary ? clip(step.summary, 2000) : undefined,
+      error: step.error ? clip(step.error, 2000) : undefined,
+      kbHits: step.kbHits
+        ?.slice(0, 8)
+        .map((h) => ({ ...h, excerpt: clip(h.excerpt, 200) })),
+      webHits: step.webHits
+        ?.slice(0, 8)
+        .map((h) => ({ ...h, snippet: clip(h.snippet, 200) })),
+    })),
+    kbCitations: msg.kbCitations
+      ?.slice(0, 20)
+      .map((h) => ({ ...h, excerpt: clip(h.excerpt, 200) })),
+    webCitations: msg.webCitations?.slice(0, 20),
+  };
 }
 
 function deriveTitle(messages: RagMessage[]): string {
@@ -162,12 +190,43 @@ export const useAiHomeChatStore = defineStore('aiHomeChat', () => {
     return true;
   }
 
+  /** Agent 模式：向消息追加过程步骤卡片 */
+  function pushAgentStep(msgId: string, step: AgentStep): boolean {
+    const list = getActiveMessages();
+    if (!list) return false;
+    const index = list.findIndex((m) => m.id === msgId);
+    if (index < 0) return false;
+    const current = list[index]!;
+    list.splice(index, 1, {
+      ...current,
+      agentSteps: [...(current.agentSteps ?? []), step],
+    });
+    bumpMessages(`step+:${msgId}`);
+    return true;
+  }
+
+  /** Agent 模式：更新某个过程步骤（完成/失败/展开数据） */
+  function patchAgentStep(msgId: string, stepId: string, patch: Partial<AgentStep>): boolean {
+    const list = getActiveMessages();
+    if (!list) return false;
+    const index = list.findIndex((m) => m.id === msgId);
+    if (index < 0) return false;
+    const current = list[index]!;
+    if (!current.agentSteps) return false;
+    list.splice(index, 1, {
+      ...current,
+      agentSteps: current.agentSteps.map((s) => (s.id === stepId ? { ...s, ...patch } : s)),
+    });
+    bumpMessages(`step~:${stepId}`);
+    return true;
+  }
+
   function persist() {
     if (!userId.value) return;
     const payload: PersistedPayload = {
       sessions: sessions.value.map((s) => ({
         ...s,
-        // 仅落盘时去掉 streaming 中的半截回复，内存里要保留以便 UI 更新
+        // Agent 的正文、工具结果与游标在同一次 setItem 中提交。
         messages: toPersistedMessages(s.messages),
         mount: {
           ...s.mount,
@@ -177,6 +236,28 @@ export const useAiHomeChatStore = defineStore('aiHomeChat', () => {
       activeSessionId: activeSessionId.value,
     };
     localStorage.setItem(storageKey(userId.value), JSON.stringify(payload));
+  }
+
+  function updateSessionMessage(ownerId: string, sessionId: string, messageId: string, update: (message: RagMessage) => RagMessage) {
+    if (userId.value !== ownerId) return false;
+    const session = sessions.value.find((item) => item.id === sessionId);
+    const index = session?.messages.findIndex((item) => item.id === messageId) ?? -1;
+    if (!session || index < 0) return false;
+    const previous = session.messages[index]!;
+    const next = update(previous);
+    if (next === previous) return true;
+    session.messages.splice(index, 1, next);
+    try { persist(); }
+    catch (error) {
+      session.messages.splice(index, 1, previous);
+      throw error;
+    }
+    bumpMessages(`agent:${messageId}`);
+    return true;
+  }
+
+  function applySessionAgentEvent(ownerId: string, sessionId: string, messageId: string, event: AgentStreamEvent) {
+    return updateSessionMessage(ownerId, sessionId, messageId, (message) => applyAgentEvent(message, event));
   }
 
   function loadForUser(id: string) {
@@ -195,7 +276,7 @@ export const useAiHomeChatStore = defineStore('aiHomeChat', () => {
       } else {
         sessions.value = data.sessions.map((s) => ({
           ...s,
-          messages: (s.messages ?? []).map((m) => ({ ...m, streaming: false })),
+          messages: (s.messages ?? []).map((m) => ({ ...m, streaming: m.agentRun?.status === 'running' })),
           mount: s.mount ?? { mode: 'global' },
           title: s.title || deriveTitle(s.messages ?? []),
           createdAt: s.createdAt || Date.now(),
@@ -316,5 +397,9 @@ export const useAiHomeChatStore = defineStore('aiHomeChat', () => {
     pushMessage,
     appendToMessage,
     patchMessage,
+    pushAgentStep,
+    patchAgentStep,
+    updateSessionMessage,
+    applySessionAgentEvent,
   };
 });

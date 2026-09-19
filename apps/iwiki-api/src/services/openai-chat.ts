@@ -35,6 +35,8 @@ export type ChatToolDefinition = {
 export type StreamChunkHandlers = {
   onContent: (text: string) => void;
   onThinking: (text: string) => void;
+  /** 流式返回 tool_calls 时在流结束后回调一次（Agent 工具循环用） */
+  onToolCalls?: (toolCalls: ChatToolCall[], finishReason: string | null) => void;
 };
 
 export type ChatCompletionResult = {
@@ -169,7 +171,8 @@ async function fetchChatCompletions(
   apiKey: string | null,
   body: Record<string, unknown>,
   label: string,
-  requireAuth: boolean
+  requireAuth: boolean,
+  signal?: AbortSignal
 ): Promise<Response> {
   if (requireAuth && !apiKey) {
     throw new Error(`${label} API Key 未配置`);
@@ -187,16 +190,29 @@ async function fetchChatCompletions(
       method: 'POST',
       headers,
       body: JSON.stringify(body),
+      signal,
     });
 
   try {
     return await doFetch();
   } catch (err) {
+    if (signal?.aborted) throw new Error('已停止');
     if (!isRetryableFetchError(err)) throw formatFetchError(label, err);
     try {
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise<void>((resolve, reject) => {
+        if (signal?.aborted) {
+          reject(new DOMException('已停止', 'AbortError'));
+          return;
+        }
+        const timer = setTimeout(resolve, 400);
+        signal?.addEventListener('abort', () => {
+          clearTimeout(timer);
+          reject(new DOMException('已停止', 'AbortError'));
+        }, { once: true });
+      });
       return await doFetch();
     } catch (err2) {
+      if (signal?.aborted) throw new Error('已停止');
       throw formatFetchError(label, err2);
     }
   }
@@ -205,82 +221,114 @@ async function fetchChatCompletions(
 export async function streamChatCompletion(
   messages: ChatMessage[],
   handlers: StreamChunkHandlers,
-  modelId: string
+  modelId: string,
+  opts?: {
+    tools?: ChatToolDefinition[];
+    tool_choice?: 'auto' | 'none' | 'required';
+    temperature?: number;
+    signal?: AbortSignal;
+    firstByteTimeoutMs?: number;
+    idleTimeoutMs?: number;
+  }
 ): Promise<void> {
   const { apiUrl, apiKey, label, apiModel, requireAuth } = resolveEndpoint(modelId);
+  const firstByteTimeoutMs = opts?.firstByteTimeoutMs ?? 30_000;
+  const idleTimeoutMs = opts?.idleTimeoutMs ?? 10_000;
+  const linked = new AbortController();
+  const abortLinked = () => linked.abort();
+  opts?.signal?.addEventListener('abort', abortLinked, { once: true });
+  let firstByteTimer: ReturnType<typeof setTimeout> | undefined;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+  let receivedFirstByte = false;
 
-  const body: Record<string, unknown> = {
-    model: apiModel,
-    messages,
-    stream: true,
+  const armTimer = (ms: number) => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => linked.abort(), ms);
   };
 
-  const res = await fetchChatCompletions(apiUrl, apiKey, body, label, requireAuth);
-
-  if (!res.ok) {
-    throw new Error(await readErrorMessage(res, label));
-  }
-
-  if (!res.body) {
-    throw new Error(`${label} 未返回流式响应`);
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let gotContent = false;
-  let gotThinking = false;
-
-  const handlePayload = (payload: string) => {
-    try {
-      const json = JSON.parse(payload) as {
-        choices?: { delta?: StreamDelta; finish_reason?: string | null }[];
-        error?: { message?: string };
-      };
-
-      if (json.error?.message) {
-        throw new Error(json.error.message);
-      }
-
-      const choice = json.choices?.[0];
-      const delta = choice?.delta;
-      const content =
-        typeof delta?.content === 'string' && delta.content.length > 0 ? delta.content : '';
-      const thinking =
-        typeof delta?.reasoning_content === 'string' && delta.reasoning_content.length > 0
-          ? delta.reasoning_content
-          : '';
-
-      if (thinking) {
-        gotThinking = true;
-        handlers.onThinking(thinking);
-      }
-      if (content) {
-        gotContent = true;
-        handlers.onContent(content);
-      }
-    } catch (e) {
-      if (e instanceof Error && e.message && !e.message.includes('JSON')) {
-        throw e;
-      }
+  try {
+    const body: Record<string, unknown> = { model: apiModel, messages, stream: true };
+    if (opts?.tools?.length) {
+      body.tools = opts.tools;
+      body.tool_choice = opts.tool_choice ?? 'auto';
     }
-  };
+    if (opts?.temperature != null) body.temperature = opts.temperature;
 
-  while (true) {
-    const { done, value } = await reader.read();
-    if (value) {
-      buffer += decoder.decode(value, { stream: true });
-      buffer = parseSseLines(buffer, handlePayload);
+    firstByteTimer = setTimeout(() => linked.abort(), firstByteTimeoutMs);
+    const res = await fetchChatCompletions(apiUrl, apiKey, body, label, requireAuth, linked.signal);
+    if (!res.ok) throw new Error(await readErrorMessage(res, label));
+    if (!res.body) throw new Error(`${label} 未返回流式响应`);
+
+    reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = '';
+    let gotContent = false;
+    let gotThinking = false;
+    let finishReason: string | null = null;
+    const toolAcc = new Map<number, { id: string; name: string; arguments: string }>();
+
+    const handlePayload = (payload: string) => {
+      try {
+        const json = JSON.parse(payload) as {
+          choices?: { delta?: StreamDelta; finish_reason?: string | null }[];
+          error?: { message?: string };
+        };
+        if (json.error?.message) throw new Error(json.error.message);
+        const choice = json.choices?.[0];
+        const delta = choice?.delta;
+        if (choice?.finish_reason) finishReason = choice.finish_reason;
+        const content = typeof delta?.content === 'string' ? delta.content : '';
+        const thinking = typeof delta?.reasoning_content === 'string' ? delta.reasoning_content : '';
+        if (thinking) { gotThinking = true; handlers.onThinking(thinking); }
+        if (content) { gotContent = true; handlers.onContent(content); }
+        for (const tc of delta?.tool_calls ?? []) {
+          const idx = typeof tc.index === 'number' ? tc.index : toolAcc.size;
+          const acc = toolAcc.get(idx) ?? { id: '', name: '', arguments: '' };
+          if (tc.id) acc.id = tc.id;
+          if (tc.function?.name) acc.name = tc.function.name;
+          if (tc.function?.arguments) acc.arguments += tc.function.arguments;
+          toolAcc.set(idx, acc);
+        }
+      } catch (e) {
+        if (e instanceof Error && e.message && !e.message.includes('JSON')) throw e;
+      }
+    };
+
+    armTimer(firstByteTimeoutMs);
+    while (true) {
+      const next = await reader.read();
+      if (next.value) {
+        if (!receivedFirstByte) {
+          receivedFirstByte = true;
+          if (firstByteTimer) clearTimeout(firstByteTimer);
+        }
+        armTimer(idleTimeoutMs);
+        buffer += decoder.decode(next.value, { stream: true });
+        buffer = parseSseLines(buffer, handlePayload);
+      }
+      if (next.done) break;
     }
-    if (done) break;
-  }
+    if (buffer.trim()) parseSseLines(`${buffer}\n`, handlePayload);
 
-  if (buffer.trim()) {
-    parseSseLines(`${buffer}\n`, handlePayload);
-  }
-
-  if (!gotContent && !gotThinking) {
-    throw new Error(`${label} 返回内容为空`);
+    const toolCalls: ChatToolCall[] = [...toolAcc.values()]
+      .filter((tc) => tc.name)
+      .map((tc) => ({
+        id: tc.id || `call_${tc.name}`,
+        type: 'function' as const,
+        function: { name: tc.name, arguments: tc.arguments || '{}' },
+      }));
+    if (toolCalls.length) handlers.onToolCalls?.(toolCalls, finishReason);
+    if (!gotContent && !gotThinking && !toolCalls.length) throw new Error(`${label} 返回内容为空`);
+  } catch (e) {
+    if (opts?.signal?.aborted) throw new Error('已停止');
+    if (linked.signal.aborted) throw new Error(`${label} 响应超时，可重试`);
+    throw e;
+  } finally {
+    if (firstByteTimer) clearTimeout(firstByteTimer);
+    if (idleTimer) clearTimeout(idleTimer);
+    opts?.signal?.removeEventListener('abort', abortLinked);
+    try { await reader?.cancel(); } catch { /* reader 已结束 */ }
   }
 }
 

@@ -217,6 +217,7 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
 
   type DocRow = Parameters<typeof mapPageTreeMeta>[0] & {
     size_bytes: number | null;
+    ai_note?: number | null;
     last_viewed_at: string | null;
     pinned: number | null;
   };
@@ -231,6 +232,7 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
         `SELECT p.id, p.space_id, p.parent_id, p.title, p.editor_id, p.visibility, p.updated_at,
                 p.editor_mode, p.published, p.collab_mode,
                 length(CAST(p.content AS BLOB)) AS size_bytes,
+                CASE WHEN p.content LIKE '> 🤖%' THEN 1 ELSE 0 END AS ai_note,
                 pv.viewed_at AS last_viewed_at,
                 pf.pinned AS pinned
          FROM pages p
@@ -264,6 +266,8 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
       ),
       spaceName: spaceById.get(row.space_id)?.name ?? '',
       sizeBytes: Number(row.size_bytes ?? 0),
+      // AI note 徽标：正文以 AI 标记头部开头（与 agent write_note 约定一致），不读全文
+      aiGenerated: row.ai_note === 1,
       lastViewedAt: row.last_viewed_at ?? '',
       // pf 未命中时 pinned 为 null：据此区分「未收藏」与「收藏但未置顶」
       favorited: row.pinned !== null,
@@ -327,6 +331,7 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
       published: d.page.published !== false,
       collabMode: d.page.collabMode,
       sizeBytes: d.sizeBytes,
+      aiGenerated: d.aiGenerated,
       lastViewedAt: d.lastViewedAt,
       favorited: d.favorited,
       pinned: d.pinned,

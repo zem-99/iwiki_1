@@ -19,6 +19,9 @@ const snippet = computed(() =>
 );
 
 const hasSnippet = computed(() => snippet.value.some((seg) => seg.hit));
+
+/** AI Agent 生成的 note：按正文 AI 标记头部识别（与 write_note 约定一致，无表结构变更） */
+const isAiGenerated = computed(() => (props.page.content ?? '').startsWith('> 🤖'));
 </script>
 
 <template>
@@ -32,6 +35,10 @@ const hasSnippet = computed(() => snippet.value.some((seg) => seg.hit));
     </div>
     <div class="doc-card__body">
       <h3 class="doc-card__title">
+        <span
+          v-if="isAiGenerated"
+          class="doc-card__ai" title="由 AI Agent 生成"
+        >AI</span>
         <span v-for="(seg, i) in titleParts" :key="i" :class="{ 'doc-card__hit': seg.hit }">{{ seg.text }}</span>
       </h3>
       <p v-if="space" class="doc-card__space">{{ space.name }}</p>
@@ -79,6 +86,18 @@ const hasSnippet = computed(() => snippet.value.some((seg) => seg.hit));
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+}
+.doc-card__ai {
+  display: inline-block;
+  margin-right: 0.375rem;
+  padding: 0 0.4rem;
+  border: 1px solid color-mix(in srgb, #7c3aed 45%, transparent);
+  border-radius: 999px;
+  background: color-mix(in srgb, #7c3aed 8%, transparent);
+  color: #7c3aed;
+  font-size: 0.66rem;
+  font-weight: 600;
+  vertical-align: 1px;
 }
 .doc-card__space {
   font-size: 0.75rem;
