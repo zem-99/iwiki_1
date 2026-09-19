@@ -88,6 +88,36 @@ function deleteSheet() {
   const next = { ...config.value, sheets: config.value.sheets.filter((item) => item.id !== sheet.value!.id) };
   if (commit(next)) changeSheet(next.sheets[0].id);
 }
+/** 列标：A、B…Z、AA…（与电子表格一致，最多 40 列） */
+function columnLabel(index: number): string {
+  let n = index + 1;
+  let label = '';
+  while (n > 0) {
+    const rest = (n - 1) % 26;
+    label = String.fromCharCode(65 + rest) + label;
+    n = Math.floor((n - 1) / 26);
+  }
+  return label;
+}
+
+/** 活动单元格引用，如 B3；首行是表头行，编号从 1 开始 */
+const activeRef = computed(() => `${columnLabel(selectedColumn.value)}${selectedRow.value + 1}`);
+
+/** 编辑栏：显示并可编辑当前单元格的完整内容（长文本在格子里放不下时在这里改） */
+const activeCellValue = computed({
+  get: () => sheet.value?.rows[selectedRow.value]?.[selectedColumn.value] ?? '',
+  set: (value: string) => {
+    mutate((rows) => {
+      rows[selectedRow.value][selectedColumn.value] = value.slice(0, TABLE_LIMITS.cellLength);
+    });
+  }
+});
+
+function selectCell(row: number, column: number) {
+  selectedRow.value = row;
+  selectedColumn.value = column;
+}
+
 function paste(event: ClipboardEvent, row: number, column: number) {
   const text = event.clipboardData?.getData('text/plain');
   if (text == null) return;
@@ -117,40 +147,99 @@ function paste(event: ClipboardEvent, row: number, column: number) {
 <template>
   <section class="table-editor" aria-label="表格编辑器">
     <template v-if="config && sheet">
-      <div class="table-editor__toolbar" aria-label="表格操作">
-        <button type="button" :disabled="sheet.rows.length >= TABLE_LIMITS.rows" @click="addRow">添加行</button>
-        <button type="button" :disabled="selectedRow === 0" @click="deleteRow">删除所选行</button>
-        <button type="button" :disabled="sheet.rows[0].length >= TABLE_LIMITS.columns" @click="addColumn">添加列</button>
-        <button type="button" :disabled="sheet.rows[0].length <= 1" @click="deleteColumn">删除所选列</button>
-        <label>排序列 <select v-model.number="selectedColumn" aria-label="排序列"><option v-for="(heading, index) in sheet.rows[0]" :key="index" :value="index">{{ index + 1 }} · {{ heading || '未命名' }}</option></select></label>
+      <div class="table-editor__bar" aria-label="表格操作">
+        <button type="button" :disabled="sheet.rows.length >= TABLE_LIMITS.rows" @click="addRow">插入行</button>
+        <button type="button" :disabled="selectedRow === 0" @click="deleteRow">删除行</button>
+        <button type="button" :disabled="sheet.rows[0].length >= TABLE_LIMITS.columns" @click="addColumn">插入列</button>
+        <button type="button" :disabled="sheet.rows[0].length <= 1" @click="deleteColumn">删除列</button>
+        <span class="table-editor__sep" aria-hidden="true" />
         <button type="button" @click="sort(false)">升序</button>
         <button type="button" @click="sort(true)">降序</button>
+        <span class="table-editor__bar-note">按 {{ columnLabel(selectedColumn) }} 列排序，首行表头保持不动</span>
       </div>
-      <p class="table-editor__hint">首行为表头；排序移动整行并保留表头。点击单元格选中行列，可粘贴 Excel / Sheets 的多行多列数据（覆盖粘贴范围）。</p>
+
+      <!-- 名称框 + 编辑栏：与电子表格一致，长内容在这里编辑 -->
+      <div class="table-editor__formula">
+        <span class="table-editor__ref" aria-live="polite">{{ activeRef }}</span>
+        <span class="table-editor__fx" aria-hidden="true">fx</span>
+        <input
+          v-model="activeCellValue"
+          class="table-editor__formula-input"
+          type="text"
+          :maxlength="TABLE_LIMITS.cellLength"
+          :aria-label="`编辑 ${activeRef} 单元格内容`"
+          placeholder="输入内容"
+        />
+      </div>
+
       <p v-if="message" role="alert" class="table-editor__error">{{ message }}</p>
+
       <div class="table-editor__scroll">
-        <table>
-          <caption>{{ sheet.name }} · {{ sheet.rows.length - 1 }} 行数据 × {{ sheet.rows[0].length }} 列</caption>
+        <table class="table-editor__grid">
+          <thead>
+            <tr>
+              <th class="table-editor__corner" aria-hidden="true"></th>
+              <th
+                v-for="(_, columnIndex) in sheet.rows[0]"
+                :key="columnIndex"
+                scope="col"
+                class="table-editor__col-head"
+                :class="{ selected: selectedColumn === columnIndex }"
+              >{{ columnLabel(columnIndex) }}</th>
+            </tr>
+          </thead>
           <tbody>
-            <tr v-for="(row, rowIndex) in sheet.rows" :key="rowIndex" :class="{ 'table-editor__header': rowIndex === 0 }">
-              <th scope="row" :class="{ selected: selectedRow === rowIndex }">{{ rowIndex === 0 ? '表头' : rowIndex }}</th>
-              <td v-for="(cell, columnIndex) in row" :key="columnIndex" :class="{ selected: selectedRow === rowIndex && selectedColumn === columnIndex }">
-                <textarea :value="cell" rows="1" :maxlength="TABLE_LIMITS.cellLength" :aria-label="`${sheet.name}，${rowIndex === 0 ? '表头' : `第 ${rowIndex} 行`}，第 ${columnIndex + 1} 列`" @focus="selectedRow = rowIndex; selectedColumn = columnIndex" @input="editCell($event, rowIndex, columnIndex)" @paste="paste($event, rowIndex, columnIndex)" />
+            <tr v-for="(row, rowIndex) in sheet.rows" :key="rowIndex">
+              <th scope="row" class="table-editor__row-head" :class="{ selected: selectedRow === rowIndex }">{{ rowIndex + 1 }}</th>
+              <td
+                v-for="(cell, columnIndex) in row"
+                :key="columnIndex"
+                class="table-editor__cell"
+                :class="{
+                  'table-editor__cell--head-row': rowIndex === 0,
+                  'table-editor__cell--active': selectedRow === rowIndex && selectedColumn === columnIndex,
+                  'table-editor__cell--marked': selectedRow === rowIndex || selectedColumn === columnIndex,
+                }"
+              >
+                <textarea
+                  :value="cell"
+                  rows="1"
+                  :maxlength="TABLE_LIMITS.cellLength"
+                  spellcheck="false"
+                  :aria-label="`${sheet.name} ${columnLabel(columnIndex)}${rowIndex + 1}`"
+                  @focus="selectCell(rowIndex, columnIndex)"
+                  @input="editCell($event, rowIndex, columnIndex)"
+                  @paste="paste($event, rowIndex, columnIndex)"
+                />
               </td>
             </tr>
           </tbody>
         </table>
       </div>
+
       <div class="table-editor__sheets" aria-label="工作表">
-        <button v-for="item in config.sheets" :key="item.id" type="button" :aria-pressed="item.id === sheet.id" @click="changeSheet(item.id)">{{ item.name }}</button>
-        <button type="button" :disabled="config.sheets.length >= TABLE_LIMITS.sheets" @click="addSheet">＋ 工作表</button>
+        <button
+          v-for="item in config.sheets"
+          :key="item.id"
+          type="button"
+          class="table-editor__tab"
+          :aria-pressed="item.id === sheet.id"
+          @click="changeSheet(item.id)"
+        >{{ item.name }}</button>
+        <button type="button" class="table-editor__tab table-editor__tab--ghost" :disabled="config.sheets.length >= TABLE_LIMITS.sheets" @click="addSheet">＋</button>
+        <span class="table-editor__sep" aria-hidden="true" />
         <button type="button" @click="renameSheet">重命名</button>
         <button type="button" :disabled="config.sheets.length <= 1" @click="deleteSheet">删除工作表</button>
+        <span class="table-editor__bar-note">{{ sheet.rows.length - 1 }} 行 × {{ sheet.rows[0].length }} 列</span>
       </div>
     </template>
     <div v-else class="table-editor__empty">
       <p v-if="parseError" role="alert" class="table-editor__error">{{ parseError }} 当前禁止编辑，以免覆盖原始数据。</p>
-      <template v-else><h3>多工作表</h3><p>编辑单元格、增删行列、排序与粘贴表格数据。</p><button type="button" @click="initialize">创建表格</button></template>
+      <template v-else>
+        <h3>新建表格</h3>
+        <p>首行固定为表头，支持多工作表、增删行列、排序与从 Excel / Sheets 粘贴。</p>
+        <button type="button" class="table-editor__primary" @click="initialize">创建表格</button>
+      </template>
       <p v-if="content?.trim()">现有正文（创建表格前请留存）</p>
       <pre v-if="content?.trim()">{{ content }}</pre>
     </div>
@@ -158,24 +247,87 @@ function paste(event: ClipboardEvent, row: number, column: number) {
 </template>
 
 <style scoped>
-.table-editor { display: flex; flex-direction: column; height: 100%; color: var(--sl-color-text); background: var(--sl-color-bg); }
-.table-editor__toolbar, .table-editor__sheets { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem; padding: .75rem; flex-shrink: 0; }
-.table-editor button, .table-editor select { padding: .35rem .6rem; border: 1px solid var(--sl-color-gray-300); border-radius: 5px; background: var(--sl-color-bg); color: inherit; font: inherit; font-size: .8rem; }
-.table-editor button { cursor: pointer; }
-.table-editor button:disabled { opacity: .45; cursor: not-allowed; }
-.table-editor button[aria-pressed="true"] { background: var(--sl-color-primary-10); border-color: var(--sl-color-primary); font-weight: 600; }
-.table-editor__hint { margin: 0; padding: 0 .75rem .6rem; font-size: .75rem; color: var(--sl-color-text-secondary); }
-.table-editor__scroll { overflow: auto; flex: 1; min-height: 0; border-block: 1px solid var(--sl-color-gray-200); }
-.table-editor table { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: .8125rem; }
-.table-editor caption { padding: .5rem; text-align: left; color: var(--sl-color-text-secondary); }
-.table-editor th, .table-editor td { border-right: 1px solid var(--sl-color-gray-200); border-bottom: 1px solid var(--sl-color-gray-200); padding: 0; }
-.table-editor th { min-width: 3.5rem; background: var(--sl-color-gray-100); }
-.table-editor td { width: 180px; min-width: 150px; }
-.table-editor textarea { display: block; box-sizing: border-box; width: 100%; min-height: 2.4rem; padding: .55rem; border: 0; resize: vertical; font: inherit; color: inherit; background: transparent; }
-.table-editor textarea:focus { outline: 2px solid var(--sl-color-primary); outline-offset: -2px; }
-.table-editor__header { background: var(--sl-color-gray-100); font-weight: 600; position: sticky; top: 0; z-index: 1; }
-.table-editor .selected { background: var(--sl-color-primary-10); }
-.table-editor__error { color: var(--sl-color-red-700); padding: .5rem .75rem; margin: 0; }
+.table-editor { display: flex; flex-direction: column; height: 100%; min-height: 0; color: var(--iwiki-fg); background: var(--iwiki-bg, #f7f8fa); }
+.table-editor__bar,
+.table-editor__sheets {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .375rem;
+  padding: .5rem .75rem; flex-shrink: 0; background: var(--iwiki-card, #fff);
+}
+.table-editor__bar { border-bottom: 1px solid var(--iwiki-border-subtle, #e5e7eb); }
+.table-editor__sheets { border-top: 1px solid var(--iwiki-border-subtle, #e5e7eb); }
+.table-editor button {
+  padding: .3rem .55rem; border: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  border-radius: 4px; background: var(--iwiki-card, #fff); color: inherit;
+  font: inherit; font-size: .78rem; cursor: pointer;
+}
+.table-editor button:hover:not(:disabled) { border-color: var(--iwiki-primary); color: var(--iwiki-primary); }
+.table-editor button:disabled { opacity: .4; cursor: not-allowed; }
+.table-editor__sep { width: 1px; height: 1rem; background: var(--iwiki-border-subtle, #e5e7eb); }
+.table-editor__bar-note { color: var(--iwiki-muted-fg); font-size: .72rem; }
+
+/* 名称框 + 编辑栏 */
+.table-editor__formula {
+  display: flex; align-items: center; gap: .5rem; flex-shrink: 0;
+  padding: .375rem .75rem; background: var(--iwiki-card, #fff);
+  border-bottom: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+}
+.table-editor__ref {
+  min-width: 3.5rem; padding: .2rem .5rem; text-align: center;
+  border: 1px solid var(--iwiki-border-subtle, #e5e7eb); border-radius: 4px;
+  background: var(--iwiki-muted, #f3f4f6); font-size: .78rem; font-variant-numeric: tabular-nums;
+}
+.table-editor__fx { color: var(--iwiki-muted-fg); font-size: .78rem; font-style: italic; }
+.table-editor__formula-input {
+  flex: 1; min-width: 0; padding: .25rem .5rem; border: 1px solid transparent;
+  border-radius: 4px; background: transparent; color: inherit; font: inherit; font-size: .8125rem;
+}
+.table-editor__formula-input:focus { outline: none; border-color: var(--iwiki-border-subtle, #e5e7eb); background: #fff; }
+
+.table-editor__scroll { overflow: auto; flex: 1; min-height: 0; }
+.table-editor__grid { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: .8125rem; background: #fff; }
+.table-editor__grid th,
+.table-editor__grid td { padding: 0; border-right: 1px solid #e2e5ea; border-bottom: 1px solid #e2e5ea; }
+
+/* 行列标头：固定、浅灰、不可编辑，与表格软件一致 */
+.table-editor__corner,
+.table-editor__col-head,
+.table-editor__row-head {
+  position: sticky; background: #f4f5f7; color: #5f6672;
+  font-weight: 400; font-size: .72rem; text-align: center; user-select: none;
+}
+.table-editor__corner { top: 0; left: 0; z-index: 3; width: 2.75rem; min-width: 2.75rem; }
+.table-editor__col-head { top: 0; z-index: 2; min-width: 7rem; height: 1.6rem; }
+.table-editor__row-head { left: 0; z-index: 1; width: 2.75rem; min-width: 2.75rem; }
+.table-editor__col-head.selected,
+.table-editor__row-head.selected { background: var(--iwiki-primary-soft, #e6ecff); color: var(--iwiki-primary); font-weight: 600; }
+
+.table-editor__cell { width: 10rem; min-width: 7rem; background: #fff; }
+.table-editor__cell--head-row { background: #f4f5f7; font-weight: 600; }
+.table-editor__cell--marked { background: #f8faff; }
+.table-editor__cell--head-row.table-editor__cell--marked { background: #eef1f5; }
+/* 活动单元格：清晰描边，不靠灯光效果 */
+.table-editor__cell--active { outline: 2px solid var(--iwiki-primary); outline-offset: -2px; z-index: 1; }
+.table-editor__cell textarea {
+  display: block; box-sizing: border-box; width: 100%; height: 1.9rem;
+  padding: .3rem .5rem; border: 0; background: transparent; color: inherit;
+  font: inherit; line-height: 1.3; resize: none; overflow: hidden;
+  white-space: nowrap;
+}
+.table-editor__cell textarea:focus { outline: none; background: #fff; }
+
+.table-editor__tab {
+  border-radius: 4px 4px 0 0; border-bottom-color: transparent !important;
+  font-size: .78rem;
+}
+.table-editor__tab[aria-pressed="true"] {
+  background: var(--iwiki-primary-soft, #e6ecff); border-color: var(--iwiki-primary);
+  color: var(--iwiki-primary); font-weight: 600;
+}
+.table-editor__tab--ghost { padding: .3rem .5rem; }
+.table-editor__error { color: #b42318; padding: .5rem .75rem; margin: 0; font-size: .8rem; }
 .table-editor__empty { overflow: auto; padding: 2rem; }
+.table-editor__empty h3 { margin: 0 0 .4rem; font-size: 1rem; }
+.table-editor__empty p { color: var(--iwiki-muted-fg); font-size: .85rem; }
+.table-editor__primary { padding: .45rem .9rem !important; border-color: var(--iwiki-primary) !important; background: var(--iwiki-primary) !important; color: #fff !important; }
 .table-editor pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
