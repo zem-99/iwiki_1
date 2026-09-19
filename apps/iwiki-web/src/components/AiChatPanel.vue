@@ -694,6 +694,24 @@ function applyPrompt(text: string) {
   nextTick(() => inputRef.value?.focus());
 }
 
+/** 长任务进度文字：由最后一个运行中的工具卡片推导（流式无 delta 时给用户明确的阶段反馈） */
+const stageText = computed(() => {
+  if (!streaming.value) return '';
+  const steps = chat.messages.find((m) => m.streaming)?.agentSteps ?? [];
+  const running = [...steps].reverse().find((s) => s.status === 'running');
+  if (!running) return '';
+  switch (running.name) {
+    case 'search_kb': return '正在检索知识库…';
+    case 'list_docs': case 'list_spaces': case 'list_recent_docs': return '正在盘点文档…';
+    case 'read_doc': case 'get_doc_outline': case 'read_current_doc': return '正在阅读文档…';
+    case 'search_web': return '正在联网搜索…';
+    case 'fetch_url': return '正在抓取网页正文…';
+    case 'write_note': return '正在保存笔记…';
+    case 'append_to_doc': return '正在追加内容…';
+    default: return '正在执行工具…';
+  }
+});
+
 function stopGeneration() {
   if (!streaming.value) return;
   abortRef.value?.abort();
@@ -1133,6 +1151,7 @@ onUnmounted(() => {
     type="button"
     class="ai-float-trigger"
     aria-label="打开 AI 问答"
+    data-onboarding-target="ai-float"
     @click="toggleFloat"
   >
     <span class="ai-float-trigger__icon" aria-hidden="true">
@@ -1563,6 +1582,10 @@ onUnmounted(() => {
                   class="ai-msg__markdown"
                 />
                 <span v-else class="ai-msg__text">{{ msg.content }}</span>
+                <span
+                  v-if="msg.role === 'assistant' && msg.streaming && streaming && stageText"
+                  class="ai-msg__stage"
+                >{{ stageText }}</span>
                 <span v-if="msg.streaming" class="ai-msg__cursor" aria-hidden="true" />
               </div>
 
@@ -2545,6 +2568,18 @@ onUnmounted(() => {
   vertical-align: text-bottom;
   background: var(--iwiki-primary);
   animation: ai-cursor-blink 0.9s step-end infinite;
+}
+.ai-msg__stage {
+  display: inline-block;
+  margin-left: 0.5rem;
+  font-size: 0.75rem;
+  color: var(--iwiki-muted-fg);
+  vertical-align: text-bottom;
+  animation: ai-stage-pulse 1.6s ease-in-out infinite;
+}
+@keyframes ai-stage-pulse {
+  0%, 100% { opacity: 0.55; }
+  50% { opacity: 1; }
 }
 @keyframes ai-cursor-blink {
   0%, 100% { opacity: 1; }

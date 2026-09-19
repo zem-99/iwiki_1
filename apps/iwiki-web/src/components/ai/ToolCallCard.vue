@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
 import type { AgentStep } from '@/services/ai-agent-client';
 
 const props = withDefaults(
@@ -62,6 +62,41 @@ function scorePercent(score?: number): string {
 function retry() {
   emit('retry', props.step);
 }
+
+/** 运行中实时耗时计数 + 长任务阶段提示（>10s 的抓取/保存等给用户明确进度） */
+const liveMs = ref(0);
+let liveTimer: ReturnType<typeof setInterval> | undefined;
+const startLive = () => {
+  if (liveTimer) return;
+  const startedAt = Date.now();
+  liveMs.value = 0;
+  liveTimer = setInterval(() => {
+    liveMs.value = Date.now() - startedAt;
+  }, 100);
+};
+const stopLive = () => {
+  if (liveTimer) {
+    clearInterval(liveTimer);
+    liveTimer = undefined;
+  }
+};
+watch(
+  () => props.step.status,
+  (s) => (s === 'running' ? startLive() : stopLive()),
+  { immediate: true }
+);
+onMounted(() => {
+  if (props.step.status === 'running') startLive();
+});
+onUnmounted(stopLive);
+
+const runningHint = computed(() => {
+  if (props.step.status !== 'running') return '';
+  if (props.step.name === 'write_note') return '正在保存…';
+  if (props.step.name === 'fetch_url') return '正在抓取网页…';
+  if (props.step.name === 'search_web') return '正在联网搜索…';
+  return '';
+});
 </script>
 
 <template>
@@ -89,7 +124,11 @@ function retry() {
       </span>
       <span class="tcc__name">{{ label }}</span>
       <span v-if="step.argsSummary" class="tcc__args">{{ step.argsSummary }}</span>
-      <span v-if="step.status === 'ok' && step.ms != null" class="tcc__ms">{{ (step.ms / 1000).toFixed(1) }}s</span>
+      <span v-if="runningHint" class="tcc__hint">{{ runningHint }}</span>
+      <span
+        v-if="step.status === 'running' || (step.status === 'ok' && step.ms != null)"
+        class="tcc__ms"
+      >{{ step.status === 'running' ? `${(liveMs / 1000).toFixed(1)}s` : `${((step.ms ?? 0) / 1000).toFixed(1)}s` }}</span>
       <svg
         class="tcc__chevron"
         :class="{ 'tcc__chevron--open': expanded }"
@@ -234,6 +273,14 @@ function retry() {
   text-overflow: ellipsis;
   white-space: nowrap;
   min-width: 0;
+}
+.tcc__hint {
+  flex: none;
+  font-size: 0.6875rem;
+  color: var(--iwiki-text-secondary, var(--iwiki-text-2, #6b7280));
+}
+.tcc__hint + .tcc__ms {
+  margin-left: auto;
 }
 .tcc__ms {
   margin-left: auto;
