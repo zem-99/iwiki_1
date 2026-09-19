@@ -27,6 +27,9 @@ const {
   saveAgentSettings,
   setModelEnabledForUsers,
   modelAccessSaving,
+  defaultModelOptions,
+  changeDefaultModel,
+  changeModelEnabled,
   customEndpointForm,
   editingCustomEndpointId,
   customEndpointSaving,
@@ -463,10 +466,26 @@ watch(activeSection, (section) => {
           </div>
 
           <div v-if="aiSettings.models?.length" class="admin-card admin-card--wide">
-            <h3 class="admin-card__title">普通用户可用模型</h3>
+            <h3 class="admin-card__title">默认模型与可用范围</h3>
             <p class="admin-hint admin-hint--tight">
-              关闭后普通用户在 AI 对话与 CodeWiki 中不可见、不可选；平台管理员始终可用。
+              修改后立即保存。全局关闭对所有用户（含管理员）生效；普通用户开关单独控制开放范围。
+              默认模型只能选择已配置且全局启用的模型；不可用时自动回退到其他可用模型。
             </p>
+            <label class="admin-form">
+              <span>默认模型</span>
+              <select
+                class="admin-audit__select"
+                :value="aiSettings.defaultModel ?? ''"
+                :disabled="modelAccessSaving"
+                @change="changeDefaultModel"
+              >
+                <option value="">自动选择</option>
+                <option v-for="model in defaultModelOptions" :key="model.id" :value="model.id">
+                  {{ model.label }}
+                </option>
+              </select>
+            </label>
+            <p v-if="!defaultModelOptions.length" class="admin-hint">暂无已配置且全局启用的模型。</p>
             <ul class="admin-model-access">
               <li v-for="m in aiSettings.models" :key="m.id" class="admin-model-access__item">
                 <div class="admin-model-access__main">
@@ -480,6 +499,16 @@ watch(activeSection, (section) => {
                     <template v-if="!m.configured"> · 未配置</template>
                   </span>
                 </div>
+                <label class="admin-model-access__switch">
+                  <input
+                    type="checkbox"
+                    :checked="m.enabled"
+                    :disabled="modelAccessSaving"
+                    :aria-label="`${m.label} 全局启用`"
+                    @change="changeModelEnabled(m.id, $event)"
+                  />
+                  <span>{{ m.enabled ? '全局启用' : '全局关闭' }}</span>
+                </label>
                 <label class="admin-model-access__switch">
                   <input
                     type="checkbox"
@@ -514,7 +543,7 @@ watch(activeSection, (section) => {
               <h4 class="admin-agent__sub">联网搜索（search_web）</h4>
               <p class="admin-hint admin-hint--tight">
                 填写完整搜索接口地址（POST JSON，例如 Tavily/博查兼容端点）；
-                仅启用但未配置地址时该工具灰色降级，不影响其余工具。API Key 可为空（无 Key 服务会省略 Authorization 头）。
+                需启用并配置完整地址与 API Key 才可使用。缺少地址或 Key 时工具灰色降级，不影响其余工具。
               </p>
               <div class="admin-ai-status admin-ai-status--sub">
                 <span
@@ -536,16 +565,16 @@ watch(activeSection, (section) => {
                 </label>
                 <SlInput
                   v-model="agentSearchWebBaseUrl"
-                  placeholder="搜索服务 Base URL（如 https://api.tavily.com）"
+                  placeholder="完整搜索接口 URL（如 https://api.tavily.com/search）"
                   autocomplete="off"
                 />
                 <SlInput
                   v-model="agentSearchWebApiKey"
                   type="password"
                   :placeholder="
-                    aiSettings.agent?.searchWeb.configured
+                    aiSettings.agent?.searchWeb.maskedKey
                       ? 'API Key（留空则保持原值；输入 __clear__ 清除）'
-                      : 'API Key'
+                      : 'API Key（必填，缺少时联网搜索不可用）'
                   "
                   autocomplete="off"
                 />

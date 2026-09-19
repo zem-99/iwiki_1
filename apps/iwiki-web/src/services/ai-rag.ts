@@ -22,6 +22,17 @@ export interface RagMessage {
   /** Agent 模式：本次生成的笔记 */
   notes?: AgentNoteRef[];
   streaming?: boolean;
+  agentRun?: {
+    runId: string;
+    cursor: number;
+    status: 'running' | 'done' | 'clarify' | 'error' | 'cancelled';
+    request: import('./ai-agent-client').AgentRunOptions;
+    startedAt: number;
+    progress?: string;
+    linkIndex?: number;
+    reconnecting?: boolean;
+    webFollowupUsed?: boolean;
+  };
 }
 
 export type AiScope = 'global' | 'document' | 'space' | 'pages';

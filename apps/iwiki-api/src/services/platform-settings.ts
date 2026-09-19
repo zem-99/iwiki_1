@@ -10,7 +10,7 @@ import {
   setWebSearchConfig,
 } from './web-search.js';
 import type { BuiltinAiProviderId } from './ai-models.js';
-import { AI_MODELS, isCustomModelConfigured, isKnownModel, listAllModels } from './ai-models.js';
+import { AI_MODELS, isCustomModelConfigured, isKnownModel, listAllModels, pickDefaultModel } from './ai-models.js';
 import { decryptSecret, encryptSecret, isStoredEncrypted } from './secret-crypto.js';
 
 const PROVIDER_KEYS: Record<BuiltinAiProviderId, string> = {
@@ -100,7 +100,7 @@ export function isModelEnabledForUsers(modelId: string): boolean {
 
 /** 用户侧是否可用：已配置密钥，且（管理员 或 对普通用户开启） */
 export function isModelAvailableToUser(modelId: string, isAdmin: boolean): boolean {
-  if (!isModelConfigured(modelId)) return false;
+  if (!isModelConfigured(modelId) || getDisabledModelSet().has(modelId)) return false;
   if (isAdmin) return true;
   return isModelEnabledForUsers(modelId);
 }
@@ -155,8 +155,14 @@ function getProviderAdminStatus(provider: BuiltinAiProviderId): AiProviderAdminS
 
 export function getAiSettingsForAdmin() {
   const enabledMap = getUserModelEnabledMap();
+  const disabled = getDisabledModelSet();
+  const availableIds = listAllModels()
+    .filter((model) => isModelConfigured(model.id) && !disabled.has(model.id))
+    .map((model) => model.id);
   return {
     configured: isAiConfigured(),
+    defaultModel: getModelDefault(),
+    effectiveDefaultModel: pickDefaultModel(availableIds, getModelDefault()),
     providers: {
       deepseek: getProviderAdminStatus('deepseek'),
     },
@@ -169,6 +175,7 @@ export function getAiSettingsForAdmin() {
       format: model.format,
       apiModel: model.apiModel,
       configured: isModelConfigured(model.id),
+      enabled: !disabled.has(model.id),
       enabledForUsers: Object.prototype.hasOwnProperty.call(enabledMap, model.id)
         ? enabledMap[model.id] !== false
         : true,
@@ -281,12 +288,15 @@ const DEFAULT_MODEL_KEY = 'ai_default_model';
 
 export function getModelDefault(): string | null {
   const v = getDbSetting(DEFAULT_MODEL_KEY);
-  return v && isKnownModel(v) ? v : null;
+  return v && isModelConfigured(v) && !getDisabledModelSet().has(v) ? v : null;
 }
 
 export function setModelDefault(modelId: string | null, updatedBy: string | null): void {
-  if (modelId && !isKnownModel(modelId)) {
+  if (modelId !== null && (typeof modelId !== 'string' || !isKnownModel(modelId))) {
     throw new Error('未知的模型 id');
+  }
+  if (modelId && (!isModelConfigured(modelId) || getDisabledModelSet().has(modelId))) {
+    throw new Error('默认模型必须已配置且全局启用');
   }
   const now = new Date().toISOString();
   if (!modelId) {

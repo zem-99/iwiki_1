@@ -679,7 +679,7 @@ async function searchWeb(query: string, signal?: AbortSignal): Promise<AgentTool
         hits: [],
         hint: '联网搜索未配置：平台管理员尚未配置搜索 API。请仅依据知识库内容回答，并如实告知用户当前未联网；如判断联网结果对用户重要，可建议管理员在「平台管理 → AI 问答」中配置。',
       },
-      summary: '联网搜索未配置，仅使用知识库',
+      summary: '请到平台管理 → AI 问答 配置搜索服务（接口地址、API Key 和启用开关）；当前仅使用知识库',
       webHits: [],
     };
   }

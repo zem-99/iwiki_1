@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue';
+import { agentProgressLabel } from '@/services/agent-message';
 import type { AgentStep } from '@/services/ai-agent-client';
 
 const props = withDefaults(
@@ -14,6 +15,7 @@ const props = withDefaults(
 const emit = defineEmits<{
   (e: 'open', spaceId: string, pageId: string): void;
   (e: 'openUrl', url: string): void;
+  (e: 'edit', spaceId: string, pageId: string): void;
   (e: 'retry', step: AgentStep): void;
 }>();
 
@@ -68,8 +70,8 @@ const liveMs = ref(0);
 let liveTimer: ReturnType<typeof setInterval> | undefined;
 const startLive = () => {
   if (liveTimer) return;
-  const startedAt = Date.now();
-  liveMs.value = 0;
+  const startedAt = props.step.startedAt ?? Date.now();
+  liveMs.value = Date.now() - startedAt;
   liveTimer = setInterval(() => {
     liveMs.value = Date.now() - startedAt;
   }, 100);
@@ -92,6 +94,8 @@ onUnmounted(stopLive);
 
 const runningHint = computed(() => {
   if (props.step.status !== 'running') return '';
+  const progress = agentProgressLabel(props.step.progress, props.step.linkIndex);
+  if (progress) return progress;
   if (props.step.name === 'write_note') return '正在保存…';
   if (props.step.name === 'fetch_url') return '正在抓取网页…';
   if (props.step.name === 'search_web') return '正在联网搜索…';
@@ -144,6 +148,11 @@ const runningHint = computed(() => {
       </svg>
     </button>
 
+    <div v-if="step.noteRef" class="tcc__actions">
+      <button type="button" class="tcc__link" @click.stop="emit('open', step.noteRef.spaceId, step.noteRef.pageId)">打开笔记</button>
+      <button type="button" class="tcc__link" @click.stop="emit('edit', step.noteRef.spaceId, step.noteRef.pageId)">继续编辑</button>
+    </div>
+    <p v-if="step.status === 'running' && liveMs >= 10000" class="tcc__elapsed" role="status">{{ runningHint || '正在执行工具…' }} · 已用时 {{ Math.floor(liveMs / 1000) }} 秒</p>
     <div v-if="expanded" class="tcc__body">
       <p v-if="step.status === 'error'" class="tcc__error">
         {{ step.error || step.summary || '执行失败' }}
@@ -152,14 +161,6 @@ const runningHint = computed(() => {
       <p v-else-if="step.summary" class="tcc__summary">
         <span v-if="isDegraded" class="tcc__degraded-label">已降级</span>
         {{ step.summary }}
-        <button
-          v-if="step.noteRef"
-          type="button"
-          class="tcc__link"
-          @click.stop="emit('open', step.noteRef.spaceId, step.noteRef.pageId)"
-        >
-          打开笔记 →
-        </button>
       </p>
 
       <!-- search_kb 命中列表 -->
@@ -187,6 +188,8 @@ const runningHint = computed(() => {
 </template>
 
 <style scoped>
+.tcc__actions { display: flex; gap: 1rem; padding: 0.25rem 0.625rem 0.625rem; }
+.tcc__elapsed { margin: 0; padding: 0.25rem 0.625rem 0.5rem; font-size: 0.75rem; color: var(--iwiki-muted-fg); }
 .tcc-narration {
   margin: 0 0 0.5rem;
   padding: 0.375rem 0.625rem;

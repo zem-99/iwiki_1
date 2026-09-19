@@ -1,4 +1,6 @@
 import { Router } from 'express';
+import { createHash, randomUUID } from 'node:crypto';
+import { agentRunStore, isRunId, RunStoreError } from '../services/agent/run-store.js';
 import { authMiddleware } from '../middleware/auth.js';
 import {
   buildRagSystemPrompt,
@@ -519,91 +521,123 @@ router.post('/text-task/stream', authMiddleware, async (req, res) => {
 });
 
 type AgentStreamBody = {
+  run_id?: string;
+  resume?: boolean;
   question?: string;
   model?: string;
   pageId?: string;
   spaceId?: string;
   allowWeb?: boolean;
+  webSearchFirst?: boolean;
   history?: { role: 'user' | 'assistant'; content: string }[];
 };
 
-/**
- * Wiki Agent 工具调用流（SSE）。
- * 过程事件：meta/thinking/delta/tool_call/tool_result/clarify/done/error（见 services/agent/loop.ts）。
- * 权限：所有工具内部按当前登录用户过滤，接口本身只做「总开关 + 模型可用性」校验。
+/** Obtain once per NEW logical task; persist before posting the initial request.
+ * Reuse the exact ticket on ambiguous pre-response retries, then resume after any
+ * stream response. A fresh ticket is a new task, never a retry of an old one.
  */
-router.post('/agent/stream', authMiddleware, async (req, res) => {
-  if (!isAgentEnabled()) {
-    res.status(403).json({ error: 'Agent 工具模式未开启，请联系管理员在「平台管理 → AI 问答」开启' });
-    return;
-  }
+router.get('/agent/runs/creation-token', authMiddleware, (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(agentRunStore.issueTicket(req.user!.id));
+});
 
-  const body = (req.body ?? {}) as AgentStreamBody;
-  const question = String(body.question ?? '').trim();
-  if (!question) {
-    res.status(400).json({ error: '缺少 question' });
-    return;
-  }
-  if (question.length > 4000) {
-    res.status(400).json({ error: '问题过长（最多 4000 字符）' });
-    return;
-  }
-
-  const modelRes = resolveModelForRequest(body.model, isPlatformAdmin(req.user!.id));
-  if ('error' in modelRes) {
-    res.status(modelRes.status).json({ error: modelRes.error });
-    return;
-  }
-
-  const userId = req.user!.id;
-  const ctx: AgentToolContext = {
-    currentDocId: String(body.pageId ?? '').trim() || undefined,
-    currentSpaceId: String(body.spaceId ?? '').trim() || undefined,
-  };
-  const history = Array.isArray(body.history)
-    ? body.history
-        .filter(
-          (m): m is { role: 'user' | 'assistant'; content: string } =>
-            (m?.role === 'user' || m?.role === 'assistant') && typeof m?.content === 'string'
-        )
-        .slice(-8)
-    : [];
-
-  res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
-  res.setHeader('Cache-Control', 'no-cache, no-transform');
-  res.setHeader('Connection', 'keep-alive');
-  res.setHeader('X-Accel-Buffering', 'no');
-  res.flushHeaders?.();
-
-  let clientAborted = false;
-  const controller = new AbortController();
-  const abortClient = () => {
-    if (clientAborted) return;
-    clientAborted = true;
-    controller.abort();
-  };
-  req.on('aborted', abortClient);
-  res.on('close', () => {
-    if (!res.writableEnded) abortClient();
-  });
-
+router.post('/agent/runs/:runId/cancel', authMiddleware, (req, res) => {
   try {
-    await runAgentStream({
-      userId,
-      ctx,
-      question,
-      model: modelRes.model,
-      history,
-      allowWeb: body.allowWeb !== false,
-      signal: controller.signal,
-      write: (event) => {
-        if (!clientAborted) writeSse(res, event);
+    if (!isRunId(req.params.runId)) throw new RunStoreError(400, '无效的 run_id');
+    agentRunStore.cancel(req.user!.id, req.params.runId.toLowerCase(), req.get('X-Agent-Creation-Token'));
+    res.json({ run_id: req.params.runId.toLowerCase(), cancelled: true });
+  } catch (error) {
+    res.status(error instanceof RunStoreError ? error.status : 500).json({ error: error instanceof Error ? error.message : '停止失败' });
+  }
+});
+
+/** Journal admission/subscription is synchronous; disconnect only detaches transport. */
+router.post('/agent/stream', authMiddleware, (req, res) => {
+  try {
+    const body = (req.body ?? {}) as AgentStreamBody;
+    const userId = req.user!.id;
+    const legacy = body.run_id === undefined && body.resume !== true;
+    if (!legacy && !isRunId(body.run_id)) throw new RunStoreError(400, '无效的 run_id');
+    const runId = legacy ? randomUUID() : body.run_id!.toLowerCase();
+    const cursorHeader = req.get('Last-Event-ID') ?? '0';
+    if (!/^\d+$/.test(cursorHeader) || !Number.isSafeInteger(Number(cursorHeader))) throw new RunStoreError(400, '无效的 Last-Event-ID');
+    const after = Number(cursorHeader);
+
+    if (body.resume !== true) {
+      // Fingerprint requested options, not the current resolved default model: an
+      // identical retry must still replay if platform settings changed meanwhile.
+      if (body.model !== undefined && typeof body.model !== 'string') throw new RunStoreError(400, '无效的 model');
+      if (body.allowWeb !== undefined && typeof body.allowWeb !== 'boolean') throw new RunStoreError(400, '无效的 allowWeb');
+      if (body.webSearchFirst !== undefined && typeof body.webSearchFirst !== 'boolean') throw new RunStoreError(400, '无效的 webSearchFirst');
+      const question = String(body.question ?? '').trim();
+      if (!question || question.length > 4000) throw new RunStoreError(400, 'question 需要 1–4000 字符');
+      const ctx: AgentToolContext = {
+        currentDocId: String(body.pageId ?? '').trim() || undefined,
+        currentSpaceId: String(body.spaceId ?? '').trim() || undefined,
+      };
+      const history = Array.isArray(body.history) ? body.history.filter(
+        (m): m is { role: 'user' | 'assistant'; content: string } =>
+          (m?.role === 'user' || m?.role === 'assistant') && typeof m?.content === 'string'
+      ).slice(-8).map(m => ({ role: m.role, content: m.content })) : [];
+      if (history.reduce((n, m) => n + m.content.length, 0) > 64_000 ||
+          (ctx.currentDocId?.length ?? 0) > 256 || (ctx.currentSpaceId?.length ?? 0) > 256) throw new RunStoreError(400, '上下文过长');
+      const allowWeb = body.allowWeb !== false;
+      const webSearchFirst = body.webSearchFirst === true;
+      if (webSearchFirst && !allowWeb) throw new RunStoreError(400, '联网补充需要开启含全网');
+      const fingerprint = createHash('sha256').update(JSON.stringify({ question, model: body.model?.trim() || '', ctx, history, allowWeb, webSearchFirst })).digest('hex');
+      if (!agentRunStore.existing(userId, runId, fingerprint)) {
+        if (after !== 0) throw new RunStoreError(410, '运行不存在，不能从此事件继续');
+        if (!isAgentEnabled()) throw new RunStoreError(403, 'Agent 工具模式未开启，请联系管理员');
+        const modelRes = resolveModelForRequest(body.model, isPlatformAdmin(userId));
+        if ('error' in modelRes) throw new RunStoreError(modelRes.status, modelRes.error);
+        agentRunStore.create(userId, runId, fingerprint, req.get('X-Agent-Creation-Token'),
+          (write, signal) => runAgentStream({ userId, ctx, question, model: modelRes.model,
+            history, allowWeb, webSearchFirst, signal, write, isAborted: () => signal.aborted }), legacy);
+      }
+    }
+    agentRunStore.validateCursor(userId, runId, after);
+    res.setHeader('Content-Type', 'text/event-stream; charset=utf-8');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.setHeader('X-Agent-Run-ID', runId);
+    res.flushHeaders?.();
+    let unsubscribe: (() => void) | undefined;
+    let heartbeat: ReturnType<typeof setInterval> | undefined;
+    let closed = false;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      if (heartbeat) clearInterval(heartbeat);
+      req.off('aborted', close);
+      res.off('close', close);
+      unsubscribe?.();
+      if (!res.writableEnded && !res.destroyed) res.end();
+    };
+    req.on('aborted', close);
+    res.on('close', close);
+    unsubscribe = agentRunStore.subscribe(userId, runId, after, {
+      write: frame => {
+        if (closed || res.destroyed || res.writableEnded) return false;
+        const accepted = res.write(frame);
+        (res as typeof res & { flush?: () => void }).flush?.();
+        return accepted && res.writableLength < 64 * 1024;
       },
-      isAborted: () => clientAborted || controller.signal.aborted,
+      close,
     });
-  } finally {
-    req.off('aborted', abortClient);
-    if (!res.writableEnded) res.end();
+    if (closed) unsubscribe();
+    else {
+      heartbeat = setInterval(() => {
+        try {
+          if (!res.write(': heartbeat\n\n')) close();
+          (res as typeof res & { flush?: () => void }).flush?.();
+        } catch { close(); }
+      }, 15_000);
+      heartbeat.unref();
+    }
+  } catch (error) {
+    if (res.headersSent) { res.end(); return; }
+    res.status(error instanceof RunStoreError ? error.status : 500).json({ error: error instanceof Error ? error.message : 'Agent 执行失败' });
   }
 });
 

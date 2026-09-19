@@ -1,5 +1,6 @@
 import { apiUrl } from '@/config/api-base';
 import { getToken } from './api';
+import { consumeAgentStream } from './agent-stream-transport';
 
 /** 与后端 services/agent/loop.ts 的 AgentSseEvent 对应 */
 
@@ -44,9 +45,12 @@ export interface AgentStep {
   kbHits?: AgentKbHit[];
   webHits?: AgentWebHit[];
   noteRef?: AgentNoteRef;
+  startedAt?: number;
+  progress?: string;
+  linkIndex?: number;
 }
 
-export type AgentStreamEvent =
+export type AgentStreamEvent = (
   | { type: 'meta'; model: string; agent: true; maxTurns: number }
   | { type: 'ping'; ts: number }
   | { type: 'thinking'; content: string }
@@ -74,13 +78,22 @@ export type AgentStreamEvent =
       notes: AgentNoteRef[];
       turns: number;
     }
-  | { type: 'error'; message: string; fatal: boolean };
+  | { type: 'error'; message: string; fatal: boolean }
+  | { type: 'cancelled' }
+  | { type: 'progress'; stage: string; toolCallId?: string; linkIndex?: number }
+) & { run_id?: string; event_id?: number };
 
 export interface AgentStreamHandlers {
   onEvent?: (event: AgentStreamEvent) => void;
+  onReconnect?: () => void;
 }
 
 export interface AgentRunOptions {
+  run_id?: string;
+  resume?: boolean;
+  lastEventId?: number;
+  creation_token?: string;
+  webSearchFirst?: boolean;
   question: string;
   model?: string;
   pageId?: string;
@@ -103,63 +116,33 @@ function parseSseBuffer(buffer: string, onEvent: (payload: string) => void): str
   return rest;
 }
 
-/** 调用 POST /api/ai/agent/stream 并逐事件回调 */
+export interface AgentCreationTicket { run_id: string; creation_token: string; expires_at: number }
+
+export function createAgentRun(): Promise<AgentCreationTicket> {
+  return apiRequest('/ai/agent/runs/creation-token');
+}
+
+export const activeAgentReaders = new Map<string, AbortController>();
+
+export function cancelAgentRun(runId: string, creationToken?: string): Promise<unknown> {
+  return apiRequest(`/ai/agent/runs/${encodeURIComponent(runId)}/cancel`, {
+    method: 'POST', headers: creationToken ? { 'X-Agent-Creation-Token': creationToken } : {},
+  });
+}
+
+/** Abort disconnects this reader; only cancelAgentRun stops server work. */
 export async function runAgentStream(
   options: AgentRunOptions,
   handlers: AgentStreamHandlers = {},
   signal?: AbortSignal
 ): Promise<void> {
-  const token = getToken();
-  const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Accept: 'text/event-stream',
-  };
-  if (token) headers.Authorization = `Bearer ${token}`;
-
-  const res = await fetch(apiUrl('/ai/agent/stream'), {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(options),
-    signal,
+  const { resume, lastEventId, creation_token, ...request } = options;
+  if (!request.run_id) throw new Error('缺少任务编号');
+  return consumeAgentStream<AgentStreamEvent>({
+    url: apiUrl('/ai/agent/stream'), token: getToken(),
+    options: { ...request, run_id: request.run_id }, creationToken: creation_token,
+    resume, lastEventId, signal, ...handlers,
   });
-
-  if (!res.ok) {
-    const data = (await res.json().catch(() => ({}))) as { error?: string };
-    throw new Error(data.error ?? `请求失败 (${res.status})`);
-  }
-  if (!res.body) {
-    throw new Error('未收到流式响应');
-  }
-
-  const reader = res.body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = '';
-  let streamError: string | null = null;
-
-  const handlePayload = (payload: string) => {
-    try {
-      const event = JSON.parse(payload) as AgentStreamEvent;
-      if (event.type === 'error') streamError = event.message;
-      handlers.onEvent?.(event);
-    } catch {
-      /* ignore malformed chunk */
-    }
-  };
-
-  while (true) {
-    const { done, value } = await reader.read();
-    if (value) {
-      buffer += decoder.decode(value, { stream: true });
-      buffer = parseSseBuffer(buffer, handlePayload);
-    }
-    if (done) break;
-  }
-  if (buffer.trim()) {
-    parseSseBuffer(`${buffer}\n`, handlePayload);
-  }
-  if (streamError) {
-    throw new Error(streamError);
-  }
 }
 
 export interface AgentToolRetryResult {
@@ -187,7 +170,7 @@ export async function retryAgentTool(
 
 async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   const token = getToken();
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+  const headers: Record<string, string> = { 'Content-Type': 'application/json', ...init.headers as Record<string, string> };
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(apiUrl(path), { ...init, headers });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };

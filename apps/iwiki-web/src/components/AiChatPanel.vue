@@ -14,10 +14,15 @@ import { useUserAvatar } from '@/composables/useUserAvatar';
 import ToolCallCard from './ai/ToolCallCard.vue';
 import {
   runAgentStream,
+  createAgentRun,
+  cancelAgentRun,
+  activeAgentReaders,
+  type AgentRunOptions,
   retryAgentTool,
   type AgentStep,
-  type AgentStreamEvent,
 } from '@/services/ai-agent-client';
+
+import { canOfferWebFollowup, agentProgressLabel } from '@/services/agent-message';
 
 const aiModels = ref<{ id: string; label: string; available: boolean }[]>([]);
 /** 后端 Agent 工具模式总开关（GET /models 返回） */
@@ -56,7 +61,11 @@ const ui = useWikiUiStore();
 const chat = useAiHomeChatStore();
 
 const input = ref('');
-const streaming = ref(false);
+const localStreaming = ref(false);
+const streaming = computed({
+  get: () => localStreaming.value || chat.messages.some((message) => message.streaming && message.agentRun?.status === 'running'),
+  set: (value: boolean) => { localStreaming.value = value; },
+});
 const modelOpen = ref(false);
 const sessionsOpen = ref(false);
 const mountOpen = ref(false);
@@ -521,7 +530,8 @@ function removeMountedPage(pageId: string) {
 watch(
   () => wiki.currentUser.id,
   (id) => {
-    if (!id) return;
+    abortRef.value?.abort();
+    if (!id) { chat.resetSession(); return; }
     void refreshAiStatus();
     chat.loadForUser(id);
     ensureSessionReady();
@@ -694,214 +704,131 @@ function applyPrompt(text: string) {
   nextTick(() => inputRef.value?.focus());
 }
 
-/** 长任务进度文字：由最后一个运行中的工具卡片推导（流式无 delta 时给用户明确的阶段反馈） */
+/** Server stages remain visible even while the model emits no text. */
+const progressNow = ref(Date.now());
+const progressTimer = setInterval(() => { progressNow.value = Date.now(); }, 1000);
 const stageText = computed(() => {
-  if (!streaming.value) return '';
-  const steps = chat.messages.find((m) => m.streaming)?.agentSteps ?? [];
-  const running = [...steps].reverse().find((s) => s.status === 'running');
-  if (!running) return '';
-  switch (running.name) {
-    case 'search_kb': return '正在检索知识库…';
-    case 'list_docs': case 'list_spaces': case 'list_recent_docs': return '正在盘点文档…';
-    case 'read_doc': case 'get_doc_outline': case 'read_current_doc': return '正在阅读文档…';
-    case 'search_web': return '正在联网搜索…';
-    case 'fetch_url': return '正在抓取网页正文…';
-    case 'write_note': return '正在保存笔记…';
-    case 'append_to_doc': return '正在追加内容…';
-    default: return '正在执行工具…';
-  }
+  const msg = chat.messages.find((m) => m.streaming && m.agentRun);
+  if (!msg?.agentRun) return '';
+  const run = msg.agentRun;
+  const elapsed = Math.floor((progressNow.value - run.startedAt) / 1000);
+  const text = run.reconnecting ? '连接中断，正在恢复…' : agentProgressLabel(run.progress, run.linkIndex) || '正在处理…';
+  return elapsed >= 10 ? `${text} · 已用时 ${elapsed} 秒` : text;
 });
 
-function stopGeneration() {
-  if (!streaming.value) return;
-  abortRef.value?.abort();
+async function stopGeneration() {
   const msg = [...messages.value].reverse().find((item) => item.streaming);
-  if (msg?.agentSteps) {
-    for (const step of msg.agentSteps) {
-      if (step.status === 'running') {
-        chat.patchAgentStep(msg.id, step.id, {
-          status: 'error',
-          error: '已停止',
-          summary: '已停止',
-        });
-      }
-    }
+  if (!msg?.agentRun) { abortRef.value?.abort(); return; }
+  const owner = chat.userId!;
+  const sessionId = chat.activeSessionId!;
+  const run = msg.agentRun;
+  // Persist the stop intent before disconnecting. Reload must never resume this run.
+  chat.updateSessionMessage(owner, sessionId, msg.id, (current) => ({
+    ...current, streaming: false,
+    content: `${current.content}${current.content ? '\n\n' : ''}（已停止生成）`,
+    agentRun: { ...current.agentRun!, status: 'cancelled', reconnecting: false },
+    agentSteps: current.agentSteps?.map((step) => step.status === 'running' ? { ...step, status: 'error', error: '已停止' } : step),
+  }));
+  activeAgentReaders.get(run.runId)?.abort();
+  streaming.value = false;
+  try { await cancelAgentRun(run.runId, run.request.creation_token); }
+  catch (error) {
+    chat.updateSessionMessage(owner, sessionId, msg.id, (current) => ({ ...current, content: `${current.content}\n停止请求未送达：${error instanceof Error ? error.message : '网络异常'}。` }));
   }
 }
 
 /* ==================== Wiki Agent 工具模式 ==================== */
-
 const agentActive = computed(() => agentEnabled.value && ui.agentMode);
 
-let agentBuffer = '';
-let narrationSeq = 0;
-
-/** Agent 事件 → 过程步骤卡片 + 流式正文 */
-async function runAgent(q: string, options: { pageId?: string; spaceId?: string; history: { role: 'user' | 'assistant'; content: string }[] }) {
-  const assistantId = `a-${Date.now()}`;
-  appendMessage({ id: assistantId, role: 'assistant', content: '', thinking: '', streaming: true });
-  persistChat();
-
+async function runAgent(q: string, options: { pageId?: string; spaceId?: string; history: { role: 'user' | 'assistant'; content: string }[]; model?: string; webSearchFirst?: boolean; allowWeb?: boolean }) {
+  const owner = chat.userId;
+  const sessionId = chat.activeSessionId;
+  if (!owner || !sessionId) return;
   streaming.value = true;
-  streamingDisplay.value = '';
-  pendingStreamContent = '';
-  agentBuffer = '';
-  const controller = new AbortController();
-  abortRef.value = controller;
-  stickToBottom.value = true;
-  nextTick(() => scrollToBottom(true));
-
-  /** 同轮已流出的正文在工具调用前折叠为旁白卡片 */
-  const foldNarration = (turn: number) => {
-    if (!agentBuffer.trim()) return;
-    chat.pushAgentStep(assistantId, {
-      id: `n-${assistantId}-${++narrationSeq}`,
-      name: '_narration',
-      argsSummary: '',
-      turn,
-      status: 'ok',
-      summary: agentBuffer.trim(),
-    });
-    agentBuffer = '';
-    streamingDisplay.value = '';
-    pendingStreamContent = '';
-  };
-
-  const onEvent = (event: AgentStreamEvent) => {
-    switch (event.type) {
-      case 'meta':
-        break;
-      case 'thinking':
-        appendToMessage(assistantId, 'thinking', event.content);
-        break;
-      case 'delta':
-      case 'interlude': {
-        const msg = findMessage(assistantId);
-        if (msg && event.content && msg.thinking && !msg.content && !agentBuffer) {
-          thinkingExpanded.value[assistantId] = false;
-        }
-        agentBuffer += event.content;
-        queueStreamRender(agentBuffer);
-        break;
-      }
-      case 'tool_call': {
-        foldNarration(event.turn);
-        chat.pushAgentStep(assistantId, {
-          id: event.id,
-          name: event.name,
-          argsSummary: event.argsSummary,
-          args: event.args,
-          turn: event.turn,
-          status: 'running',
-        });
-        nextTick(() => scrollToBottom());
-        break;
-      }
-      case 'tool_result': {
-        const current = findMessage(assistantId);
-        const step = current?.agentSteps?.find((s) => s.id === event.id);
-        chat.patchAgentStep(assistantId, event.id, {
-          status: event.ok ? 'ok' : 'error',
-          ms: event.ms,
-          summary: event.summary,
-          error: event.error,
-          kbHits: event.kbHits,
-          webHits: event.webHits,
-          noteRef: event.noteRef,
-          degraded: event.degraded,
-          args: step?.args,
-        });
-        nextTick(() => scrollToBottom());
-        break;
-      }
-      case 'clarify': {
-        foldNarration(99);
-        chat.patchMessage(assistantId, { content: event.question });
-        streamingDisplay.value = event.question;
-        break;
-      }
-      case 'done': {
-        // 剩余 buffer 即终稿正文：落入正文气泡（不能折叠成旁白，否则终稿不可见）
-        const finalText = agentBuffer.trim();
-        agentBuffer = '';
-        pendingStreamContent = '';
-        streamingDisplay.value = '';
-        chat.patchMessage(assistantId, {
-          content: finalText,
-          kbCitations: event.kbCitations,
-          webCitations: event.webCitations,
-          notes: event.notes,
-        });
-        break;
-      }
-      case 'error':
-        // 结束时由 runAgentStream 抛出，统一走 catch
-        break;
-    }
-  };
-
+  const preparing = new AbortController();
+  abortRef.value = preparing;
   try {
-    await runAgentStream(
-      {
-        question: q,
-        model: ui.aiModel,
-        pageId: options.pageId,
-        spaceId: options.spaceId,
-        history: options.history,
-        allowWeb: webIncluded.value,
-      },
-      { onEvent },
-      controller.signal
-    );
-  } catch (e) {
-    if (controller.signal.aborted) return;
-    const msg = findMessage(assistantId);
-    const errText = e instanceof Error ? e.message : 'Agent 执行失败，请稍后重试';
-    if (msg && (msg.content.trim() || msg.agentSteps?.length)) {
-      chat.patchMessage(assistantId, {
-        content: msg.content ? `${msg.content}\n\n（${errText}）` : errText,
-      });
-    } else {
-      chat.patchMessage(assistantId, { content: errText });
+    const ticket = await createAgentRun();
+    if (preparing.signal.aborted || chat.userId !== owner || chat.activeSessionId !== sessionId) return;
+    const request: AgentRunOptions = {
+      question: q, model: options.model ?? ui.aiModel, pageId: options.pageId, spaceId: options.spaceId,
+      history: options.history, allowWeb: options.allowWeb ?? webIncluded.value,
+      webSearchFirst: options.webSearchFirst, run_id: ticket.run_id, creation_token: ticket.creation_token,
+    };
+    const assistantId = `a-${ticket.run_id}`;
+    appendMessage({ id: assistantId, role: 'assistant', content: '', thinking: '', streaming: true,
+      agentRun: { runId: ticket.run_id, cursor: 0, status: 'running', request, startedAt: Date.now() } });
+    chat.persist();
+    await attachAgent(owner, sessionId, assistantId, false);
+  } catch (error) {
+    if (!preparing.signal.aborted && chat.userId === owner && chat.activeSessionId === sessionId) {
+      appendMessage({ id: `err-${crypto.randomUUID()}`, role: 'assistant', content: error instanceof Error ? error.message : '请求失败' });
+      chat.persist();
     }
   } finally {
-    flushStreamRender();
-    const msg = findMessage(assistantId);
-    if (msg?.agentSteps && controller.signal.aborted) {
-      for (const step of msg.agentSteps) {
-        if (step.status === 'running') {
-          chat.patchAgentStep(assistantId, step.id, {
-            status: 'error',
-            error: '已停止',
-            summary: '已停止',
-          });
-        }
-      }
-    }
-    if (msg) {
-      const hasSteps = Boolean(msg.agentSteps?.length);
-      let content = msg.content.trim()
-        ? msg.content
-        : hasSteps
-          ? ''
-          : '未收到回复，请稍后重试。';
-      // 用户主动停止：保留已收内容，并显式标记（无步骤卡片时没有其他「已停止」提示）
-      if (controller.signal.aborted) {
-        content = content && content !== '未收到回复，请稍后重试。'
-          ? `${content}\n\n（已停止生成）`
-          : '已停止生成。';
-      }
-      chat.patchMessage(assistantId, { streaming: false, content });
-    }
-    streaming.value = false;
-    abortRef.value = null;
-    persistChat();
-    nextTick(() => {
-      scrollToBottom();
-      inputRef.value?.focus();
-    });
+    if (abortRef.value === preparing) { abortRef.value = null; streaming.value = false; }
   }
 }
+
+async function attachAgent(owner: string, sessionId: string, assistantId: string, resume: boolean) {
+  const message = chat.sessions.find((s) => s.id === sessionId)?.messages.find((m) => m.id === assistantId);
+  const run = message?.agentRun;
+  if (!run || run.status !== 'running') return;
+  const existingReader = activeAgentReaders.get(run.runId);
+  if (existingReader && !existingReader.signal.aborted) {
+    streaming.value = true;
+    return;
+  }
+  const controller = new AbortController();
+  activeAgentReaders.set(run.runId, controller);
+  abortRef.value = controller;
+  streaming.value = true;
+  try {
+    await runAgentStream({ ...run.request, run_id: run.runId, resume, lastEventId: run.cursor }, {
+      onEvent(event) {
+        if (controller.signal.aborted || chat.userId !== owner) return;
+        if (!chat.applySessionAgentEvent(owner, sessionId, assistantId, event)) controller.abort();
+        if (chat.activeSessionId === sessionId) nextTick(() => scrollToBottom());
+      },
+      onReconnect() {
+        chat.updateSessionMessage(owner, sessionId, assistantId, (current) => ({ ...current, agentRun: { ...current.agentRun!, reconnecting: true } }));
+      },
+    }, controller.signal);
+  } catch (error) {
+    if (!controller.signal.aborted && chat.userId === owner) {
+      chat.updateSessionMessage(owner, sessionId, assistantId, (current) => ({
+        ...current, streaming: false, agentRun: { ...current.agentRun!, status: 'error', reconnecting: false },
+        content: `${current.content}${current.content ? '\n\n' : ''}${error instanceof Error ? error.message : '请求失败'}`,
+        agentSteps: current.agentSteps?.map((step) => step.status === 'running' ? { ...step, status: 'error', error: '连接已结束' } : step),
+      }));
+    }
+  } finally {
+    if (activeAgentReaders.get(run.runId) === controller) {
+      activeAgentReaders.delete(run.runId);
+      window.dispatchEvent(new Event('iwiki-agent-reader-released'));
+    }
+    if (abortRef.value === controller) { abortRef.value = null; streaming.value = false; }
+  }
+}
+
+async function continueWithWeb(message: RagMessage) {
+  if (streaming.value || !canOfferWebFollowup(message) || !message.agentRun || !chat.userId || !chat.activeSessionId) return;
+  const original = message.agentRun.request;
+  chat.updateSessionMessage(chat.userId, chat.activeSessionId, message.id, (current) => ({ ...current, agentRun: { ...current.agentRun!, webFollowupUsed: true } }));
+  await runAgent(original.question, {
+    ...original, history: [...(original.history ?? []), { role: 'user', content: original.question }, { role: 'assistant', content: message.content }],
+    allowWeb: true, webSearchFirst: true,
+  });
+}
+
+watch(() => [chat.userId, chat.activeSessionId] as const, ([owner, sessionId]) => {
+  abortRef.value?.abort();
+  abortRef.value = null;
+  streaming.value = false;
+  if (!owner || !sessionId) return;
+  const pending = chat.messages.find((m) => m.agentRun?.status === 'running');
+  if (pending) void attachAgent(owner, sessionId, pending.id, true);
+}, { flush: 'post' });
 
 /** 失败步骤「重试」：单独重跑该工具 */
 async function retryStep(step: AgentStep) {
@@ -910,13 +837,18 @@ async function retryStep(step: AgentStep) {
     applyPrompt(input.value || '');
     return;
   }
+  const owner = chat.userId;
+  const sessionId = chat.activeSessionId;
+  const messageId = activeMsgIdForStep(step.id);
+  if (!owner || !sessionId || !messageId) return;
+  const patchStep = (patch: Partial<AgentStep>) => chat.updateSessionMessage(owner, sessionId, messageId, (message) => ({ ...message, agentSteps: message.agentSteps?.map((item) => item.id === step.id ? { ...item, ...patch } : item) }));
   stepRetryRunning.value = true;
   try {
     const result = await retryAgentTool(step.name, step.args, {
       pageId: effectivePageId.value,
       spaceId: effectiveSpaceId.value,
     });
-    chat.patchAgentStep(activeMsgIdForStep(step.id) ?? '', step.id, {
+    patchStep({
       status: result.ok ? 'ok' : 'error',
       ms: result.ms,
       summary: result.summary,
@@ -927,7 +859,7 @@ async function retryStep(step: AgentStep) {
     });
     persistChat();
   } catch (e) {
-    chat.patchAgentStep(activeMsgIdForStep(step.id) ?? '', step.id, {
+    patchStep({
       status: 'error',
       error: e instanceof Error ? e.message : '重试失败',
     });
@@ -1114,7 +1046,23 @@ function onDocumentPointerDown(e: MouseEvent) {
   }
 }
 
+function resumePendingAgent() {
+  const pending = chat.messages.find((m) => m.agentRun?.status === 'running');
+  if (pending && chat.userId && chat.activeSessionId) {
+    void attachAgent(chat.userId, chat.activeSessionId, pending.id, true);
+  } else if (!abortRef.value) {
+    streaming.value = false;
+  }
+}
+
+watch(() => chat.messagesRevision, () => {
+  if (!abortRef.value) streaming.value = chat.messages.some((m) => m.agentRun?.status === 'running');
+});
+
 onMounted(() => {
+  window.addEventListener('iwiki-agent-reader-released', resumePendingAgent);
+  const pending = chat.messages.find((m) => m.agentRun?.status === 'running');
+  if (pending && chat.userId && chat.activeSessionId) void attachAgent(chat.userId, chat.activeSessionId, pending.id, true);
   if (chat.loaded) {
     input.value = chat.draft;
     try {
@@ -1135,6 +1083,9 @@ onMounted(() => {
 });
 
 onUnmounted(() => {
+  window.removeEventListener('iwiki-agent-reader-released', resumePendingAgent);
+  abortRef.value?.abort();
+  clearInterval(progressTimer);
   document.removeEventListener('mousedown', onDocumentPointerDown, true);
   document.removeEventListener('keydown', onGlobalKeydown);
   if (streamRenderTimer !== null) {
@@ -1570,6 +1521,7 @@ onUnmounted(() => {
                   :step="step"
                   :live="Boolean(msg.streaming && step === msg.agentSteps?.at(-1))"
                   @open="openCitation"
+                  @edit="(spaceId, pageId) => router.push({ name: 'page-edit', params: { spaceId, pageId } })"
                   @open-url="openUrl"
                   @retry="retryStep"
                 />
@@ -1578,7 +1530,7 @@ onUnmounted(() => {
               <div v-if="msg.content || (msg.streaming && msg.role === 'assistant')" class="ai-msg__bubble">
                 <SlMarkdownView
                   v-if="msg.role === 'assistant'"
-                  :content="msg.streaming && streaming ? streamingDisplay || msg.content : msg.content"
+                  :content="!msg.agentRun && msg.streaming && streaming ? streamingDisplay || msg.content : msg.content"
                   class="ai-msg__markdown"
                 />
                 <span v-else class="ai-msg__text">{{ msg.content }}</span>
@@ -1604,6 +1556,10 @@ onUnmounted(() => {
                   </button>
                 </div>
               </div>
+
+              <button v-if="canOfferWebFollowup(msg)" type="button" class="ai-panel__prompt-chip" :disabled="streaming" @click="continueWithWeb(msg)">
+                要不要联网搜一下？
+              </button>
 
               <!-- AI 笔记 -->
               <div v-if="msg.notes?.length && !msg.streaming" class="ai-msg__citations">

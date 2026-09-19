@@ -68,6 +68,34 @@ export function useAdminSettings() {
   const rerankModel = ref('');
   const aiSavingProvider = ref<AiProviderId | null>(null);
   const modelAccessSaving = ref(false);
+  const defaultModelOptions = computed(() =>
+    (aiSettings.value?.models ?? []).filter((model) => model.configured && model.enabled)
+  );
+
+  async function saveModelSettings(data: { defaultModel?: string | null; modelsDisabled?: Record<string, boolean> }) {
+    if (modelAccessSaving.value) return;
+    modelAccessSaving.value = true;
+    error.value = null;
+    try {
+      aiSettings.value = await api.saveAdminAiModelSettings(data);
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '保存模型设置失败';
+    } finally {
+      modelAccessSaving.value = false;
+    }
+  }
+
+  async function changeDefaultModel(event: Event) {
+    const select = event.target as HTMLSelectElement;
+    await saveModelSettings({ defaultModel: select.value || null });
+    select.value = aiSettings.value?.defaultModel ?? '';
+  }
+
+  async function changeModelEnabled(modelId: string, event: Event) {
+    const input = event.target as HTMLInputElement;
+    await saveModelSettings({ modelsDisabled: { [modelId]: !input.checked } });
+    input.checked = aiSettings.value?.models?.find((model) => model.id === modelId)?.enabled ?? false;
+  }
   // ===== Wiki Agent 工具模式 + search_web（编辑态本地保存，保存时整体提交） =====
   const agentEnabled = ref(false);
   const agentSearchWebEnabled = ref(false);
@@ -389,11 +417,7 @@ export function useAdminSettings() {
     modelAccessSaving.value = true;
     error.value = null;
     try {
-      const next: Record<string, boolean> = {};
-      for (const m of aiSettings.value.models) {
-        next[m.id] = m.id === modelId ? enabled : m.enabledForUsers;
-      }
-      aiSettings.value = await api.saveAdminAiModelUserAccess(next);
+      aiSettings.value = await api.saveAdminAiModelUserAccess({ [modelId]: enabled });
     } catch (e) {
       error.value = e instanceof Error ? e.message : '保存模型开关失败';
     } finally {
@@ -788,6 +812,9 @@ export function useAdminSettings() {
     saveAgentSettings,
     setModelEnabledForUsers,
     modelAccessSaving,
+    defaultModelOptions,
+    changeDefaultModel,
+    changeModelEnabled,
     customEndpointForm,
     editingCustomEndpointId,
     customEndpointSaving,

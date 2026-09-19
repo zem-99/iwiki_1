@@ -52,7 +52,7 @@ export function getWebSearchConfig(): WebSearchConfig {
 
 export function isWebSearchConfigured(): boolean {
   const cfg = getWebSearchConfig();
-  return cfg.enabled && Boolean(cfg.baseUrl);
+  return cfg.enabled && Boolean(cfg.baseUrl) && Boolean(decryptSecret(cfg.apiKeyEncrypted)?.trim());
 }
 
 export function setWebSearchConfig(
@@ -60,7 +60,14 @@ export function setWebSearchConfig(
   updatedBy: string | null
 ): void {
   const current = getWebSearchConfig();
-  const baseUrl = input.baseUrl.trim().replace(/\/+$/, '');
+  const baseUrl = input.baseUrl.trim();
+  if (baseUrl) {
+    let url: URL;
+    try { url = new URL(baseUrl); } catch { throw new Error('搜索服务地址必须是完整的 HTTP/HTTPS URL'); }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('搜索服务地址必须是无账号密码的 HTTP/HTTPS URL');
+    }
+  }
   // apiKey 留空 = 保留旧 Key；传 '__clear__' 表示清除
   let apiKeyEncrypted = current.apiKeyEncrypted;
   if (input.apiKey === '__clear__') {
@@ -80,18 +87,23 @@ export function setWebSearchConfig(
   );
 }
 
+type ProviderHit = { title?: string; name?: string; url?: string; content?: string; snippet?: string; summary?: string };
 type ProviderPayload = {
-  results?: { title?: string; url?: string; content?: string; snippet?: string }[];
-  data?: { title?: string; url?: string; content?: string; snippet?: string }[];
+  results?: ProviderHit[];
+  data?: ProviderHit[] | { webPages?: { value?: ProviderHit[] } };
 };
 
 function normalizeHits(payload: ProviderPayload): WebSearchHit[] {
-  const list = payload.results ?? payload.data ?? [];
+  const list = Array.isArray(payload.results) ? payload.results
+    : Array.isArray(payload.data) ? payload.data
+    : payload.data?.webPages?.value;
+  if (!Array.isArray(list)) throw new Error('搜索 API 返回格式不受支持');
   const hits: WebSearchHit[] = [];
   for (const item of list) {
-    const title = String(item.title ?? '').trim();
+    if (!item || typeof item !== 'object') continue;
+    const title = String(item.title ?? item.name ?? '').trim();
     const url = String(item.url ?? '').trim();
-    const snippet = String(item.content ?? item.snippet ?? '')
+    const snippet = String(item.content ?? item.summary ?? item.snippet ?? '')
       .replace(/\s+/g, ' ')
       .trim()
       .slice(0, 300);
@@ -104,26 +116,40 @@ function normalizeHits(payload: ProviderPayload): WebSearchHit[] {
 /** 执行全网搜索；未配置抛错由调用方转为工具结果 */
 export async function webSearch(query: string, limit = 6, signal?: AbortSignal): Promise<WebSearchHit[]> {
   const cfg = getWebSearchConfig();
-  if (!cfg.enabled || !cfg.baseUrl) {
-    throw new Error('全网搜索未配置：请管理员在「平台管理 → AI 问答」配置搜索 API');
+  const apiKey = decryptSecret(cfg.apiKeyEncrypted)?.trim();
+  if (!cfg.enabled || !cfg.baseUrl || !apiKey) {
+    throw new Error('请到平台管理 → AI 问答 配置搜索服务（接口地址、API Key 和启用开关）');
   }
-  const apiKey = decryptSecret(cfg.apiKeyEncrypted) ?? '';
-
-  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  if (apiKey) headers.Authorization = `Bearer ${apiKey}`;
-
-  const res = await fetch(cfg.baseUrl, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ query, max_results: Math.min(10, Math.max(1, limit)), include_answer: false }),
-    signal,
-  });
-
-  if (!res.ok) {
-    const raw = await res.text().catch(() => '');
-    throw new Error(`搜索 API 请求失败 (${res.status})${raw.slice(0, 120)}`);
+  const count = Math.min(10, Math.max(1, Number.isFinite(limit) ? Math.floor(limit) : 6));
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  if (signal?.aborted) abort();
+  else signal?.addEventListener('abort', abort, { once: true });
+  const timeout = setTimeout(abort, 10_000);
+  try {
+    const isBocha = new URL(cfg.baseUrl).hostname === 'api.bochaai.com';
+    const res = await fetch(cfg.baseUrl, {
+      method: 'POST',
+      redirect: 'error',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(isBocha
+        ? { query, count, summary: true }
+        : { query, max_results: count, include_answer: false }),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      await res.body?.cancel();
+      // 不把上游响应体回显到聊天：部分供应商会在报错中包含请求凭据。
+      throw new Error(`搜索 API 请求失败 (${res.status})`);
+    }
+    const json = (await res.json()) as ProviderPayload;
+    return normalizeHits(json).slice(0, count);
+  } catch (error) {
+    if (signal?.aborted) throw new Error('已停止');
+    if (controller.signal.aborted) throw new Error('搜索服务响应超时（10 秒）');
+    throw error;
+  } finally {
+    clearTimeout(timeout);
+    signal?.removeEventListener('abort', abort);
   }
-
-  const json = (await res.json()) as ProviderPayload;
-  return normalizeHits(json).slice(0, limit);
 }

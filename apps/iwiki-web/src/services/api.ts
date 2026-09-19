@@ -1219,6 +1219,13 @@ export const api = {
     });
   },
 
+  saveAdminAiModelSettings(data: { defaultModel?: string | null; modelsDisabled?: Record<string, boolean> }) {
+    return request<AiSettingsStatus>('/admin/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  },
+
   saveAdminAiModelUserAccess(modelUserAccess: Record<string, boolean>) {
     return request<AiSettingsStatus>('/admin/settings/ai', {
       method: 'PUT',
@@ -1659,6 +1666,8 @@ export type AiCustomEndpointInput = {
 
 export type AiSettingsStatus = {
   configured: boolean;
+  defaultModel: string | null;
+  effectiveDefaultModel: string | null;
   providers: Record<AiProviderId, AiProviderSettings>;
   customEndpoints?: AiCustomEndpointStatus[];
   models?: {
@@ -1668,6 +1677,7 @@ export type AiSettingsStatus = {
     format?: AiApiFormat;
     apiModel?: string;
     configured: boolean;
+    enabled: boolean;
     enabledForUsers: boolean;
   }[];
   /** Wiki Agent 工具模式 + search_web 配置（platform-settings getAgentAdminSettings） */

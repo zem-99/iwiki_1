@@ -35,6 +35,8 @@ const WEB_TOOL_NAMES = new Set(['search_web', 'fetch_url']);
 export type AgentSseEvent =
   | { type: 'meta'; model: string; agent: true; maxTurns: number }
   | { type: 'ping'; ts: number }
+  | { type: 'cancelled' }
+  | { type: 'progress'; stage: string; toolCallId?: string; linkIndex?: number }
   | { type: 'thinking'; content: string }
   | { type: 'interlude'; content: string }
   | { type: 'delta'; content: string }
@@ -78,7 +80,9 @@ type RunOptions = {
   history: { role: 'user' | 'assistant'; content: string }[];
   /** 是否允许 search_web / fetch_url（前端「含全网」勾选，默认允许） */
   allowWeb?: boolean;
-  /** 客户端断开/停止生成时置为 aborted：贯穿模型流与工具执行的取消 */
+  /** 用户主动联网补充：先实际搜索，再交给模型；只读，避免重复写入笔记。 */
+  webSearchFirst?: boolean;
+  /** 显式停止/运行期限触发取消；断开 SSE 连接本身不取消。 */
   signal?: AbortSignal;
   write: (event: AgentSseEvent) => void;
   isAborted: () => boolean;
@@ -184,9 +188,10 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
 
   // 联网权限服务端强制：未开启「含全网」时直接把联网工具从工具表中剔除（不再只靠 prompt 约束）
   const allowWeb = opts.allowWeb !== false;
-  const availableTools = allowWeb
-    ? AGENT_TOOLS
-    : AGENT_TOOLS.filter((t) => !WEB_TOOL_NAMES.has(t.function.name));
+  const availableTools = AGENT_TOOLS.filter(t =>
+    (allowWeb || !WEB_TOOL_NAMES.has(t.function.name)) &&
+    (!opts.webSearchFirst || !['write_note', 'append_to_doc'].includes(t.function.name))
+  );
 
   const systemPrompt = allowWeb
     ? SYSTEM_PROMPT
@@ -223,7 +228,26 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
     write(event);
   };
 
+  let linkIndex = 0;
   try {
+    if (opts.webSearchFirst) {
+      if (!allowWeb) throw new Error('联网补充需要开启含全网');
+      if (isAborted()) return;
+      messages.push({ role: 'system', content: '本轮是只读联网补充，请依据搜索结果回答，不要创建或修改笔记。' });
+      const id = 'initial_web_search';
+      const args = { query: opts.question };
+      writeTouched({ type: 'progress', stage: 'searching_web', toolCallId: id });
+      writeTouched({ type: 'tool_call', id, name: 'search_web', args, argsSummary: summarizeArgs('search_web', args), turn: 0 });
+      const started = Date.now();
+      const result = await withTimeout(executeTool(userId, ctx, 'search_web', args, { allowWeb, signal }), TOOL_TIMEOUT_MS);
+      if (isAborted()) return;
+      writeTouched({ type: 'tool_result', id, name: 'search_web', ok: result.ok, ms: Date.now() - started,
+        summary: result.summary, degraded: result.degraded, error: result.ok ? undefined : result.summary, webHits: result.webHits });
+      for (const hit of result.webHits ?? []) webByUrl.set(hit.url, hit);
+      messages.push({ role: 'assistant', content: null, tool_calls: [{ id, type: 'function', function: { name: 'search_web', arguments: JSON.stringify(args) } }] });
+      messages.push({ role: 'tool', tool_call_id: id, name: 'search_web', content: truncate(JSON.stringify({ ok: result.ok, data: result.data })) });
+      writeTouched({ type: 'progress', stage: 'organizing_sources' });
+    }
     for (let turn = 1; turn <= MAX_TURNS; turn++) {
       if (isAborted()) return;
 
@@ -292,11 +316,12 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
           turn,
         });
 
+        if (name === 'fetch_url') writeTouched({ type: 'progress', stage: 'fetching_link', toolCallId: call.id, linkIndex: ++linkIndex });
         const started = Date.now();
-        let result = await withTimeout(
-          executeTool(userId, ctx, name, args, { allowWeb, signal }),
-          TOOL_TIMEOUT_MS
-        );
+        let result = opts.webSearchFirst && ['write_note', 'append_to_doc'].includes(name)
+          ? { ok: false, data: { error: 'read_only_continuation' }, summary: '联网补充不会重复写入文档' }
+          : await withTimeout(executeTool(userId, ctx, name, args, { allowWeb, signal }), TOOL_TIMEOUT_MS);
+        if (isAborted()) return;
         let ms = Date.now() - started;
 
         // 参数无效：回喂纠错提示，给模型一次自查修正的机会；仍失败则跳过该步骤
@@ -366,6 +391,9 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
           name,
           content: truncate(JSON.stringify({ ok: result.ok, data: result.data })),
         });
+        if (name === 'fetch_url' || result.webHits || result.kbHits) {
+          writeTouched({ type: 'progress', stage: 'organizing_sources', toolCallId: call.id });
+        }
       }
     }
 
