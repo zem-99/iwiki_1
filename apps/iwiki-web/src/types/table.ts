@@ -1,7 +1,26 @@
-export interface TableSheet { id: string; name: string; rows: string[][] }
+/** 行高列宽与内容分开存：只影响显示，不参与 Markdown 投影与搜索 */
+export interface TableSheet {
+  id: string;
+  name: string;
+  rows: string[][];
+  columnWidths?: number[];
+  rowHeights?: number[];
+}
 export interface TableConfig { version: 1; sheets: TableSheet[] }
 
 export const TABLE_LIMITS = { sheets: 12, rows: 501, columns: 40, cells: 20000, cellLength: 10000, textLength: 1000000, nameLength: 80 } as const;
+/** 列宽 / 行高范围（像素）与默认值：拖动调整后的尺寸持久化在 pageConfig 里 */
+export const COLUMN_WIDTH = { min: 60, max: 600, default: 160 } as const;
+export const ROW_HEIGHT = { min: 22, max: 200, default: 30 } as const;
+
+function parseSizes(raw: unknown, count: number, min: number, max: number): number[] | undefined {
+  if (!Array.isArray(raw) || !raw.length) return undefined;
+  // 尺寸只影响显示：越界或非法值就地收敛，不因此拒绝整张表
+  return raw.slice(0, count).map((value) => {
+    const n = typeof value === 'number' ? value : Number(value);
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, Math.round(n))) : min;
+  });
+}
 export type TableParseResult = { ok: true; value: TableConfig } | { ok: false; error: string };
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 
@@ -17,7 +36,7 @@ export function parseTableConfig(raw: unknown): TableParseResult {
   let textLength = 0;
   const sheets: TableSheet[] = [];
   for (const sheet of raw.sheets) {
-    if (!record(sheet) || Object.keys(sheet).some((key) => !['id', 'name', 'rows'].includes(key)) || typeof sheet.id !== 'string' || !sheet.id || sheet.id.length > 100 || ids.has(sheet.id)) return fail('工作表标识或字段无效，原始数据已保留。');
+    if (!record(sheet) || Object.keys(sheet).some((key) => !['id', 'name', 'rows', 'columnWidths', 'rowHeights'].includes(key)) || typeof sheet.id !== 'string' || !sheet.id || sheet.id.length > 100 || ids.has(sheet.id)) return fail('工作表标识或字段无效，原始数据已保留。');
     if (typeof sheet.name !== 'string' || !sheet.name.trim() || sheet.name.length > TABLE_LIMITS.nameLength || names.has(sheet.name.trim())) return fail('工作表名称须非空、唯一且不超过 80 字。');
     if (!Array.isArray(sheet.rows) || sheet.rows.length > TABLE_LIMITS.rows) return fail(`每张工作表最多 ${TABLE_LIMITS.rows - 1} 行数据，另含一行表头。`);
     // The API's initial table config has rows: []; give it an empty header locally,
@@ -37,7 +56,15 @@ export function parseTableConfig(raw: unknown): TableParseResult {
     }
     ids.add(sheet.id);
     names.add(sheet.name.trim());
-    sheets.push({ id: sheet.id, name: sheet.name, rows: sourceRows.map((row: string[]) => [...row]) });
+    const columnWidths = parseSizes(sheet.columnWidths, width, COLUMN_WIDTH.min, COLUMN_WIDTH.max);
+    const rowHeights = parseSizes(sheet.rowHeights, sourceRows.length, ROW_HEIGHT.min, ROW_HEIGHT.max);
+    sheets.push({
+      id: sheet.id,
+      name: sheet.name,
+      rows: sourceRows.map((row: string[]) => [...row]),
+      ...(columnWidths ? { columnWidths } : {}),
+      ...(rowHeights ? { rowHeights } : {}),
+    });
   }
   return { ok: true, value: { version: 1, sheets } };
 }

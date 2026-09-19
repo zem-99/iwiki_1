@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { createTableSheet, emptyTableConfig, parseTableConfig, parseTableTsv, sortTableRows, tableToMarkdown, TABLE_LIMITS, type TableConfig } from '@/types/table';
+import { createTableSheet, emptyTableConfig, parseTableConfig, parseTableTsv, sortTableRows, tableToMarkdown, COLUMN_WIDTH, ROW_HEIGHT, TABLE_LIMITS, type TableConfig } from '@/types/table';
 
 const props = defineProps<{ modelValue?: Record<string, unknown>; content?: string }>();
 const emit = defineEmits<{
@@ -118,6 +118,83 @@ function selectCell(row: number, column: number) {
   selectedColumn.value = column;
 }
 
+/* ---------- 行高 / 列宽拖动调整（与表格软件一致，拖动时只改本地，松手才落库） ---------- */
+
+const columnWidths = ref<number[]>([]);
+const rowHeights = ref<number[]>([]);
+/** 正在拖动的目标：拖动过程中不写 config，避免每帧深拷贝整张表 */
+const resizing = ref<{ kind: 'column' | 'row'; index: number } | null>(null);
+let dragStart = { pointer: 0, size: 0 };
+
+function syncSizes() {
+  const width = sheet.value?.rows[0].length ?? 0;
+  const height = sheet.value?.rows.length ?? 0;
+  columnWidths.value = Array.from({ length: width }, (_, i) => sheet.value?.columnWidths?.[i] ?? COLUMN_WIDTH.default);
+  rowHeights.value = Array.from({ length: height }, (_, i) => sheet.value?.rowHeights?.[i] ?? ROW_HEIGHT.default);
+}
+watch(sheet, syncSizes, { immediate: true });
+
+function startResize(kind: 'column' | 'row', index: number, event: PointerEvent) {
+  event.preventDefault();
+  event.stopPropagation();
+  const target = event.currentTarget as HTMLElement;
+  target.setPointerCapture(event.pointerId);
+  resizing.value = { kind, index };
+  dragStart = {
+    pointer: kind === 'column' ? event.clientX : event.clientY,
+    size: kind === 'column' ? columnWidths.value[index] : rowHeights.value[index],
+  };
+}
+
+function moveResize(event: PointerEvent) {
+  const state = resizing.value;
+  if (!state) return;
+  event.preventDefault();
+  const delta = (state.kind === 'column' ? event.clientX : event.clientY) - dragStart.pointer;
+  const limits = state.kind === 'column' ? COLUMN_WIDTH : ROW_HEIGHT;
+  const next = Math.min(limits.max, Math.max(limits.min, Math.round(dragStart.size + delta)));
+  if (state.kind === 'column') columnWidths.value[state.index] = next;
+  else rowHeights.value[state.index] = next;
+}
+
+/** 松手才写回配置：整张表只提交一次 */
+function endResize(event: PointerEvent) {
+  if (!resizing.value || !config.value || !sheet.value) {
+    resizing.value = null;
+    return;
+  }
+  (event.currentTarget as HTMLElement).releasePointerCapture?.(event.pointerId);
+  const { kind } = resizing.value;
+  resizing.value = null;
+  const target = config.value.sheets.find((item) => item.id === sheet.value!.id);
+  if (!target) return;
+  commit({
+    ...config.value,
+    sheets: config.value.sheets.map((item) => item.id !== target.id ? item : {
+      ...item,
+      ...(kind === 'column' ? { columnWidths: [...columnWidths.value] } : { rowHeights: [...rowHeights.value] }),
+    }),
+  });
+}
+
+/** 双击列/行边界恢复默认尺寸 */
+function resetColumnWidth(index: number) {
+  if (!config.value || !sheet.value) return;
+  columnWidths.value[index] = COLUMN_WIDTH.default;
+  commit({
+    ...config.value,
+    sheets: config.value.sheets.map((item) => item.id !== sheet.value!.id ? item : { ...item, columnWidths: [...columnWidths.value] }),
+  });
+}
+function resetRowHeight(index: number) {
+  if (!config.value || !sheet.value) return;
+  rowHeights.value[index] = ROW_HEIGHT.default;
+  commit({
+    ...config.value,
+    sheets: config.value.sheets.map((item) => item.id !== sheet.value!.id ? item : { ...item, rowHeights: [...rowHeights.value] }),
+  });
+}
+
 function paste(event: ClipboardEvent, row: number, column: number) {
   const text = event.clipboardData?.getData('text/plain');
   if (text == null) return;
@@ -155,7 +232,7 @@ function paste(event: ClipboardEvent, row: number, column: number) {
         <span class="table-editor__sep" aria-hidden="true" />
         <button type="button" @click="sort(false)">升序</button>
         <button type="button" @click="sort(true)">降序</button>
-        <span class="table-editor__bar-note">按 {{ columnLabel(selectedColumn) }} 列排序，首行表头保持不动</span>
+        <span class="table-editor__bar-note">按 {{ columnLabel(selectedColumn) }} 列排序；拖动表头边界可调列宽 / 行高，双击恢复</span>
       </div>
 
       <!-- 名称框 + 编辑栏：与电子表格一致，长内容在这里编辑 -->
@@ -185,12 +262,46 @@ function paste(event: ClipboardEvent, row: number, column: number) {
                 scope="col"
                 class="table-editor__col-head"
                 :class="{ selected: selectedColumn === columnIndex }"
-              >{{ columnLabel(columnIndex) }}</th>
+                :style="{ width: `${columnWidths[columnIndex] ?? COLUMN_WIDTH.default}px`, minWidth: `${columnWidths[columnIndex] ?? COLUMN_WIDTH.default}px` }"
+              >
+                {{ columnLabel(columnIndex) }}
+                <span
+                  class="table-editor__col-grip"
+                  role="separator"
+                  aria-orientation="vertical"
+                  :aria-label="`拖动调整 ${columnLabel(columnIndex)} 列宽`"
+                  title="拖动调整列宽，双击恢复默认"
+                  @pointerdown="startResize('column', columnIndex, $event)"
+                  @pointermove="moveResize"
+                  @pointerup="endResize"
+                  @pointercancel="endResize"
+                  @dblclick.stop="resetColumnWidth(columnIndex)"
+                />
+              </th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="(row, rowIndex) in sheet.rows" :key="rowIndex">
-              <th scope="row" class="table-editor__row-head" :class="{ selected: selectedRow === rowIndex }">{{ rowIndex + 1 }}</th>
+              <th
+                scope="row"
+                class="table-editor__row-head"
+                :class="{ selected: selectedRow === rowIndex }"
+                :style="{ height: `${rowHeights[rowIndex] ?? ROW_HEIGHT.default}px` }"
+              >
+                {{ rowIndex + 1 }}
+                <span
+                  class="table-editor__row-grip"
+                  role="separator"
+                  aria-orientation="horizontal"
+                  :aria-label="`拖动调整第 ${rowIndex + 1} 行高`"
+                  title="拖动调整行高，双击恢复默认"
+                  @pointerdown="startResize('row', rowIndex, $event)"
+                  @pointermove="moveResize"
+                  @pointerup="endResize"
+                  @pointercancel="endResize"
+                  @dblclick.stop="resetRowHeight(rowIndex)"
+                />
+              </th>
               <td
                 v-for="(cell, columnIndex) in row"
                 :key="columnIndex"
@@ -199,6 +310,11 @@ function paste(event: ClipboardEvent, row: number, column: number) {
                   'table-editor__cell--head-row': rowIndex === 0,
                   'table-editor__cell--active': selectedRow === rowIndex && selectedColumn === columnIndex,
                   'table-editor__cell--marked': selectedRow === rowIndex || selectedColumn === columnIndex,
+                }"
+                :style="{
+                  width: `${columnWidths[columnIndex] ?? COLUMN_WIDTH.default}px`,
+                  minWidth: `${columnWidths[columnIndex] ?? COLUMN_WIDTH.default}px`,
+                  height: `${rowHeights[rowIndex] ?? ROW_HEIGHT.default}px`,
                 }"
               >
                 <textarea
@@ -288,6 +404,22 @@ function paste(event: ClipboardEvent, row: number, column: number) {
 .table-editor__grid th,
 .table-editor__grid td { padding: 0; border-right: 1px solid #e2e5ea; border-bottom: 1px solid #e2e5ea; }
 
+/* 行高 / 列宽拖动把手：贴在表头边界上的细条，悬停时高亮 */
+.table-editor__col-grip,
+.table-editor__row-grip { position: absolute; z-index: 4; }
+.table-editor__col-grip {
+  top: 0; right: -3px; width: 7px; height: 100%;
+  cursor: col-resize;
+}
+.table-editor__row-grip {
+  left: 0; bottom: -3px; width: 100%; height: 7px;
+  cursor: row-resize;
+}
+.table-editor__col-grip:hover,
+.table-editor__row-grip:hover { background: color-mix(in srgb, var(--iwiki-primary) 45%, transparent); }
+.table-editor__col-head,
+.table-editor__row-head { position: sticky; }
+
 /* 行列标头：固定、浅灰、不可编辑，与表格软件一致 */
 .table-editor__corner,
 .table-editor__col-head,
@@ -296,19 +428,19 @@ function paste(event: ClipboardEvent, row: number, column: number) {
   font-weight: 400; font-size: .72rem; text-align: center; user-select: none;
 }
 .table-editor__corner { top: 0; left: 0; z-index: 3; width: 2.75rem; min-width: 2.75rem; }
-.table-editor__col-head { top: 0; z-index: 2; min-width: 7rem; height: 1.6rem; }
+.table-editor__col-head { top: 0; z-index: 2; height: 1.6rem; }
 .table-editor__row-head { left: 0; z-index: 1; width: 2.75rem; min-width: 2.75rem; }
 .table-editor__col-head.selected,
 .table-editor__row-head.selected { background: var(--iwiki-primary-soft, #e6ecff); color: var(--iwiki-primary); font-weight: 600; }
 
-.table-editor__cell { width: 10rem; min-width: 7rem; background: #fff; }
+.table-editor__cell { background: #fff; overflow: hidden; }
 .table-editor__cell--head-row { background: #f4f5f7; font-weight: 600; }
 .table-editor__cell--marked { background: #f8faff; }
 .table-editor__cell--head-row.table-editor__cell--marked { background: #eef1f5; }
 /* 活动单元格：清晰描边，不靠灯光效果 */
 .table-editor__cell--active { outline: 2px solid var(--iwiki-primary); outline-offset: -2px; z-index: 1; }
 .table-editor__cell textarea {
-  display: block; box-sizing: border-box; width: 100%; height: 1.9rem;
+  display: block; box-sizing: border-box; width: 100%; height: 100%;
   padding: .3rem .5rem; border: 0; background: transparent; color: inherit;
   font: inherit; line-height: 1.3; resize: none; overflow: hidden;
   white-space: nowrap;
