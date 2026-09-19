@@ -372,17 +372,29 @@ function insertParagraphAfterTable() {
 /** 表格右键：只在这里加行/删行 */
 const tableMenu = ref<{ x: number; y: number; row: number } | null>(null);
 
+/**
+ * 表格右键菜单：按「点到的那个单元格」定位，而不是要求光标已经在表格里。
+ * 用户右键某一行时意图很明确，没必要先点进去。
+ */
 function onTableContextMenu(event: MouseEvent) {
   const instance = editor.value;
-  if (!instance?.isActive('table')) return;
+  const cell = (event.target as HTMLElement | null)?.closest?.('td,th') as HTMLElement | null;
+  if (!instance || !cell) return;
   event.preventDefault();
-  const { $from } = instance.state.selection;
-  for (let depth = $from.depth; depth > 0; depth -= 1) {
-    if ($from.node(depth).type.name !== 'table') continue;
-    const index = $from.index(depth);
-    tableMenu.value = { x: event.clientX, y: event.clientY, row: index };
-    window.addEventListener('pointerdown', closeTableMenu, { once: true });
-    return;
+  try {
+    // 把点击位置换算成文档位置，再回溯到所在表格与行号
+    const pos = instance.view.posAtDOM(cell, 0);
+    const $pos = instance.state.doc.resolve(pos);
+    for (let depth = $pos.depth; depth > 0; depth -= 1) {
+      if ($pos.node(depth).type.name !== 'table') continue;
+      // 先把光标放到该单元格，后续 addRowBefore/After 才有正确的参照
+      instance.chain().focus().setTextSelection(pos).run();
+      tableMenu.value = { x: event.clientX, y: event.clientY, row: $pos.index(depth) };
+      window.addEventListener('pointerdown', closeTableMenu, { once: true });
+      return;
+    }
+  } catch {
+    /* 位置换算失败就不弹菜单，不影响编辑 */
   }
 }
 
