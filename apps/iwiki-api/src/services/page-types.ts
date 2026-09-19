@@ -57,10 +57,11 @@ export function normalizePageConfig(type: PageType, value: unknown): PageConfig 
     ...config,
   };
   if (type === 'resume') return {
-    version: 1,
+    version: 2,
     template: 'single',
-    profile: { name: '', email: '', phone: '', location: '', website: '', summary: '' },
-    education: [], experience: [], projects: [], skills: [],
+    profile: { name: '' },
+    contacts: [],
+    sections: [{ id: 'sec-1', title: 'Education', items: [{ id: 'item-1', type: 'item' }] }],
     ...config,
   };
   return config;
