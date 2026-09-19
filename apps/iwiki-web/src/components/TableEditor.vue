@@ -126,6 +126,14 @@ const rowHeights = ref<number[]>([]);
 const resizing = ref<{ kind: 'column' | 'row'; index: number } | null>(null);
 let dragStart = { pointer: 0, size: 0 };
 
+/** 行标头宽度（与 CSS 里 .table-editor__row-head 一致），用于算整表宽度 */
+const ROW_HEAD_WIDTH = 44;
+
+/** 固定布局下表格宽度 = 行标头 + 各列宽之和：这样拖动后的列宽才是所见即所得 */
+const gridWidth = computed(() =>
+  ROW_HEAD_WIDTH + columnWidths.value.reduce((sum, width) => sum + width, 0)
+);
+
 function syncSizes() {
   const width = sheet.value?.rows[0].length ?? 0;
   const height = sheet.value?.rows.length ?? 0;
@@ -252,7 +260,7 @@ function paste(event: ClipboardEvent, row: number, column: number) {
       <p v-if="message" role="alert" class="table-editor__error">{{ message }}</p>
 
       <div class="table-editor__scroll">
-        <table class="table-editor__grid">
+        <table class="table-editor__grid" :style="{ width: `${gridWidth}px` }">
           <thead>
             <tr>
               <th class="table-editor__corner" aria-hidden="true"></th>
@@ -400,7 +408,7 @@ function paste(event: ClipboardEvent, row: number, column: number) {
 .table-editor__formula-input:focus { outline: none; border-color: var(--iwiki-border-subtle, #e5e7eb); background: #fff; }
 
 .table-editor__scroll { overflow: auto; flex: 1; min-height: 0; }
-.table-editor__grid { border-collapse: separate; border-spacing: 0; width: max-content; min-width: 100%; font-size: .8125rem; background: #fff; }
+.table-editor__grid { border-collapse: separate; border-spacing: 0; table-layout: fixed; font-size: .8125rem; background: #fff; }
 .table-editor__grid th,
 .table-editor__grid td { padding: 0; border-right: 1px solid #e2e5ea; border-bottom: 1px solid #e2e5ea; }
 
