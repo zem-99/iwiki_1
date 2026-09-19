@@ -69,7 +69,7 @@ async function runJob(id: string) {
   job.startedAt = new Date().toISOString();
 
   try {
-    const rows = db.prepare('SELECT id, title, content FROM pages').all() as {
+    const rows = db.prepare('SELECT id, title, content FROM pages WHERE deleted_at IS NULL').all() as {
       id: string;
       title: string;
       content: string;

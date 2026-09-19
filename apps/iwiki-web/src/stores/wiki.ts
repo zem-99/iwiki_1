@@ -22,7 +22,8 @@ import { useFavoriteStore } from './wiki/useFavoriteStore';
 import { useCollabStore } from './wiki/useCollabStore';
 
 export type PageVisibility = 'public' | 'private' | 'restricted' | 'team';
-export type EditorMode = 'rich' | 'markdown';
+export type EditorMode = 'rich' | 'markdown' | 'block';
+export type PageType = 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume';
 /** collab=共享在线文档（多人实时协作，最后发布者为准）；normal=普通文档（单人编辑，三路合并） */
 export type CollabMode = 'collab' | 'normal';
 
@@ -51,6 +52,8 @@ export interface WikiPage {
   editorMode?: EditorMode;
   /** 协作模式，缺省视为 collab（兼容历史数据） */
   collabMode?: CollabMode;
+  pageType?: PageType;
+  pageConfig?: Record<string, unknown>;
 }
 
 export interface WikiSpace {
@@ -133,6 +136,9 @@ export interface WikiUser {
 }
 
 export interface PageDraft {
+  pageType?: PageType;
+  pageConfig?: Record<string, unknown>;
+  baseRevNo?: number;
   pageId: string;
   userId: string;
   title: string;
@@ -173,6 +179,9 @@ export const useWikiStore = defineStore('wiki', () => {
   const spaces = ref<WikiSpace[]>([]);
   const pages = ref(new Map<string, WikiPage>());
   const allUsers = ref<WikiUser[]>([]);
+  /** 服务端独立加载的「我的文档」列表，不受目录懒加载影响 */
+  const myDocuments = ref<WikiPage[]>([]);
+  const myDocumentsLoaded = ref(false);
   const grantedPageIds = ref<string[]>([]);
   /** 我所在的用户组 id（判断文档级用户组授权是否命中） */
   const myTeamIds = ref<string[]>([]);
@@ -281,6 +290,8 @@ export const useWikiStore = defineStore('wiki', () => {
     grantedPageIds.value = [];
     myTeamIds.value = [];
     allUsers.value = [];
+    myDocuments.value = [];
+    myDocumentsLoaded.value = false;
     catalogLoaded.value = new Set();
     catalogHasMore.value = {};
     catalogLoading.value = new Set();
@@ -500,9 +511,22 @@ export const useWikiStore = defineStore('wiki', () => {
   }
 
   function getMyDocuments(userId = currentUser.value.id) {
+    if (userId === currentUser.value.id && myDocumentsLoaded.value) {
+      return myDocuments.value;
+    }
     return getAllPages()
       .filter((p) => p.editorId === userId)
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  async function loadMyDocuments() {
+    const { pages: result } = await api.getMyDocuments();
+    myDocuments.value = result
+      .filter((p) => p.editorId === currentUser.value.id)
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+    myDocumentsLoaded.value = true;
+    for (const page of myDocuments.value) upsertPage(page);
+    return myDocuments.value;
   }
 
   async function loadUsers() {
@@ -935,6 +959,8 @@ export const useWikiStore = defineStore('wiki', () => {
       allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
       editorUserIds?: string[];
       editorMode?: EditorMode;
+      pageType?: import('@/stores/wiki').PageType;
+      pageConfig?: Record<string, unknown>;
     }
   ) {
     const r = await collabStore.saveWikiPageCollab(pageId, baseRevNo, draftContent, meta);
@@ -1082,7 +1108,9 @@ export const useWikiStore = defineStore('wiki', () => {
     content = '',
     editorUserIds: string[] = [],
     editorMode?: EditorMode,
-    collabMode?: CollabMode
+    collabMode?: CollabMode,
+    pageType?: PageType,
+    pageConfig?: Record<string, unknown>
   ) {
     const space = getSpace(spaceId);
     const vis = visibility ?? (space?.isPersonal ? 'private' : 'public');
@@ -1096,6 +1124,8 @@ export const useWikiStore = defineStore('wiki', () => {
       content,
       editorMode,
       collabMode,
+      pageType,
+      pageConfig,
     });
     pages.value.set(page.id, page);
     return page.id;
@@ -1242,6 +1272,7 @@ export const useWikiStore = defineStore('wiki', () => {
       content: t.content,
     })),
     getMyDocuments,
+    loadMyDocuments,
     getAccessiblePages,
     hasPendingRequest: accessRequestStore.hasPendingRequest,
     requestAccess: accessRequestStore.requestAccess,

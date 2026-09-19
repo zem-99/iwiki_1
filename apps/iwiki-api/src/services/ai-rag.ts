@@ -71,7 +71,7 @@ async function embedQueryCached(query: string): Promise<number[]> {
 export function getAccessiblePages(userId: string) {
   // 批量装配：一次加载空间/授权/编辑者映射，避免逐页 N+1（检索热路径）
   const ctx = buildAccessContext({ id: userId });
-  const allRows = db.prepare('SELECT * FROM pages').all() as Parameters<typeof mapPage>[0][];
+  const allRows = db.prepare('SELECT * FROM pages WHERE deleted_at IS NULL').all() as Parameters<typeof mapPage>[0][];
   return allRows
     .map((row) => mapPageForList(row, ctx))
     .filter((p) => {
@@ -505,7 +505,7 @@ async function retrieveWithVectors(
 
   return {
     ...buildResultFromChunks(picked, 'vector'),
-    scopePage,
+    scopePage: scopePage && getPageMapForIds([scopePage.id]).has(scopePage.id) ? scopePage : undefined,
   };
 }
 

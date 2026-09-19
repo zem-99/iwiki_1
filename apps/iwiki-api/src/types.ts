@@ -15,6 +15,8 @@ export interface User {
   email?: string;
   avatarUrl?: string;
   oauthId?: string;
+  onboardingCompleted: boolean;
+  onboardingStep: number;
 }
 
 export interface Team {
@@ -95,12 +97,14 @@ export interface Space {
   pageCount?: number;
 }
 
-export type EditorMode = 'rich' | 'markdown';
+export type EditorMode = 'rich' | 'markdown' | 'block';
+export type PageType = 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume';
 /** collab=共享在线文档（Yjs 多人实时协作，最后发布者为准）；normal=普通文档（单人编辑，保存走三路合并） */
 export type CollabMode = 'collab' | 'normal';
 
 export interface Page {
   id: string;
+  deletedAt?: string | null;
   spaceId: string;
   parentId: string | null;
   title: string;
@@ -121,6 +125,8 @@ export interface Page {
   editorMode?: EditorMode;
   /** 协作模式，缺省视为 collab（兼容历史数据） */
   collabMode?: CollabMode;
+  pageType?: PageType;
+  pageConfig?: Record<string, unknown>;
 }
 
 export interface Draft {

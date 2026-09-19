@@ -68,6 +68,41 @@ export function useAdminSettings() {
   const rerankModel = ref('');
   const aiSavingProvider = ref<AiProviderId | null>(null);
   const modelAccessSaving = ref(false);
+  const defaultModelOptions = computed(() =>
+    (aiSettings.value?.models ?? []).filter((model) => model.configured && model.enabled)
+  );
+
+  async function saveModelSettings(data: { defaultModel?: string | null; modelsDisabled?: Record<string, boolean> }) {
+    if (modelAccessSaving.value) return;
+    modelAccessSaving.value = true;
+    error.value = null;
+    try {
+      aiSettings.value = await api.saveAdminAiModelSettings(data);
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '保存模型设置失败';
+    } finally {
+      modelAccessSaving.value = false;
+    }
+  }
+
+  async function changeDefaultModel(event: Event) {
+    const select = event.target as HTMLSelectElement;
+    await saveModelSettings({ defaultModel: select.value || null });
+    select.value = aiSettings.value?.defaultModel ?? '';
+  }
+
+  async function changeModelEnabled(modelId: string, event: Event) {
+    const input = event.target as HTMLInputElement;
+    await saveModelSettings({ modelsDisabled: { [modelId]: !input.checked } });
+    input.checked = aiSettings.value?.models?.find((model) => model.id === modelId)?.enabled ?? false;
+  }
+  // ===== Wiki Agent 工具模式 + search_web（编辑态本地保存，保存时整体提交） =====
+  const agentEnabled = ref(false);
+  const agentSearchWebEnabled = ref(false);
+  const agentSearchWebBaseUrl = ref('');
+  /** 输入框仅作写入：留空=保留现有 Key，'__clear__'=清除；回显走 maskedKey */
+  const agentSearchWebApiKey = ref('');
+  const agentSaving = ref(false);
   const customEndpointForm = ref(emptyCustomEndpointForm());
   const editingCustomEndpointId = ref<string | null>(null);
   const customEndpointSaving = ref(false);
@@ -215,6 +250,10 @@ export function useAdminSettings() {
       personalSpaces.value = orgRes.personalSpaces;
       sharedSpaces.value = orgRes.sharedSpaces;
       aiSettings.value = aiRes;
+      agentEnabled.value = aiRes.agent?.agentEnabled ?? false;
+      agentSearchWebEnabled.value = aiRes.agent?.searchWeb.enabled ?? false;
+      agentSearchWebBaseUrl.value = aiRes.agent?.searchWeb.baseUrl ?? '';
+      agentSearchWebApiKey.value = '';
       ragSettings.value = ragRes;
       embeddingModel.value = ragRes.embeddingModel;
       rerankModel.value = ragRes.rerankModel;
@@ -349,16 +388,36 @@ export function useAdminSettings() {
     }
   }
 
+  /** 保存 Wiki Agent 开关 + search_web 配置（§2/§3，管理后台「AI 问答」页） */
+  async function saveAgentSettings() {
+    agentSaving.value = true;
+    error.value = null;
+    try {
+      const keyInput = agentSearchWebApiKey.value.trim();
+      const encryptedKey = keyInput && keyInput !== '__clear__' ? await encryptSecret(keyInput) : keyInput;
+      aiSettings.value = await api.saveAdminAgentSettings({
+        agentEnabled: agentEnabled.value,
+        searchWeb: {
+          enabled: agentSearchWebEnabled.value,
+          baseUrl: agentSearchWebBaseUrl.value.trim(),
+          apiKey: encryptedKey || undefined,
+        },
+      });
+      agentEnabled.value = aiSettings.value.agent?.agentEnabled ?? agentEnabled.value;
+      agentSearchWebApiKey.value = '';
+    } catch (e) {
+      error.value = e instanceof Error ? e.message : '保存 Agent 配置失败';
+    } finally {
+      agentSaving.value = false;
+    }
+  }
+
   async function setModelEnabledForUsers(modelId: string, enabled: boolean) {
     if (!aiSettings.value?.models) return;
     modelAccessSaving.value = true;
     error.value = null;
     try {
-      const next: Record<string, boolean> = {};
-      for (const m of aiSettings.value.models) {
-        next[m.id] = m.id === modelId ? enabled : m.enabledForUsers;
-      }
-      aiSettings.value = await api.saveAdminAiModelUserAccess(next);
+      aiSettings.value = await api.saveAdminAiModelUserAccess({ [modelId]: enabled });
     } catch (e) {
       error.value = e instanceof Error ? e.message : '保存模型开关失败';
     } finally {
@@ -652,9 +711,9 @@ export function useAdminSettings() {
     const { page, childCount } = pageLookup.value;
     const hint =
       childCount > 0
-        ? `将同时删除 ${childCount} 篇子文档。`
+        ? `将同时移入 ${childCount} 篇子文档。`
         : '';
-    if (!confirm(`确定删除文档「${page.title}」（${id}）？${hint}`)) return;
+    if (!confirm(`确定将文档「${page.title}」（${id}）移入回收站？${hint}可在个人主页的「回收站」中恢复。`)) return;
 
     pageDeleteLoading.value = true;
     error.value = null;
@@ -693,6 +752,11 @@ export function useAdminSettings() {
     parentSpaceOptions,
     ownerLabel,
     aiSettings,
+    agentEnabled,
+    agentSearchWebEnabled,
+    agentSearchWebBaseUrl,
+    agentSearchWebApiKey,
+    agentSaving,
     ragSettings,
     deepseekApiKey,
     siliconflowApiKey,
@@ -745,8 +809,12 @@ export function useAdminSettings() {
     deleteSpace,
     saveAiKey,
     clearAiKey,
+    saveAgentSettings,
     setModelEnabledForUsers,
     modelAccessSaving,
+    defaultModelOptions,
+    changeDefaultModel,
+    changeModelEnabled,
     customEndpointForm,
     editingCustomEndpointId,
     customEndpointSaving,

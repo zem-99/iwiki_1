@@ -4,7 +4,6 @@ import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
-import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import SpaceDocumentList from '@/components/SpaceDocumentList.vue';
 import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
@@ -14,7 +13,6 @@ import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types'
 const route = useRoute();
 const router = useRouter();
 const wiki = useWikiStore();
-const collabChoice = useCollabModeChoice();
 const { startNewDocument } = useStartNewDocument();
 
 const spaceId = computed(() => route.params.spaceId as string);
@@ -117,8 +115,7 @@ function buildCtxItems(): TreeContextMenuItem[] {
   if (!s) return [];
   const items: TreeContextMenuItem[] = [];
   if (wiki.canCreatePageInSpace(s)) {
-    items.push({ id: 'create-page-rich', label: '新建富文本文档' });
-    items.push({ id: 'create-page-md', label: '新建 Markdown 文档' });
+    items.push({ id: 'create-page', label: '新建文档' });
   }
   if (wiki.canCreateSubSpace(s)) {
     items.push({ id: 'create-sub-space', label: '新建子空间', dividerBefore: items.length > 0 });
@@ -186,8 +183,8 @@ async function handleCtxSelect(id: string) {
     }
     return;
   }
-  if (id === 'create-page-rich' || id === 'create-page-md') {
-    await createPageOfMode(id === 'create-page-md' ? 'markdown' : 'rich');
+  if (id === 'create-page') {
+    await createPageOfMode('rich');
     return;
   }
   if (id === 'create-sub-space') {

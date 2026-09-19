@@ -139,6 +139,8 @@ function renderCodeBlockHtml(lang: string, body: string): string {
   const gutter = lines.map((_, i) => `<span>${i + 1}</span>`).join('');
   // 代码区用 &#10; 保行：contenteditable 下 textContent 仍可读换行
   const codeText = escapeHtml(lines.join('\n'));
+  // code 同时携带 language-* class，Tiptap 解析时可还原代码块语言
+  const codeCls = safeLang ? ` class="language-${safeLang}"` : '';
   return (
     `<div class="sl-md-codeblock"${safeLang ? ` data-lang="${safeLang}"` : ''}>` +
     `<div class="sl-md-codeblock__bar" contenteditable="false">` +
@@ -147,7 +149,7 @@ function renderCodeBlockHtml(lang: string, body: string): string {
     `</div>` +
     `<div class="sl-md-codeblock__body">` +
     `<div class="sl-md-codeblock__gutter" contenteditable="false" aria-hidden="true">${gutter}</div>` +
-    `<pre data-lang="${safeLang}"><code>${codeText || '\n'}</code></pre>` +
+    `<pre data-lang="${safeLang}"><code${codeCls}>${codeText || '\n'}</code></pre>` +
     `</div></div>`
   );
 }
@@ -389,10 +391,12 @@ function blockToMd(el: HTMLElement): string {
   }
   if (tag === 'pre') {
     const code = el.querySelector('code');
+    // 兼容三种来源：sl-md-codeblock 的 data-lang、Tiptap 的 code.language-*、无标注。
+    const codeLangClass = /(?:^|\s)language-([\w+-]+)(?:\s|$)/.exec(code?.className ?? '')?.[1] ?? '';
     const lang =
       el.getAttribute('data-lang') ||
       el.closest('.sl-md-codeblock')?.getAttribute('data-lang') ||
-      '';
+      codeLangClass;
     const body = (code?.textContent ?? el.textContent ?? '').replace(/\n$/, '');
     return `\`\`\`${lang}\n${body}\n\`\`\`\n\n`;
   }
@@ -422,9 +426,8 @@ function blockToMd(el: HTMLElement): string {
       const pre = el.querySelector('pre');
       if (pre) return blockToMd(pre as HTMLElement);
     }
-    // 表格包装等
-    const table = el.querySelector(':scope > table');
-    if (table) return blockToMd(table as HTMLElement);
+    // 浏览器允许在表格包装内、table 的前后继续输入。逐个序列化所有子节点，
+    // 不能只取 table，否则界面可见的相邻文字会在发布时丢失。
     const inner = Array.from(el.childNodes)
       .map((n) => {
         if (n.nodeType === Node.ELEMENT_NODE) return blockToMd(n as HTMLElement);

@@ -59,6 +59,9 @@ let emitTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressEmptyOverwriteUntil = 0;
 /** 是否曾把非空正文渲染进 DOM —— 用于区分「正文尚未到达的空 DOM」与「用户主动清空的 DOM」 */
 let renderedNonEmptyOnce = false;
+const composing = ref(false);
+const dirtyDuringComposition = ref(false);
+let queuedExternal: string | null = null;
 
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -324,8 +327,31 @@ function placeCaretAtEnd(root: HTMLElement) {
   sel.addRange(range);
 }
 
+function onCompositionStart() {
+  composing.value = true;
+  dirtyDuringComposition.value = false;
+  queuedExternal = null;
+}
+
+function onCompositionEnd() {
+  composing.value = false;
+  void nextTick(() => {
+    if (dirtyDuringComposition.value) {
+      tryConvertInlineMarkers();
+      emitFromDom(true);
+    }
+    const queued = queuedExternal;
+    queuedExternal = null;
+    if (queued !== null && queued !== currentMarkdown()) setDomFromMarkdown(queued);
+  });
+}
+
 function onInput() {
   if (syncingDom) return;
+  if (composing.value) {
+    dirtyDuringComposition.value = true;
+    return;
+  }
   tryConvertInlineMarkers();
   emitFromDom(false);
 }
@@ -468,7 +494,7 @@ function replaceEditorWithMarkdown(text: string) {
   emitFromDom(true);
 }
 
-function wrapInline(tag: 'strong' | 'em' | 'code') {
+function wrapInline(tag: 'strong' | 'em' | 'del' | 'code') {
   focusEditor();
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return;
@@ -476,7 +502,7 @@ function wrapInline(tag: 'strong' | 'em' | 'code') {
   if (!editorEl.value?.contains(range.commonAncestorContainer)) return;
   if (isInsideCode(range.commonAncestorContainer) && tag !== 'code') return;
 
-  const text = range.toString() || (tag === 'code' ? 'code' : '文本');
+  const text = range.toString() || (tag === 'code' ? 'code' : tag === 'del' ? '删除线' : '文本');
   const node = document.createElement(tag);
   node.textContent = text;
   range.deleteContents();
@@ -488,6 +514,19 @@ function wrapInline(tag: 'strong' | 'em' | 'code') {
   after.collapse(false);
   sel.addRange(after);
   emitFromDom();
+}
+
+/** 光标所在行的样式（供下拉回显）：按行首的 # 个数判断 */
+const currentHeading = ref<'0' | '1' | '2' | '3' | '4' | '5' | '6'>('0');
+function refreshCurrentHeading() {
+  const host = editorEl.value;
+  const selection = window.getSelection();
+  if (!host || !selection?.anchorNode || !host.contains(selection.anchorNode)) return;
+  let node: Node | null = selection.anchorNode;
+  while (node && node.nodeType !== Node.ELEMENT_NODE) node = node.parentNode;
+  const block = (node as HTMLElement | null)?.closest?.('h1,h2,h3,h4,h5,h6,p,div,li,blockquote');
+  const tag = block?.tagName?.toLowerCase() ?? '';
+  currentHeading.value = /^h[1-6]$/.test(tag) ? (tag.slice(1) as '1') : '0';
 }
 
 function formatHeading(level: HeadingLevel | 0) {
@@ -996,6 +1035,10 @@ watch(
     if (!el) return;
 
     if (normalizeMd(next) === normalizeMd(currentMarkdown())) return;
+    if (composing.value) {
+      queuedExternal = next;
+      return;
+    }
 
     // 外部空串不要冲掉编辑器里已有正文（无标题/异步加载时常见）
     if (
@@ -1030,44 +1073,46 @@ onBeforeUnmount(() => {
   emitFromDom(true);
 });
 
-onMounted(() => window.addEventListener('keydown', onWindowKeydown));
-onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown);
+  document.addEventListener('selectionchange', refreshCurrentHeading);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown);
+  document.removeEventListener('selectionchange', refreshCurrentHeading);
+});
 </script>
 
 <template>
   <div class="sl-live" :class="{ 'sl-live--fullscreen': fullscreen }" @dragover.prevent @drop.prevent="onDrop">
     <div class="sl-live__chrome" @mousedown="keepFocus">
       <div class="sl-live__bar" role="toolbar" aria-label="格式工具">
-        <button type="button" class="sl-live__tool" title="H1 · Ctrl+Alt+1" @click="formatHeading(1)">
-          H1
+        <!-- 段落样式：与 WPS 一样用一个下拉，不再排 7 个按钮 -->
+        <select
+          class="sl-live__select"
+          :value="currentHeading"
+          aria-label="段落样式"
+          title="段落样式：正文或 1–6 级标题"
+          @change="formatHeading(Number(($event.target as HTMLSelectElement).value) as HeadingLevel | 0)"
+        >
+          <option value="0">正文</option>
+          <option v-for="level in 6" :key="level" :value="level">标题 {{ level }}</option>
+        </select>
+
+        <span class="sl-live__sep" aria-hidden="true" />
+        <button type="button" class="sl-live__tool sl-live__tool--mark" title="粗体 Ctrl+B" @click="wrapInline('strong')">
+          B
         </button>
-        <button type="button" class="sl-live__tool" title="H2 · Ctrl+Alt+2" @click="formatHeading(2)">
-          H2
+        <button type="button" class="sl-live__tool sl-live__tool--mark sl-live__tool--italic" title="斜体 Ctrl+I" @click="wrapInline('em')">
+          I
         </button>
-        <button type="button" class="sl-live__tool" title="H3 · Ctrl+Alt+3" @click="formatHeading(3)">
-          H3
+        <button type="button" class="sl-live__tool sl-live__tool--mark sl-live__tool--strike" title="删除线" @click="wrapInline('del')">
+          S
         </button>
-        <button type="button" class="sl-live__tool" title="H4 · Ctrl+Alt+4" @click="formatHeading(4)">
-          H4
+        <button type="button" class="sl-live__tool sl-live__tool--mark" title="行内代码 Ctrl+E" @click="wrapInline('code')">
+          ‹›
         </button>
-        <button type="button" class="sl-live__tool" title="H5 · Ctrl+Alt+5" @click="formatHeading(5)">
-          H5
-        </button>
-        <button type="button" class="sl-live__tool" title="H6 · Ctrl+Alt+6" @click="formatHeading(6)">
-          H6
-        </button>
-        <button type="button" class="sl-live__tool" title="正文 · Ctrl+Alt+0" @click="formatHeading(0)">
-          正文
-        </button>
-        <button type="button" class="sl-live__tool" title="粗体 Ctrl+B" @click="wrapInline('strong')">
-          粗体
-        </button>
-        <button type="button" class="sl-live__tool" title="斜体 Ctrl+I" @click="wrapInline('em')">
-          斜体
-        </button>
-        <button type="button" class="sl-live__tool" title="行内代码 Ctrl+E" @click="wrapInline('code')">
-          行内码
-        </button>
+        <span class="sl-live__sep" aria-hidden="true" />
         <button
           type="button"
           class="sl-live__tool sl-live__tool--accent"
@@ -1147,6 +1192,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
         :data-placeholder="placeholder || '开始输入…'"
         spellcheck="false"
         @input="onInput"
+        @compositionstart="onCompositionStart"
+        @compositionend="onCompositionEnd"
         @paste="onPaste"
         @click="onEditorClick"
         @keydown="onKeydown"
@@ -1183,6 +1230,14 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
   padding: 0.45rem 1.5rem;
 }
 
+.sl-live__select {
+  padding: .2rem .35rem; border: 1px solid #dbe2ea; border-radius: 5px;
+  background: #fff; color: #334155; font: inherit; font-size: .75rem; cursor: pointer;
+}
+.sl-live__sep { width: 1px; height: 1rem; margin: 0 .15rem; background: #e2e8f0; }
+.sl-live__tool--mark { min-width: 1.7rem; padding: .2rem .35rem; font-weight: 600; }
+.sl-live__tool--italic { font-style: italic; }
+.sl-live__tool--strike { text-decoration: line-through; }
 .sl-live__tool {
   border: 1px solid #e2e8f0;
   background: #fff;

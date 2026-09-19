@@ -13,7 +13,8 @@ export type ProfileTab =
   | 'approvals'
   | 'codewiki'
   | 'tokens'
-  | 'appearance';
+  | 'appearance'
+  | 'trash';
 
 const PROFILE_TABS: ProfileTab[] = [
   'documents',
@@ -22,6 +23,7 @@ const PROFILE_TABS: ProfileTab[] = [
   'codewiki',
   'tokens',
   'appearance',
+  'trash',
 ];
 
 function isProfileTab(v: unknown): v is ProfileTab {
@@ -200,9 +202,12 @@ export function useProfilePage() {
   }
 
   onMounted(async () => {
-    await wiki.loadMyAccessRequests();
-    await wiki.loadPendingApprovals();
-    await loadQuotaRequests();
+    await Promise.allSettled([
+      wiki.loadMyDocuments(),
+      wiki.loadMyAccessRequests(),
+      wiki.loadPendingApprovals(),
+      loadQuotaRequests(),
+    ]);
   });
 
   return {

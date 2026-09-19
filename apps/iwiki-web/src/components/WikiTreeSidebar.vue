@@ -274,6 +274,7 @@ function toPageNode(
     locked?: boolean;
     hasChildren?: boolean;
     collabMode?: 'collab' | 'normal';
+    pageType?: 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume';
   }
 ): BranchNode {
   const loadedChildren = wiki.getChildPages(spaceId, p.id);
@@ -289,6 +290,7 @@ function toPageNode(
     isPersonal,
     hasChildren,
     collabMode: p.collabMode,
+    pageType: p.pageType,
     children: hasChildren ? buildPageNodes(spaceId, isPersonal, p.id) : undefined,
   };
 }
@@ -597,6 +599,7 @@ function onHeadAdd(e: MouseEvent) {
 <template>
   <aside
     class="wiki-tree"
+    data-onboarding-target="space-list"
     :class="{
       'wiki-tree--resizing': resizing,
       'wiki-tree--mobile-open': ui.sidebarMobileOpen,

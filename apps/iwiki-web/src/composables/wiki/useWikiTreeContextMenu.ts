@@ -2,7 +2,6 @@ import { computed, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import type { PageVisibility } from '@/stores/wiki';
-import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import { useFavoriteStore } from '@/stores/wiki/useFavoriteStore';
 import type { TreeContextMenuItem, TreeContextTarget } from '@/composables/wiki/tree-context-types';
@@ -14,7 +13,6 @@ export function useWikiTreeContextMenu(options: {
   const router = useRouter();
   const wiki = useWikiStore();
   const favoriteStore = useFavoriteStore();
-  const collabChoice = useCollabModeChoice();
   const { startNewDocument } = useStartNewDocument();
 
   const menuOpen = ref(false);
@@ -74,8 +72,7 @@ export function useWikiTreeContextMenu(options: {
       const scoped = t.spaceId ? wiki.getSpace(t.spaceId) : undefined;
       if (scoped && wiki.canViewSpace(scoped)) {
         if (wiki.canCreatePageInSpace(scoped)) {
-          items.push({ id: 'create-page-rich', label: '新建文档' });
-          items.push({ id: 'create-page-md', label: '新建 Markdown 文档' });
+          items.push({ id: 'create-page', label: '新建文档' });
         }
         if (wiki.canCreateSubSpace(scoped)) {
           items.push({ id: 'create-sub-space', label: '新建子空间' });
@@ -94,8 +91,7 @@ export function useWikiTreeContextMenu(options: {
       if (!space) return items;
 
       if (wiki.canViewSpace(space)) {
-        items.push({ id: 'create-page-rich', label: '新建富文本文档' });
-        items.push({ id: 'create-page-md', label: '新建 Markdown 文档' });
+        items.push({ id: 'create-page', label: '新建文档' });
       }
 
       if (wiki.canCreateSubSpace(space)) {
@@ -152,8 +148,7 @@ export function useWikiTreeContextMenu(options: {
       }
 
       if (wiki.canEditPage(page)) {
-        items.push({ id: 'create-sub-page-rich', label: '新建子文档', dividerBefore: true });
-        items.push({ id: 'create-sub-page-md', label: '新建 Markdown 子文档' });
+        items.push({ id: 'create-sub-page', label: '新建子文档', dividerBefore: true });
         items.push({ id: 'rename-page', label: '重命名', dividerBefore: true });
       }
 
@@ -315,23 +310,13 @@ export function useWikiTreeContextMenu(options: {
       return;
     }
 
-    if (id === 'create-page-rich' && t.spaceId) {
-      await createPageInSpace(t.spaceId, null, 'rich');
+    if (id === 'create-page' && t.spaceId) {
+      await startNewDocument(t.spaceId, null, 'rich');
       return;
     }
 
-    if (id === 'create-page-md' && t.spaceId) {
-      await createPageInSpace(t.spaceId, null, 'markdown');
-      return;
-    }
-
-    if (id === 'create-sub-page-rich' && t.spaceId && t.pageId) {
-      await createPageInSpace(t.spaceId, t.pageId, 'rich');
-      return;
-    }
-
-    if (id === 'create-sub-page-md' && t.spaceId && t.pageId) {
-      await createPageInSpace(t.spaceId, t.pageId, 'markdown');
+    if (id === 'create-sub-page' && t.spaceId && t.pageId) {
+      await startNewDocument(t.spaceId, t.pageId, 'rich');
       return;
     }
 
@@ -378,7 +363,7 @@ export function useWikiTreeContextMenu(options: {
       if (!page || !wiki.canDeletePage(page)) return;
       const hasChildren = wiki.getPagesBySpace(page.spaceId).some((p) => p.parentId === page.id);
       const suffix = hasChildren ? '（含子文档）' : '';
-      if (!confirm(`确定删除「${page.title}」${suffix}？`)) return;
+      if (!confirm(`确定将「${page.title}」${suffix}移入回收站？可在个人主页的「回收站」中恢复。`)) return;
       const parentPageId = page.parentId ?? null;
       const pageSpaceId = page.spaceId;
       try {

@@ -10,6 +10,12 @@ export async function askRag(
 
 export interface AskRagStreamHandlers {
   onCitations?: (citations: RagCitation[]) => void;
+  /** 检索阶段说明：让用户看到在搜什么、读了哪些文档 */
+  onRetrieval?: (info: {
+    query: string;
+    scope?: string;
+    documents: { pageId: string; spaceId: string; title: string }[];
+  }) => void;
   onDelta?: (content: string) => void;
   onThinking?: (content: string) => void;
   onError?: (message: string) => void;

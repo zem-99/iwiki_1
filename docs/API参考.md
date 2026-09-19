@@ -47,6 +47,23 @@
 
 ## 4. 空间与页面
 
+### 文档历史与回收站（2026-09-19）
+
+以下路径为服务内部 `/api` 路由；测试站代理请求使用 `https://test.iwiki.ssemarket.cn/iwiki-api/pages/...`，不再重复追加 `/api`。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/pages/mine` | 当前用户创建的可见文档，排除回收站 |
+| GET | `/api/pages/:pageId/history` | 版本列表、当前正文/版本及回滚支持范围；需阅读权限 |
+| GET | `/api/pages/:pageId/history/:revNo/content` | 按需还原指定版本 Markdown；不存在或断链返回 410 |
+| POST | `/api/pages/:pageId/rollback` | `{revNo, expectedRevNo}`；追加新版本，旧历史保留；需编辑权限 |
+| GET | `/api/pages/trash` | 有权管理的回收站文档列表 |
+| POST | `/api/pages/:pageId/restore` | 恢复同批次子树，返回 `{page, restoredIds}`；父级未恢复返回 409 |
+| DELETE | `/api/pages/:pageId` | 普通文档删除改为软删除，保留正文、配置、版本和权限 |
+
+回滚当前仅支持普通文档的 Markdown 正文，不恢复标题/权限/结构化配置；协同或已有 Yjs 状态的文档明确拒绝回滚。预期版本不匹配或他人持锁时拒绝写入。结构化发布及云草稿携带 `pageType`、`pageConfig`、基线版本；并发配置变更返回 409，不通过 Markdown 三路合并静默覆盖配置。
+
+
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/spaces` | 空间列表 |

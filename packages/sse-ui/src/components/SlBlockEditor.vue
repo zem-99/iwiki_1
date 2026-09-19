@@ -1,0 +1,454 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue';
+import { EditorContent, useEditor } from '@tiptap/vue-3';
+import type { EditorEvents } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import Link from '@tiptap/extension-link';
+import Placeholder from '@tiptap/extension-placeholder';
+import { Table } from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableCell from '@tiptap/extension-table-cell';
+import TableHeader from '@tiptap/extension-table-header';
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
+import { common, createLowlight } from 'lowlight';
+import {
+  defaultTableMarkdown,
+  editableHtmlToMarkdown,
+  markdownToEditableHtml,
+} from '../markdown/md-html';
+
+const props = withDefaults(
+  defineProps<{
+    modelValue?: string;
+    placeholder?: string;
+    uploadImage?: (file: File, onProgress?: (percent: number) => void) => Promise<{ url: string; alt?: string }>;
+  }>(),
+  { modelValue: '', placeholder: '开始输入，或粘贴 Markdown…' }
+);
+
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+const lowlight = createLowlight(common);
+const root = ref<HTMLElement | null>(null);
+const composing = ref(false);
+const dirtyDuringComposition = ref(false);
+const pendingExternal = ref<string | null>(null);
+const applyingExternal = ref(false);
+const toolbar = ref<HTMLElement | null>(null);
+const bubbleVisible = ref(false);
+const bubbleStyle = ref<Record<string, string>>({});
+const inTable = ref(false);
+const fullscreen = ref(false);
+const language = ref('plaintext');
+
+function markdownToHtml(value: string) {
+  return markdownToEditableHtml(value || '');
+}
+
+function htmlToMarkdown() {
+  const host = document.createElement('div');
+  host.innerHTML = editor.value?.getHTML() ?? '';
+  return editableHtmlToMarkdown(host);
+}
+
+const editor = useEditor({
+  content: markdownToHtml(props.modelValue),
+  extensions: [
+    StarterKit.configure({ codeBlock: false }),
+    Link.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
+    Placeholder.configure({ placeholder: props.placeholder }),
+    Table.configure({ resizable: true }),
+    TableRow,
+    TableHeader,
+    TableCell,
+    CodeBlockLowlight.configure({ lowlight, defaultLanguage: 'plaintext' }),
+  ],
+  editorProps: {
+    attributes: {
+      class: 'sl-block__content',
+      spellcheck: 'false',
+      role: 'textbox',
+      'aria-multiline': 'true',
+    },
+    handlePaste(view, event) {
+      const text = event.clipboardData?.getData('text/plain') ?? '';
+      if (!text || (!text.includes('\n') && !/^\s*#{1,6}\s/.test(text))) return false;
+      event.preventDefault();
+      view.dispatch(view.state.tr.insertText(text));
+      return true;
+    },
+  },
+  onUpdate({ editor: instance }: EditorEvents['update']) {
+    if (applyingExternal.value) return;
+    if (composing.value) {
+      dirtyDuringComposition.value = true;
+      return;
+    }
+    emit('update:modelValue', htmlToMarkdown());
+    updateBubble();
+  },
+  onSelectionUpdate: updateBubble,
+});
+
+function updateBubble() {
+  const instance = editor.value;
+  inTable.value = Boolean(instance?.isActive('table'));
+  if (!instance || instance.isDestroyed || !root.value?.querySelector('.ProseMirror') || instance.state.selection.empty || composing.value) {
+    bubbleVisible.value = false;
+    return;
+  }
+  const { from, to } = instance.state.selection;
+  if (to <= from || !root.value) {
+    bubbleVisible.value = false;
+    return;
+  }
+  const start = instance.view.coordsAtPos(from);
+  const end = instance.view.coordsAtPos(to);
+  const host = root.value.getBoundingClientRect();
+  bubbleStyle.value = {
+    left: `${Math.max(8, (start.left + end.right) / 2 - host.left - 120)}px`,
+    top: `${Math.max(4, start.top - host.top - 42)}px`,
+  };
+  bubbleVisible.value = true;
+}
+
+function emitCommitted() {
+  if (!editor.value) return;
+  dirtyDuringComposition.value = false;
+  emit('update:modelValue', htmlToMarkdown());
+  updateBubble();
+}
+
+function onCompositionStart() {
+  composing.value = true;
+  dirtyDuringComposition.value = false;
+  pendingExternal.value = null;
+  bubbleVisible.value = false;
+}
+
+function onCompositionEnd() {
+  composing.value = false;
+  void nextTick(() => {
+    if (dirtyDuringComposition.value) emitCommitted();
+    const queued = pendingExternal.value;
+    pendingExternal.value = null;
+    if (queued !== null && queued !== htmlToMarkdown()) applyExternal(queued);
+  });
+}
+
+function applyExternal(value: string) {
+  const instance = editor.value;
+  if (!instance || value === htmlToMarkdown()) return;
+  if (composing.value) {
+    pendingExternal.value = value;
+    return;
+  }
+  applyingExternal.value = true;
+  try {
+    instance.commands.setContent(markdownToHtml(value), { emitUpdate: false });
+  } finally {
+    applyingExternal.value = false;
+  }
+}
+
+watch(
+  () => props.modelValue,
+  (value) => {
+    const nextValue = value ?? '';
+    if (nextValue === htmlToMarkdown()) return;
+    applyExternal(nextValue);
+  }
+);
+
+/** 当前段落的样式（供下拉回显） */
+const headingValue = computed(() => {
+  const instance = editor.value;
+  if (!instance) return '0';
+  for (const level of [1, 2, 3, 4, 5, 6] as const) {
+    if (instance.isActive('heading', { level })) return String(level);
+  }
+  return '0';
+});
+
+function isActive(name: string): boolean {
+  return Boolean(editor.value?.isActive(name));
+}
+
+function toggleBlock(name: 'bulletList' | 'orderedList' | 'blockquote') {
+  const instance = editor.value;
+  if (!instance) return;
+  if (name === 'bulletList') run(() => instance.chain().focus().toggleBulletList().run() ?? false);
+  else if (name === 'orderedList') run(() => instance.chain().focus().toggleOrderedList().run() ?? false);
+  else run(() => instance.chain().focus().toggleBlockquote().run() ?? false);
+}
+
+/** 代码块与表格是块结构，切换后同步回 markdown */
+function toggleCodeBlock() {
+  const instance = editor.value;
+  if (!instance) return;
+  run(() => instance.chain().focus().toggleCodeBlock().run() ?? false);
+}
+
+function applyLanguage() {
+  const instance = editor.value;
+  if (!instance) return;
+  run(() => instance.chain().focus().updateAttributes('codeBlock', { language: language.value }).run() ?? false);
+}
+
+function run(command: () => boolean) {
+  editor.value?.chain().focus();
+  command();
+  emitCommitted();
+}
+
+function setHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6) {
+  if (level === 0) run(() => editor.value?.chain().focus().setParagraph().run() ?? false);
+  else run(() => editor.value?.chain().focus().toggleHeading({ level: level as 1 | 2 | 3 | 4 | 5 | 6 }).run() ?? false);
+}
+
+function insertCode() {
+  const instance = editor.value;
+  if (!instance) return;
+  const lang = language.value === 'plaintext' ? '' : language.value;
+  run(() => {
+    const chain = instance.chain().focus();
+    // 空段落直接转换为代码块；非空段落在光标处插入独立代码块，避免吞掉当前段落内容
+    const { $from } = instance.state.selection;
+    const currentParaEmpty = $from.parent.type.name === 'paragraph' && $from.parent.textContent.trim() === '';
+    if (currentParaEmpty) return chain.setCodeBlock({ language: lang }).run();
+    return chain.insertContent({ type: 'codeBlock', attrs: { language: lang || null }, content: [] }).run();
+  });
+}
+
+function insertTable() {
+  run(() => editor.value?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() ?? false);
+  if (!htmlToMarkdown().includes(defaultTableMarkdown())) emitCommitted();
+}
+
+function toggleMark(mark: 'bold' | 'italic' | 'strike' | 'code') {
+  run(() => {
+    const chain = editor.value?.chain().focus();
+    if (!chain) return false;
+    if (mark === 'bold') return chain.toggleBold().run();
+    if (mark === 'italic') return chain.toggleItalic().run();
+    if (mark === 'strike') return chain.toggleStrike().run();
+    return chain.toggleCode().run();
+  });
+}
+
+function toggleLink() {
+  const instance = editor.value;
+  if (!instance) return;
+  const previous = instance.getAttributes('link').href as string | undefined;
+  const href = window.prompt('链接地址', previous ?? 'https://');
+  if (href === null) return;
+  run(() => instance.chain().focus().extendMarkRange('link').setLink({ href }).run());
+}
+
+type TableOp =
+  | 'addRowBefore' | 'addRowAfter' | 'deleteRow'
+  | 'addColumnBefore' | 'addColumnAfter' | 'deleteColumn'
+  | 'toggleHeaderRow' | 'deleteTable';
+
+function tableOp(op: TableOp) {
+  run(() => {
+    const chain = editor.value?.chain().focus();
+    if (!chain) return false;
+    switch (op) {
+      case 'addRowBefore': return chain.addRowBefore().run();
+      case 'addRowAfter': return chain.addRowAfter().run();
+      case 'deleteRow': return chain.deleteRow().run();
+      case 'addColumnBefore': return chain.addColumnBefore().run();
+      case 'addColumnAfter': return chain.addColumnAfter().run();
+      case 'deleteColumn': return chain.deleteColumn().run();
+      case 'toggleHeaderRow': return chain.toggleHeaderRow().run();
+      case 'deleteTable': return chain.deleteTable().run();
+      default: return false;
+    }
+  });
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === '/' && editor.value?.isActive('paragraph')) {
+    // 斜杠命令先提供无侵入的键盘入口：输入 /code、/table、/todo 后按空格。
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    insertCode();
+  }
+}
+
+function setFullscreen() {
+  fullscreen.value = !fullscreen.value;
+}
+
+function getSelectionMarkdownOffsets() {
+  const instance = editor.value;
+  if (!instance) return null;
+  const { from, to } = instance.state.selection;
+  const before = instance.state.doc.textBetween(0, from, '\n');
+  const selected = instance.state.doc.textBetween(from, to, '\n');
+  return { anchor: before.length, head: before.length + selected.length };
+}
+
+defineExpose({
+  getEditorElement: () => root.value?.querySelector<HTMLElement>('.ProseMirror') ?? null,
+  isFocused: () => Boolean(editor.value?.isFocused),
+  getSelectionMarkdownOffsets,
+  getMarkdownCaretRect: (offset: number) => {
+    const instance = editor.value;
+    if (!instance || instance.isDestroyed || !root.value?.querySelector('.ProseMirror')) return null;
+    const pos = Math.min(instance.state.doc.content.size, Math.max(1, offset + 1));
+    return instance.view.coordsAtPos(pos) as unknown as DOMRect;
+  },
+});
+
+// Composition events bubble from the editor; bind on the stable wrapper because
+// useEditor mounts its view asynchronously and manages destruction itself.
+
+const headingLabel = computed(() => {
+  for (let level = 1; level <= 6; level += 1) {
+    if (editor.value?.isActive('heading', { level })) return `标题 ${level}`;
+  }
+  return '正文';
+});
+</script>
+
+<template>
+  <div ref="root" class="sl-block" :class="{ 'sl-block--fullscreen': fullscreen }" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd">
+    <div class="sl-block__chrome" @mousedown.prevent="editor?.commands.focus()">
+      <!-- 段落样式：当前行是标题就显示对应级别，否则是正文 -->
+      <select
+        class="sl-block__select"
+        :value="headingValue"
+        aria-label="段落样式"
+        title="段落样式：正文或 1–6 级标题"
+        @change="setHeading(Number(($event.target as HTMLSelectElement).value) as 0|1|2|3|4|5|6)"
+      >
+        <option value="0">正文</option>
+        <option v-for="level in 6" :key="level" :value="level">标题 {{ level }}</option>
+      </select>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" class="sl-block__mark" :class="{ 'sl-block__on': isActive('bold') }" title="粗体 Ctrl+B" @click="toggleMark('bold')">B</button>
+      <button type="button" class="sl-block__mark sl-block__mark--italic" :class="{ 'sl-block__on': isActive('italic') }" title="斜体 Ctrl+I" @click="toggleMark('italic')">I</button>
+      <button type="button" class="sl-block__mark sl-block__mark--strike" :class="{ 'sl-block__on': isActive('strike') }" title="删除线" @click="toggleMark('strike')">S</button>
+      <button type="button" class="sl-block__mark" :class="{ 'sl-block__on': isActive('code') }" title="行内代码 Ctrl+E" @click="toggleMark('code')">‹›</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('link') }" title="插入链接" @click="toggleLink">链接</button>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" :class="{ 'sl-block__on': isActive('bulletList') }" title="无序列表" @click="toggleBlock('bulletList')">列表</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('orderedList') }" title="有序列表" @click="toggleBlock('orderedList')">编号</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('blockquote') }" title="引用" @click="toggleBlock('blockquote')">引用</button>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" :class="{ 'sl-block__on': isActive('codeBlock') }" title="代码块" @click="toggleCodeBlock">代码块</button>
+      <!-- 代码语言只在光标位于代码块内时出现，平时不占位 -->
+      <select v-if="isActive('codeBlock')" v-model="language" class="sl-block__select" aria-label="代码语言" @change="applyLanguage">
+        <option value="plaintext">纯文本</option>
+        <option value="javascript">JavaScript</option>
+        <option value="typescript">TypeScript</option>
+        <option value="json">JSON</option>
+        <option value="python">Python</option>
+        <option value="bash">Bash</option>
+        <option value="sql">SQL</option>
+      </select>
+      <button type="button" title="插入表格" @click="insertTable">表格</button>
+
+      <button type="button" class="sl-block__fullscreen" @click="setFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</button>
+    </div>
+    <div v-if="bubbleVisible" ref="toolbar" class="sl-block__bubble" :style="bubbleStyle">
+      <button type="button" @click="toggleMark('bold')">粗体</button>
+      <button type="button" @click="toggleMark('italic')">斜体</button>
+      <button type="button" @click="toggleMark('code')">行内码</button>
+      <button type="button" @click="toggleLink">链接</button>
+    </div>
+    <div v-if="inTable" class="sl-block__tablebar">
+      <span class="sl-block__tablebar-label">表格</span>
+      <button type="button" @click="tableOp('addRowBefore')">上方插行</button>
+      <button type="button" @click="tableOp('addRowAfter')">下方插行</button>
+      <button type="button" @click="tableOp('deleteRow')">删除行</button>
+      <button type="button" @click="tableOp('addColumnBefore')">左侧插列</button>
+      <button type="button" @click="tableOp('addColumnAfter')">右侧插列</button>
+      <button type="button" @click="tableOp('deleteColumn')">删除列</button>
+      <button type="button" @click="tableOp('toggleHeaderRow')">表头行</button>
+      <button type="button" class="sl-block__tablebar-danger" @click="tableOp('deleteTable')">删除表格</button>
+    </div>
+    <div class="sl-block__canvas" @keydown="onKeydown">
+      <div class="sl-block__paper">
+        <EditorContent :editor="editor" class="sl-block__content" />
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.sl-block { position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%; background: transparent; }
+.sl-block--fullscreen { position: fixed; inset: 0; z-index: 100; background: #fff; }
+.sl-block__chrome { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding: .45rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #fff; }
+.sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .28rem .45rem; font: inherit; font-size: .72rem; cursor: pointer; }
+.sl-block__chrome button:hover, .sl-block__chrome select:hover { background: #f8fafc; border-color: #94a3b8; }
+.sl-block__chrome .sl-block__on { background: #eef4ff; border-color: #93b4ff; color: #1d4ed8; }
+.sl-block__sep { width: 1px; height: 1rem; margin: 0 .1rem; background: #e2e8f0; }
+.sl-block__mark { min-width: 1.7rem; padding: .28rem .35rem !important; font-weight: 600; }
+.sl-block__mark--italic { font-style: italic; }
+.sl-block__mark--strike { text-decoration: line-through; }
+.sl-block__fullscreen { margin-left: auto; }
+.sl-block__canvas {
+  flex: 1; min-height: 0; overflow: auto;
+  /* 灰底 + 居中的白色纸张：左右空白才读得出是「页边距」，而不是莫名的缩进 */
+  padding: 1.5rem 1rem 3rem;
+  background: #f1f3f5;
+}
+/* 纸张：宽度固定、四周留出正常的页边距 */
+.sl-block__canvas :deep(.sl-block__paper),
+.sl-block__paper {
+  box-sizing: border-box;
+  width: min(100%, 820px);
+  min-height: calc(100% - 1rem);
+  margin: 0 auto;
+  padding: 2.5rem clamp(1.25rem, 4vw, 3.25rem) 4rem;
+  background: #fff;
+  border: 1px solid #e6e8eb;
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 6%);
+}
+/* ProseMirror 节点由 Tiptap 在运行时创建，拿不到 scoped 属性，
+   必须用 :deep 才能盖掉全局 :focus-visible 的焦点描边（否则整个编辑区会被套一圈蓝框） */
+.sl-block__canvas :deep(.ProseMirror) { outline: none; }
+.sl-block__canvas :deep(.ProseMirror-focused) { outline: none; }
+/* Tiptap 不自带表格样式：不给边框的话插进去的表格是看不见的 */
+.sl-block__content :deep(.tableWrapper) { overflow-x: auto; margin: .6rem 0; }
+.sl-block__content :deep(th),
+.sl-block__content :deep(td) {
+  position: relative;
+  min-width: 3rem;
+  padding: .4rem .55rem;
+  border: 1px solid #cbd5e1;
+  vertical-align: top;
+}
+.sl-block__content :deep(th) { background: #f4f5f7; font-weight: 600; text-align: left; }
+.sl-block__content :deep(th p), .sl-block__content :deep(td p) { margin: 0; }
+.sl-block__content :deep(.selectedCell) { outline: none; }
+.sl-block__content :deep(.selectedCell)::after { border: 0; }
+.sl-block__content :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
+.sl-block__content { min-height: 60vh; outline: none; color: #1f2937; line-height: 1.75; }
+.sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
+.sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
+.sl-block__content :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sl-block__content :deep(:not(pre) > code) { padding: .1em .3em; border-radius: 3px; background: #eef2ff; }
+.sl-block__content :deep(table) { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.sl-block__content :deep(td), .sl-block__content :deep(th) { min-width: 6rem; border: 1px solid #cbd5e1; padding: .45rem .6rem; vertical-align: top; }
+.sl-block__content :deep(th) { background: #f1f5f9; font-weight: 600; }
+.sl-block__content :deep(.is-empty)::before, .sl-block__content:empty::before { content: v-bind('props.placeholder'); color: #94a3b8; pointer-events: none; }
+.sl-block__bubble { position: absolute; z-index: 10; display: flex; gap: .2rem; padding: .25rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #0f172a; box-shadow: 0 5px 18px rgb(15 23 42 / 22%); }
+.sl-block__bubble button { border: 0; border-radius: 4px; padding: .25rem .4rem; background: transparent; color: #fff; font: inherit; font-size: .72rem; cursor: pointer; }
+.sl-block__bubble button:hover { background: rgb(255 255 255 / 15%); }
+.sl-block__tablebar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; padding: .35rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #f8fafc; }
+.sl-block__tablebar-label { color: #64748b; font-size: .72rem; font-weight: 600; margin-right: .15rem; }
+.sl-block__tablebar button { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .22rem .45rem; font: inherit; font-size: .7rem; cursor: pointer; }
+.sl-block__tablebar button:hover { background: #eef2f7; border-color: #94a3b8; }
+.sl-block__tablebar-danger { color: #b91c1c !important; border-color: #fecaca !important; }
+.sl-block__tablebar-danger:hover { background: #fef2f2 !important; }
+</style>

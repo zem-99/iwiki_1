@@ -29,6 +29,8 @@ router.get('/:pageId', authMiddleware, (req, res) => {
         latestRevNo: info.latestRevNo,
         baseRevNo: info.baseRevNo,
         content: info.content,
+        pageType: info.pageType,
+        pageConfig: info.pageConfig,
         lock: info.lock,
       },
     });
@@ -48,10 +50,12 @@ router.post('/:pageId/save', authMiddleware, async (req, res) => {
       allowedUserIds?: string[];
       allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
       editorUserIds?: string[];
-      editorMode?: 'rich' | 'markdown';
+      editorMode?: 'rich' | 'markdown' | 'block';
+      pageType?: import('../types.js').PageType;
+      pageConfig?: Record<string, unknown>;
     };
 
-    if (typeof body.baseRevNo !== 'number' || typeof body.draftContent !== 'string') {
+    if (!Number.isSafeInteger(body.baseRevNo) || (body.baseRevNo ?? 0) < 1 || typeof body.draftContent !== 'string') {
       res.status(400).json({ code: 400, msg: '缺少 baseRevNo 或 draftContent' });
       return;
     }
@@ -73,7 +77,7 @@ router.post('/:pageId/save', authMiddleware, async (req, res) => {
       pageId: req.params.pageId,
       userId: req.user!.id,
       userRole: req.user!.role,
-      baseRevNo: Math.floor(body.baseRevNo),
+      baseRevNo: body.baseRevNo!,
       draftContent: body.draftContent,
       title: body.title,
       visibility: body.visibility,
@@ -81,6 +85,8 @@ router.post('/:pageId/save', authMiddleware, async (req, res) => {
       allowedTeams: body.allowedTeams,
       editorUserIds: body.editorUserIds,
       editorMode: body.editorMode,
+      pageType: body.pageType,
+      pageConfig: body.pageConfig,
     });
 
     if (result.code === 409) {

@@ -76,5 +76,5 @@ export function deleteOwnPage(pageId: string, userId: string) {
   const canDelete = canDeletePage(page, space, userId);
   if (!canDelete) throw new Error('无权删除该文档');
 
-  return deletePageById(pageId);
+  return deletePageById(pageId, userId);
 }

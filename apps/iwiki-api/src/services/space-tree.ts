@@ -87,7 +87,7 @@ export function countVisiblePagesByRoot(
   const countRows = db
     .prepare(
       `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
-       FROM pages`
+       FROM pages WHERE deleted_at IS NULL`
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
   const allowedByPage = getAllowedUserIdsByPage();

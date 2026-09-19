@@ -58,7 +58,7 @@ function go(item: RailItem) {
 </script>
 
 <template>
-  <nav class="app-rail" aria-label="主导航">
+  <nav class="app-rail" aria-label="主导航" data-onboarding-target="rail">
     <RouterLink to="/spaces" class="app-rail__brand" aria-label="iWiki 首页">
       <img :src="IWIKI_LOGO_URL" alt="iWiki" class="app-rail__logo" />
     </RouterLink>

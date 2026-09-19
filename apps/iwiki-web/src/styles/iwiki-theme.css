@@ -542,3 +542,48 @@ html, body {
 .anno-mark--own:hover {
   background: rgba(250, 204, 21, 0.45);
 }
+
+/* ---- 打印 / 导出 PDF：只保留正文，隐藏应用外壳 ---- */
+@media print {
+  html, body, #app { min-height: 0 !important; background: #fff !important; }
+  .app-rail,
+  .wiki-header,
+  .wiki-tree-sidebar,
+  .iwiki-sidebar-backdrop,
+  .mobile-tab-bar,
+  .ai-panel,
+  .ai-pin,
+  .ai-float-trigger,
+  .iwiki-search-overlay,
+  .doc-article__toolbar,
+  .doc-article__aside,
+  .doc-article__toc,
+  .doc-article__fav-btn,
+  .doc-comments,
+  .doc-annotations,
+  .doc-children,
+  .page-export,
+  .toast-container { display: none !important; }
+  .iwiki-main, .iwiki-main__view, .iwiki-column, .iwiki-shell, .iwiki-app {
+    display: block !important; overflow: visible !important; height: auto !important; min-height: 0 !important;
+  }
+  .doc-article {
+    max-width: none !important; margin: 0 !important; padding: 0 !important;
+    box-shadow: none !important; border: 0 !important;
+  }
+  .doc-article__body-wrap { display: block !important; }
+  .doc-article__body, .iwiki-prose {
+    width: auto !important; max-width: none !important; padding: 0 !important; margin: 0 !important;
+    font-size: 11.5pt; line-height: 1.7; color: #111;
+  }
+  /* 长表格/长代码跨页时重复表头并避免从中间断开 */
+  .iwiki-prose table { page-break-inside: auto; width: 100% !important; }
+  .iwiki-prose thead { display: table-header-group; }
+  .iwiki-prose tr, .iwiki-prose img, .iwiki-prose pre, .iwiki-prose blockquote { page-break-inside: avoid; }
+  .iwiki-prose h1, .iwiki-prose h2, .iwiki-prose h3 { page-break-after: avoid; }
+  .iwiki-prose pre { white-space: pre-wrap; word-break: break-word; }
+  /* 打印不需要交互控件 */
+  .sl-md-copy, .sl-md-codeblock__gutter, .hljs-ln-numbers { display: none !important; }
+  .anno-mark, .anno-mark--own { background: none !important; border-bottom: 0 !important; }
+  a[href]::after { content: ""; }
+}

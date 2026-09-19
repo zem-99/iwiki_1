@@ -20,6 +20,7 @@ import SlTree from './components/SlTree.vue';
 import SlMarkdownView from './components/SlMarkdownView.vue';
 import SlMarkdownEditor from './components/SlMarkdownEditor.vue';
 import SlMarkdownSplitEditor from './components/SlMarkdownSplitEditor.vue';
+import SlBlockEditor from './components/SlBlockEditor.vue';
 import SlSpinner from './components/SlSpinner.vue';
 import SlPagination from './components/SlPagination.vue';
 
@@ -46,12 +47,20 @@ export {
   SlMarkdownView,
   SlMarkdownEditor,
   SlMarkdownSplitEditor,
+  SlBlockEditor,
   SlSpinner,
   SlPagination,
 };
 
 export { normalizeMarkdownContent } from './markdown/normalize';
 export { renderMarkdownToHtml } from './markdown/render-markdown';
+export {
+  applyGlossaryHighlight,
+  highlightGlossaryHtml,
+  GLOSSARY_ID_ATTR,
+  GLOSSARY_SPAN_CLASS,
+} from './markdown/glossary-highlight';
+export type { GlossaryHighlightTerm } from './markdown/glossary-highlight';
 
 export type { TreeNode } from './components/SlTree.vue';
 export type { BreadcrumbItem } from './components/SlBreadcrumb.vue';
@@ -78,6 +87,7 @@ const components = {
   SlMarkdownView,
   SlMarkdownEditor,
   SlMarkdownSplitEditor,
+  SlBlockEditor,
   SlSpinner,
   SlPagination,
 };

@@ -1,0 +1,19 @@
+<script setup lang="ts">
+import { computed, onMounted, ref } from 'vue';
+import type { SlidesConfig, Slide } from '@/types/slides';
+const props=defineProps<{modelValue?:Record<string,unknown>}>();
+const emit=defineEmits<{ 'update:modelValue':[value:Record<string,unknown>]; 'update:content':[value:string] }>();
+const stored=computed<Slide[]>(()=>Array.isArray(props.modelValue?.slides)?props.modelValue!.slides as Slide[]:[]);
+// 旧数据或外部来源可能是空 deck：兜底一页，避免打开编辑器只有空列表
+const config=computed<SlidesConfig>(()=>({version:1,slides:stored.value.length?stored.value:[{id:'slide-1',title:'标题',body:'在这里输入内容',notes:''}]}));
+const selected=ref(0);
+onMounted(()=>{ if(!stored.value.length) update(config.value.slides); });
+function update(slides:Slide[]){emit('update:modelValue',{...config.value,slides}); emit('update:content',slides.map((s,i)=>`## ${s.title||`第 ${i+1} 页`}\n\n${s.body}`).join('\n\n'));}
+function add(){const slides=[...config.value.slides,{id:`slide-${Date.now()}`,title:'新页面',body:'',notes:''}];selected.value=slides.length-1;update(slides)}
+function patch(field:keyof Slide,value:string){update(config.value.slides.map((s,i)=>i===selected.value?{...s,[field]:value}:s))}
+function remove(){if(config.value.slides.length<=1)return;const slides=config.value.slides.filter((_,i)=>i!==selected.value);selected.value=Math.min(selected.value,slides.length-1);update(slides)}
+function present(){window.open(`${location.href}#presentation`,'_blank','noopener')}
+function print(){window.print()}
+</script>
+<template><div class="slides-editor"><aside><button v-for="(slide,i) in config.slides" :key="slide.id" :class="{active:i===selected}" @click="selected=i">{{i+1}}. {{slide.title||'未命名'}}</button><button @click="add">＋ 新页面</button></aside><main><header><strong>演示文稿</strong><button @click="present">演示</button><button @click="print">导出 PDF</button><button @click="remove">删除页面</button></header><section v-if="config.slides[selected]" class="slide-form"><input :value="config.slides[selected].title" placeholder="页面标题" @input="patch('title',($event.target as HTMLInputElement).value)"/><textarea :value="config.slides[selected].body" placeholder="内容块，每行一个要点" @input="patch('body',($event.target as HTMLTextAreaElement).value)"/><textarea :value="config.slides[selected].notes" placeholder="演讲备注（仅演讲者可见）" @input="patch('notes',($event.target as HTMLTextAreaElement).value)"/></section></main></div></template>
+<style scoped>.slides-editor{display:flex;height:100%;background:#f5f7fb}.slides-editor aside{width:180px;flex:0 0 180px;padding:.75rem;border-right:1px solid var(--iwiki-border);overflow:auto}.slides-editor aside button{display:block;width:100%;padding:.6rem;border:0;border-radius:5px;background:transparent;text-align:left}.slides-editor aside button.active,.slides-editor aside button:hover{background:var(--iwiki-primary-soft);color:var(--iwiki-primary)}.slides-editor main{flex:1;min-width:0;padding:1rem;overflow:auto}.slides-editor header{display:flex;gap:.5rem;align-items:center;margin-bottom:1rem}.slides-editor header strong{margin-right:auto}.slides-editor header button{padding:.45rem .7rem;border:1px solid var(--iwiki-border);border-radius:5px;background:var(--iwiki-card)}.slide-form{width:100%;max-width:960px;aspect-ratio:16/9;box-sizing:border-box;margin:auto;display:flex;flex-direction:column;padding:clamp(1rem,5vw,3.5rem);background:#fff;box-shadow:0 8px 30px #0f172a1a}.slide-form input,.slide-form textarea{display:block;width:100%;box-sizing:border-box;margin-bottom:1rem;padding:.75rem;border:1px solid var(--iwiki-border);border-radius:5px;font:inherit}.slide-form input{font-size:1.7rem;font-weight:700}.slide-form textarea{flex:1;min-height:0;resize:none}.slide-form textarea:last-child{flex:0 0 22%;min-height:4rem}@media print{.slides-editor aside,.slides-editor header button,.slides-editor header strong{display:none}.slides-editor main{padding:0}.slide-form{box-shadow:none;page-break-after:always}}</style>
