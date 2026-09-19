@@ -50,7 +50,12 @@ export function normalizePageConfig(type: PageType, value: unknown): PageConfig 
   }
   if (type === 'diagram') return { version: 1, source: '', ...config };
   if (type === 'table') return { version: 1, sheets: [{ id: 'sheet-1', name: 'Sheet 1', rows: [] }], ...config };
-  if (type === 'slides') return { version: 1, slides: [], ...config };
+  // 新建 PPT 默认给出封面页，避免打开就是空列表
+  if (type === 'slides') return {
+    version: 1,
+    slides: [{ id: 'slide-1', title: '标题', body: '在这里输入内容', notes: '' }],
+    ...config,
+  };
   if (type === 'resume') return {
     version: 1,
     template: 'single',

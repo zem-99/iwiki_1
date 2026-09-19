@@ -1,10 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import type { SlidesConfig, Slide } from '@/types/slides';
 const props=defineProps<{modelValue?:Record<string,unknown>}>();
 const emit=defineEmits<{ 'update:modelValue':[value:Record<string,unknown>]; 'update:content':[value:string] }>();
-const config=computed<SlidesConfig>(()=>({version:1,slides:Array.isArray(props.modelValue?.slides)?props.modelValue!.slides as Slide[]:[]}));
+const stored=computed<Slide[]>(()=>Array.isArray(props.modelValue?.slides)?props.modelValue!.slides as Slide[]:[]);
+// 旧数据或外部来源可能是空 deck：兜底一页，避免打开编辑器只有空列表
+const config=computed<SlidesConfig>(()=>({version:1,slides:stored.value.length?stored.value:[{id:'slide-1',title:'标题',body:'在这里输入内容',notes:''}]}));
 const selected=ref(0);
+onMounted(()=>{ if(!stored.value.length) update(config.value.slides); });
 function update(slides:Slide[]){emit('update:modelValue',{...config.value,slides}); emit('update:content',slides.map((s,i)=>`## ${s.title||`第 ${i+1} 页`}\n\n${s.body}`).join('\n\n'));}
 function add(){const slides=[...config.value.slides,{id:`slide-${Date.now()}`,title:'新页面',body:'',notes:''}];selected.value=slides.length-1;update(slides)}
 function patch(field:keyof Slide,value:string){update(config.value.slides.map((s,i)=>i===selected.value?{...s,[field]:value}:s))}
