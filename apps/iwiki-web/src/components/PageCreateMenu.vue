@@ -51,15 +51,63 @@ onBeforeUnmount(close);
 </template>
 
 <style scoped>
+/* 与侧栏右键菜单（.tree-ctx）保持同一套视觉语言：细边、浅阴影、无彩色装饰 */
 .create-menu-backdrop { position: fixed; inset: 0; z-index: 1100; }
-.create-menu { position: absolute; display: flex; width: 436px; max-width: calc(100vw - 16px); max-height: calc(100dvh - 24px); overflow: auto; padding: 6px; border: 1px solid var(--iwiki-border); border-radius: 12px; background: var(--iwiki-card); box-shadow: 0 12px 36px rgb(0 0 0 / 14%); color: var(--iwiki-fg); }
-.create-menu--personal { width: 224px; }
-.create-menu__groups { width: 190px; padding-right: 6px; border-right: 1px solid var(--iwiki-border); }
-.create-menu__types { flex: 1; min-width: 0; padding-left: 6px; }
-.create-menu__types p { margin: 6px 10px; color: var(--iwiki-muted-fg); font-size: 12px; }
-.create-menu button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 8px 10px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; font-size: 14px; text-align: left; cursor: pointer; }
-.create-menu button:hover, .create-menu button.active, .create-menu button:focus-visible { background: var(--iwiki-primary-soft); color: var(--iwiki-primary); outline: none; }
-.create-menu__groups button span { margin-left: auto; }
-.create-menu__icon { width: 22px; text-align: center; color: var(--iwiki-primary); }
-@media (max-width: 480px) { .create-menu__groups { width: 145px; } .create-menu button { font-size: 13px; padding: 8px; } }
+.create-menu {
+  position: absolute;
+  display: flex;
+  width: 360px;
+  max-width: calc(100vw - 16px);
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: 0.3125rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: var(--iwiki-radius);
+  background: var(--iwiki-card);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+  color: var(--iwiki-fg);
+}
+.create-menu--personal { width: 200px; }
+.create-menu__groups {
+  width: 148px;
+  flex: 0 0 148px;
+  padding-right: 0.3125rem;
+  border-right: 1px solid var(--iwiki-border-subtle);
+}
+.create-menu__types { flex: 1; min-width: 0; padding-left: 0.3125rem; }
+.create-menu__types p {
+  margin: 0.3rem 0.5rem 0.35rem;
+  color: var(--iwiki-muted-fg);
+  font-size: 0.6875rem;
+}
+.create-menu button {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  width: 100%;
+  padding: 0.4375rem 0.5rem;
+  border: 0;
+  border-radius: calc(var(--iwiki-radius) - 2px);
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: 0.8125rem;
+  text-align: left;
+  cursor: pointer;
+}
+.create-menu button:hover,
+.create-menu button:focus-visible { background: var(--iwiki-muted); outline: none; }
+.create-menu__groups button.active { background: var(--iwiki-muted); }
+.create-menu__groups button > span:last-child { margin-left: auto; color: var(--iwiki-muted-fg); }
+.create-menu__icon {
+  width: 1rem;
+  flex: 0 0 1rem;
+  text-align: center;
+  color: var(--iwiki-muted-fg);
+  font-size: 0.75rem;
+}
+@media (max-width: 480px) {
+  .create-menu { width: 300px; }
+  .create-menu__groups { width: 124px; flex-basis: 124px; }
+}
 </style>

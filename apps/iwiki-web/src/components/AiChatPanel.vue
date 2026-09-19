@@ -380,7 +380,11 @@ function onHistoryScroll() {
 function onHistoryWheel(e: WheelEvent) {
   const el = historyRef.value;
   if (!el) return;
-  // 对话区内滚动不带动页面；到顶/底时也吞掉，避免页面被带着滚
+  // 空会话或消息很短时对话区没有可滚动内容：直接把滚轮交还给页面，
+  // 否则用户在面板上滑动会发现「怎么都滑不动」。
+  const scrollable = el.scrollHeight - el.clientHeight > 1;
+  if (!scrollable) return;
+  // 有内容时在对话区内滚动，不带动页面；到顶/底仍吞掉，避免滚到边界后页面突然跳走
   e.stopPropagation();
   const atTop = el.scrollTop <= 0 && e.deltaY < 0;
   const atBottom =

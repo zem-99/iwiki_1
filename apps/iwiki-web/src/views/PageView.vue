@@ -488,19 +488,67 @@ function buildChildIndexMarkdown(
   return `## 子文档\n\n以下为本目录下的文档，点击即可打开：\n\n${links}\n`;
 }
 
-const tocItems = computed(() => {
-  const content = displayContent.value;
-  const seen = new Map<string, number>();
-  return content.split(/\r?\n/).flatMap((line) => {
-    const match = line.match(/^(#{1,3})\s+(.+?)\s*$/);
-    if (!match) return [];
-    const text = match[2].replace(/[`*_]/g, '').trim();
-    const base = text.toLowerCase().replace(/[^\p{L}\p{N}一-鿿]+/gu, '-').replace(/^-|-$/g, '') || 'section';
-    const count = (seen.get(base) ?? 0) + 1;
-    seen.set(base, count);
-    return [{ level: match[1].length, text, id: count === 1 ? base : `${base}-${count}` }];
-  });
-});
+/** 「子文档」索引是拼进来的其他文档列表，不属于本文档大纲 */
+const CHILD_INDEX_HEADING = '子文档';
+
+/**
+ * 大纲直接读渲染后的标题 DOM。
+ * 之前按 Markdown 源码逐行匹配 `#`，会把代码块里的 `# xxx` 也当成标题，
+ * 生成一个正文里并不存在的锚点；点击时又被 <base href="/"> 解析成首页，用户被带离文档。
+ * 以 DOM 为准可以保证「目录里有的，正文里一定点得到」，并且自动跟随渲染器的 id 规则。
+ */
+const tocItems = ref<{ level: number; text: string; id: string }[]>([]);
+let tocRaf = 0;
+
+function collectToc() {
+  const root = docBodyRef.value;
+  if (!root) {
+    tocItems.value = [];
+    return;
+  }
+  const items: { level: number; text: string; id: string }[] = [];
+  const headings = root.querySelectorAll<HTMLElement>('h1[id], h2[id], h3[id]');
+  for (const heading of headings) {
+    const text = heading.textContent?.trim() ?? '';
+    if (!text || !heading.id) continue;
+    // 只列当前文档：跳过拼进来的「子文档」索引及其余文档链接
+    if (text === CHILD_INDEX_HEADING || heading.querySelector('a[href*="/page/"]')) continue;
+    const level = Number(heading.tagName.slice(1));
+    if (level > 3) continue;
+    items.push({ level, text, id: heading.id });
+  }
+  tocItems.value = items;
+}
+
+function scheduleToc() {
+  cancelAnimationFrame(tocRaf);
+  tocRaf = requestAnimationFrame(() => collectToc());
+}
+
+/** 折叠大纲：状态记在本浏览器，默认展开 */
+const tocCollapsed = ref(readTocCollapsed());
+function readTocCollapsed(): boolean {
+  try { return localStorage.getItem('iwiki-toc-collapsed') === '1'; } catch { return false; }
+}
+function toggleToc() {
+  tocCollapsed.value = !tocCollapsed.value;
+  try { localStorage.setItem('iwiki-toc-collapsed', tocCollapsed.value ? '1' : '0'); } catch { /* ignore */ }
+}
+
+/**
+ * 跳转到正文标题。
+ * 不用 href="#id"：页面存在 <base href="/">，片段链接会被解析成 `/#id`，
+ * 触发路由把 `/` 重定向到 `/spaces`，直接把用户带离文档。
+ */
+function gotoHeading(event: MouseEvent, id: string) {
+  event.preventDefault();
+  const target = docBodyRef.value?.querySelector<HTMLElement>(`[id="${CSS.escape(id)}"]`);
+  if (!target) return;
+  target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  // 更新地址栏但不触发路由；replaceState 不受 <base> 影响
+  const next = `${location.pathname}${location.search}#${encodeURIComponent(id)}`;
+  window.history.replaceState(window.history.state, '', next);
+}
 
 /** 富文档/Markdown 才有 Markdown 源可直接导出；结构化类型走纯文本投影 */
 const isMarkdownPage = computed(() => {
@@ -536,6 +584,15 @@ watch(
   },
   { immediate: true }
 );
+
+/** 正文渲染完成后重建大纲：以真实标题 DOM 为准，保证目录项一定可跳转 */
+watch(
+  [() => page.value?.id, displayContent, () => resolving.value],
+  () => scheduleToc(),
+  { immediate: true, flush: 'post' }
+);
+onMounted(() => scheduleToc());
+onUnmounted(() => cancelAnimationFrame(tocRaf));
 
 function openEditorsModal() {
   editorsModalOpen.value = true;
@@ -855,8 +912,30 @@ function formatReadTime(readAt: string): string {
 
         <div class="doc-article__body-wrap">
           <nav v-if="tocItems.length && (!page.pageType || ['doc', 'md'].includes(page.pageType))" class="doc-article__toc" aria-label="文档大纲">
-            <p>大纲</p>
-            <a v-for="item in tocItems" :key="item.id" :class="`doc-article__toc-item--l${item.level}`" :href="`#${item.id}`">{{ item.text }}</a>
+            <button
+              type="button"
+              class="doc-article__toc-head"
+              :aria-expanded="!tocCollapsed"
+              @click="toggleToc"
+            >
+              <span>大纲</span>
+              <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                <path :d="tocCollapsed ? 'M9 6l6 6-6 6' : 'M6 9l6 6 6-6'" />
+              </svg>
+            </button>
+            <div v-show="!tocCollapsed" class="doc-article__toc-list">
+              <button
+                v-for="item in tocItems"
+                :key="item.id"
+                type="button"
+                class="doc-article__toc-item"
+                :class="`doc-article__toc-item--l${item.level}`"
+                :title="item.text"
+                @click="gotoHeading($event, item.id)"
+              >
+                {{ item.text }}
+              </button>
+            </div>
           </nav>
           <div
             ref="docBodyRef"
@@ -1266,12 +1345,24 @@ function formatReadTime(readAt: string): string {
 .doc-article__type-placeholder strong { color: var(--iwiki-fg); }
 .doc-article__type-placeholder p { margin: 0; font-size: .8125rem; }
 .doc-article__body-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 12rem; gap: 2rem; align-items: start; }
-.doc-article__toc { position: sticky; top: 1rem; order: 2; padding: .6rem 0; border-left: 1px solid var(--iwiki-border-subtle); }
-.doc-article__toc p { margin: 0 0 .45rem .75rem; font-size: .72rem; font-weight: 600; color: var(--iwiki-fg-secondary); }
-.doc-article__toc a { display: block; padding: .2rem .65rem; color: var(--iwiki-muted-fg); font-size: .72rem; line-height: 1.45; text-decoration: none; }
-.doc-article__toc a:hover { color: var(--iwiki-primary); background: var(--iwiki-primary-soft); }
-.doc-article__toc-item--l2 { padding-left: 1.1rem !important; }
-.doc-article__toc-item--l3 { padding-left: 1.55rem !important; }
+.doc-article__toc { position: sticky; top: 1rem; order: 2; align-self: start; max-height: calc(100vh - 2rem); overflow: auto; padding: .35rem 0; border-left: 1px solid var(--iwiki-border-subtle); }
+.doc-article__toc-head {
+  display: flex; align-items: center; justify-content: space-between; gap: .5rem;
+  width: 100%; padding: .25rem .65rem .25rem .75rem;
+  border: 0; background: none; cursor: pointer;
+  font: inherit; font-size: .72rem; font-weight: 600; color: var(--iwiki-fg-secondary);
+}
+.doc-article__toc-head:hover { color: var(--iwiki-primary); }
+.doc-article__toc-item {
+  display: block; width: 100%; padding: .18rem .65rem;
+  border: 0; background: none; cursor: pointer; text-align: left;
+  font: inherit; font-size: .72rem; line-height: 1.45;
+  color: var(--iwiki-muted-fg);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.doc-article__toc-item:hover { color: var(--iwiki-primary); background: var(--iwiki-primary-soft); }
+.doc-article__toc-item--l2 { padding-left: 1.1rem; }
+.doc-article__toc-item--l3 { padding-left: 1.55rem; }
 .doc-article__body { min-width: 0; padding: 0; }
 
 /* ---- 公共词库：正文术语高亮 + 悬停提示 ----
