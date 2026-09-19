@@ -54,6 +54,13 @@ export {
 
 export { normalizeMarkdownContent } from './markdown/normalize';
 export { renderMarkdownToHtml } from './markdown/render-markdown';
+export {
+  applyGlossaryHighlight,
+  highlightGlossaryHtml,
+  GLOSSARY_ID_ATTR,
+  GLOSSARY_SPAN_CLASS,
+} from './markdown/glossary-highlight';
+export type { GlossaryHighlightTerm } from './markdown/glossary-highlight';
 
 export type { TreeNode } from './components/SlTree.vue';
 export type { BreadcrumbItem } from './components/SlBreadcrumb.vue';

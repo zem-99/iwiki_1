@@ -36,11 +36,11 @@ import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { indexPageAsync } from '../services/rag-index.js';
 import { setPublished } from '../services/page-state.js';
 import { ensureSpaceQuota } from '../services/space-quota.js';
-import { getLatestRevNo, listRevisionSummaries, loadRevisionText } from '../services/collab/revision-loader.js';
+import { getLatestRevNo, listRevisionSummaries, loadRevisionConfig, loadRevisionText } from '../services/collab/revision-loader.js';
 import { enqueueWrite } from '../services/collab/write-queue.js';
 import { hasActiveCollabRoom } from '../collab/yjs-server.js';
 import { appendRevision } from '../services/collab/revision-writer.js';
-import { normalizePageConfig, parsePageType } from '../services/page-types.js';
+import { normalizePageConfig, PAGE_TYPES, parsePageType, type PageType } from '../services/page-types.js';
 import {
   normalizeMarkdownContent,
   parseEditorMode,
@@ -246,6 +246,9 @@ router.get('/search', authMiddleware, (req, res) => {
   const authorId = String(req.query.authorId ?? '').trim();
   const fromMs = parseTimeParam(String(req.query.from ?? ''));
   const toMs = parseTimeParam(String(req.query.to ?? ''));
+  // 文档类型筛选：留空=全部；只接受已知类型，未知值忽略而不是报错（前端下拉可能落后于后端）
+  const rawType = String(req.query.pageType ?? '').trim();
+  const pageTypeFilter = rawType && PAGE_TYPES.includes(rawType as PageType) ? (rawType as PageType) : '';
 
   const tokens = q ? searchTokens(q) : [];
   /**
@@ -271,10 +274,13 @@ router.get('/search', authMiddleware, (req, res) => {
     .map(([id, name]) => ({ id, name }))
     .sort((a, b) => a.name.localeCompare(b.name, 'zh'));
 
-  // 3) 作者 / 更新时间范围过滤
+  // 3) 作者 / 更新时间 / 文档类型过滤
   if (authorId) candidates = candidates.filter((p) => p.editorId === authorId);
   if (fromMs != null) candidates = candidates.filter((p) => Date.parse(p.updatedAt) >= fromMs);
   if (toMs != null) candidates = candidates.filter((p) => Date.parse(p.updatedAt) <= toMs);
+  if (pageTypeFilter) {
+    candidates = candidates.filter((p) => (p.pageType ?? 'doc') === pageTypeFilter);
+  }
 
   // 4) 无关键词时按筛选浏览：更新时间倒序，最多 50 篇（正文只取这 50 篇）
   if (!q) {
@@ -562,9 +568,6 @@ router.post('/batch-content', authMiddleware, (req, res) => {
 });
 
 function historyRollbackUnavailable(page: ReturnType<typeof mapPage>): string | null {
-  if (!['doc', 'md'].includes(page.pageType ?? 'doc') || Object.keys(page.pageConfig ?? {}).length) {
-    return '历史记录仅包含 Markdown 正文，不包含结构化页面配置；此页面不支持回滚';
-  }
   if (page.collabMode === 'collab' || hasActiveCollabRoom(page.id) ||
       db.prepare('SELECT 1 FROM yjs_docs WHERE page_id = ?').get(page.id)) {
     return '协作文档暂不支持历史回滚，以免协作状态覆盖恢复的正文';
@@ -598,7 +601,8 @@ router.get('/:pageId/history', authMiddleware, (req, res) => {
   res.json({
     currentRevNo: getLatestRevNo(page.id),
     currentContent: page.content,
-    scope: 'markdown-content',
+    // 普通文档只有正文；结构化页面同一版本内同时快照了配置，可一起还原
+    scope: revisions.some((revision) => revision.hasConfig) ? 'content-and-config' : 'markdown-content',
     rollbackUnavailableReason: historyRollbackUnavailable(page),
     revisions: revisions.map((revision) => ({
       ...revision,
@@ -672,7 +676,17 @@ router.post('/:pageId/rollback', authMiddleware, async (req, res) => {
       let content: string;
       try { content = loadRevisionText(page.id, revNo); }
       catch (error) { return fail(410, error instanceof Error ? error.message : '版本内容已过期'); }
-      const { newRevNo } = appendRevision(page.id, req.user!.id, content);
+      // 结构化页面：目标版本的配置快照与正文一起还原；旧版本没有快照时保持当前配置不动。
+      const structured = !['doc', 'md'].includes(page.pageType ?? 'doc') || Object.keys(page.pageConfig ?? {}).length > 0;
+      const configSnapshot = structured ? loadRevisionConfig(page.id, revNo) : null;
+      if (structured && !configSnapshot) {
+        return fail(409, '该历史版本未包含结构化配置快照（可能是升级前的旧版本），无法还原页面配置');
+      }
+      const { newRevNo } = appendRevision(page.id, req.user!.id, content, configSnapshot ?? undefined);
+      if (configSnapshot) {
+        db.prepare('UPDATE pages SET page_config = ? WHERE id = ?')
+          .run(JSON.stringify(configSnapshot), page.id);
+      }
       const updated = mapPage(db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]);
       return { newRevNo, page: updated };
     }).immediate());
@@ -1111,6 +1125,51 @@ router.put('/:pageId/members', authMiddleware, (req, res) => {
   const updated = mapPage(
     db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
   );
+  res.json({ page: updated });
+});
+
+/**
+ * 仅切换可见性 / 可见成员。
+ * 阅读页「分享」下拉用它，避免走 PUT /:pageId 的「保存即发布」语义：
+ * 只改授权，不发布未发布草稿、不写修订、不清云草稿、不动标题正文。
+ */
+router.put('/:pageId/visibility', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row || row.deleted_at) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canEditPage(page, space, req.user!.id, req.user!.role)) {
+    res.status(403).json({ error: '无权修改该文档权限' });
+    return;
+  }
+  const visibility = (req.body as { visibility?: unknown }).visibility;
+  if (visibility !== 'public' && visibility !== 'private' && visibility !== 'restricted') {
+    res.status(400).json({ error: '无效的可见性' });
+    return;
+  }
+  // 公开即对空间开放，不再保留成员白名单；私密/指定成员始终保留创建者
+  if (visibility === 'public') {
+    db.prepare('UPDATE pages SET visibility = ? WHERE id = ?').run(visibility, page.id);
+    setAllowedUsers('page', page.id, []);
+  } else {
+    db.prepare('UPDATE pages SET visibility = ? WHERE id = ?').run(visibility, page.id);
+    const current = getAllowedUserIdsByPage().get(page.id) ?? [];
+    setAllowedUsers('page', page.id, withCreatorAllowed(page.editorId, current));
+  }
+  const updated = mapPage(
+    db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
+  );
+  broadcastCatalogChange(updated.spaceId, updated.parentId ?? null);
   res.json({ page: updated });
 });
 

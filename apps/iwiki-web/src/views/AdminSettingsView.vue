@@ -188,6 +188,9 @@ watch(activeSection, (section) => {
             {{ item.label }}
           </button>
         </template>
+        <!-- 公共词库：独立管理页（表格 + 表单），这里只放入口 -->
+        <p class="admin-nav__group">内容</p>
+        <RouterLink class="admin-nav__item" :to="{ name: 'admin-glossary' }">公共词库</RouterLink>
       </nav>
 
       <div class="admin-content">
@@ -1043,6 +1046,7 @@ watch(activeSection, (section) => {
   font-size: 0.8125rem;
   color: var(--iwiki-fg-secondary);
   text-align: left;
+  text-decoration: none;
   cursor: pointer;
   transition: background var(--iwiki-duration) var(--iwiki-ease),
               color var(--iwiki-duration) var(--iwiki-ease);

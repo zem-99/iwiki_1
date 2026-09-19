@@ -65,6 +65,11 @@ const router = createRouter({
           component: () => import('@/views/AdminSettingsView.vue'),
         },
         {
+          path: 'admin/glossary',
+          name: 'admin-glossary',
+          component: () => import('@/views/AdminGlossaryView.vue'),
+        },
+        {
           path: 'code-wiki/:id',
           name: 'code-wiki-progress',
           component: () => import('@/views/CodeWikiProgressView.vue'),

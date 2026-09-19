@@ -5,6 +5,7 @@ import { useWikiStore } from '@/stores/wiki';
 import { useWikiUiStore, type AiContext } from '@/stores/wiki-ui';
 import {
   useAiHomeChatStore,
+  CANCEL_PENDING_NOTE,
   type AiMountConfig,
   type AiMountMode,
 } from '@/stores/ai-home-chat';
@@ -15,7 +16,7 @@ import ToolCallCard from './ai/ToolCallCard.vue';
 import {
   runAgentStream,
   createAgentRun,
-  cancelAgentRun,
+  cancelAgentRunIdempotent,
   activeAgentReaders,
   type AgentRunOptions,
   retryAgentTool,
@@ -536,6 +537,8 @@ watch(
     chat.loadForUser(id);
     ensureSessionReady();
     input.value = chat.draft;
+    // 需求12：应用启动 / 切换账号时也补发一次（旧的断网遗留意图）
+    void chat.flushPendingCancels();
   },
   { immediate: true }
 );
@@ -731,10 +734,29 @@ async function stopGeneration() {
   }));
   activeAgentReaders.get(run.runId)?.abort();
   streaming.value = false;
-  try { await cancelAgentRun(run.runId, run.request.creation_token); }
+  try { await cancelAgentRunIdempotent(run.runId, run.request.creation_token); }
   catch (error) {
-    chat.updateSessionMessage(owner, sessionId, msg.id, (current) => ({ ...current, content: `${current.content}\n停止请求未送达：${error instanceof Error ? error.message : '网络异常'}。` }));
+    // 需求12：取消请求网络失败 → 按用户持久化「待取消意图」，文案先标为「本地已停止显示」，
+    // 联网（online）/ 面板挂载时由 store 幂等补发；服务端已无该任务（404/410）在上面已按成功处理
+    const reason = error instanceof Error ? error.message : '网络异常';
+    console.warn('[AiChatPanel] 停止请求未送达，已记录待补发意图:', error);
+    chat.recordPendingCancel({
+      runId: run.runId,
+      creationToken: run.request.creation_token,
+      sessionId,
+      messageId: msg.id,
+      reason,
+    });
+    chat.updateSessionMessage(owner, sessionId, msg.id, (current) => ({
+      ...current,
+      content: `${current.content}${current.content ? '\n\n' : ''}${CANCEL_PENDING_NOTE}`,
+    }));
   }
+}
+
+/** 需求12：浏览器恢复联网 → 补发待取消意图（重复触发由 store 的 in-flight 守卫去重） */
+function onNetworkOnline() {
+  void chat.flushPendingCancels();
 }
 
 /* ==================== Wiki Agent 工具模式 ==================== */
@@ -1078,12 +1100,16 @@ onMounted(() => {
     }
   }
   void refreshAiStatus();
+  // 需求12：面板挂载时补发一次待取消意图，并监听浏览器恢复联网
+  window.addEventListener('online', onNetworkOnline);
+  void chat.flushPendingCancels();
   document.addEventListener('mousedown', onDocumentPointerDown, true);
   document.addEventListener('keydown', onGlobalKeydown);
 });
 
 onUnmounted(() => {
   window.removeEventListener('iwiki-agent-reader-released', resumePendingAgent);
+  window.removeEventListener('online', onNetworkOnline);
   abortRef.value?.abort();
   clearInterval(progressTimer);
   document.removeEventListener('mousedown', onDocumentPointerDown, true);

@@ -68,13 +68,15 @@ export type RevisionSummary = {
   editorId: string;
   createdAt: string;
   isSnapshot: boolean;
+  /** 该版本是否带有结构化配置快照（表格/流程图/PPT/简历/画布） */
+  hasConfig: boolean;
 };
 
 /** 只读版本列表，正文仍按需通过 loadRevisionText 读取。 */
 export function listRevisionSummaries(pageId: string, limit = 50): RevisionSummary[] {
   const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
   const rows = db.prepare(
-    `SELECT rev_no, editor_uid, create_ts, is_snapshot
+    `SELECT rev_no, editor_uid, create_ts, is_snapshot, config_snapshot
      FROM wiki_revision WHERE page_id = ? AND expire_mark = 0
      ORDER BY rev_no DESC LIMIT ?`
   ).all(pageId, safeLimit) as {
@@ -82,12 +84,14 @@ export function listRevisionSummaries(pageId: string, limit = 50): RevisionSumma
     editor_uid: string;
     create_ts: number;
     is_snapshot: number;
+    config_snapshot: string | null;
   }[];
   return rows.map((row) => ({
     revNo: row.rev_no,
     editorId: row.editor_uid,
     createdAt: new Date(row.create_ts).toISOString(),
     isSnapshot: Boolean(row.is_snapshot),
+    hasConfig: Boolean(row.config_snapshot),
   }));
 }
 
@@ -100,4 +104,20 @@ export function getLatestPageText(pageId: string): string {
     return page?.content ?? '';
   }
   return loadRevisionText(pageId, latestRevNo);
+}
+
+/** 读取某个版本的配置快照；旧版本或普通文档返回 null。 */
+export function loadRevisionConfig(pageId: string, targetRevNo: number): Record<string, unknown> | null {
+  const row = db.prepare(
+    `SELECT config_snapshot FROM wiki_revision WHERE page_id = ? AND rev_no = ? AND expire_mark = 0`
+  ).get(pageId, targetRevNo) as { config_snapshot: string | null } | undefined;
+  if (!row?.config_snapshot) return null;
+  try {
+    const parsed: unknown = JSON.parse(row.config_snapshot);
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : null;
+  } catch {
+    return null;
+  }
 }

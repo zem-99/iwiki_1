@@ -1,5 +1,5 @@
 import { apiUrl } from '@/config/api-base';
-import { getToken } from './api';
+import { ApiError, getToken } from './api';
 import { consumeAgentStream } from './agent-stream-transport';
 
 /** 与后端 services/agent/loop.ts 的 AgentSseEvent 对应 */
@@ -130,6 +130,19 @@ export function cancelAgentRun(runId: string, creationToken?: string): Promise<u
   });
 }
 
+/**
+ * 幂等取消（需求12 补发用）：服务端已无该任务（404 不存在 / 410 已过保留期）视为取消成功，
+ * 只有网络或其它错误才抛出，调用方据此保留「待补发意图」。不改变流式协议与取消接口本身。
+ */
+export async function cancelAgentRunIdempotent(runId: string, creationToken?: string): Promise<void> {
+  try {
+    await cancelAgentRun(runId, creationToken);
+  } catch (error) {
+    if (error instanceof ApiError && (error.status === 404 || error.status === 410)) return;
+    throw error;
+  }
+}
+
 /** Abort disconnects this reader; only cancelAgentRun stops server work. */
 export async function runAgentStream(
   options: AgentRunOptions,
@@ -174,7 +187,8 @@ async function apiRequest<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (token) headers.Authorization = `Bearer ${token}`;
   const res = await fetch(apiUrl(path), { ...init, headers });
   const data = (await res.json().catch(() => ({}))) as T & { error?: string };
-  if (!res.ok) throw new Error(data.error ?? `请求失败 (${res.status})`);
+  // 带 status 抛出：补发取消需要按 404/410 判定「服务端已无该任务」
+  if (!res.ok) throw new ApiError(data.error ?? `请求失败 (${res.status})`, res.status);
   return data;
 }
 

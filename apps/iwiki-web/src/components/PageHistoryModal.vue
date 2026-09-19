@@ -41,6 +41,8 @@ const rollingBack = ref(false);
 const contentCache = new Map<string, string>();
 const contentReady = ref(false);
 const rollbackUnavailableReason = ref<string | null>(null);
+/** markdown-content=仅正文；content-and-config=结构化页面，配置与正文一起还原 */
+const scope = ref<'markdown-content' | 'content-and-config'>('markdown-content');
 let generation = 0;
 let selectionRequest = 0;
 
@@ -88,6 +90,7 @@ async function loadAll() {
     currentContent.value = result.currentContent;
     currentRevLabel.value = result.currentRevNo;
     rollbackUnavailableReason.value = result.rollbackUnavailableReason;
+    scope.value = result.scope;
   } catch (e) {
     if (request === generation) error.value = e instanceof Error ? e.message : '加载历史版本失败';
   } finally {
@@ -188,7 +191,10 @@ async function onRollback() {
 
 <template>
   <SlModal v-model="open" title="历史版本" width="880px">
-    <p class="phist__scope">历史仅记录 Markdown 正文，不包含标题、权限或页面配置。</p>
+    <p v-if="scope === 'content-and-config'" class="phist__scope">
+      该页面为结构化文档，回滚会同时还原该版本的正文与页面配置；标题和权限不参与还原。
+    </p>
+    <p v-else class="phist__scope">历史仅记录 Markdown 正文，不包含标题、权限或页面配置。</p>
     <p v-if="rollbackUnavailableReason" class="phist__scope">{{ rollbackUnavailableReason }}</p>
     <button type="button" :disabled="loading || rollingBack" @click="loadAll">刷新历史</button>
     <div class="phist">

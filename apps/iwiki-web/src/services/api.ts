@@ -311,7 +311,8 @@ export const api = {
     return request<{
       currentRevNo: number;
       currentContent: string;
-      scope: 'markdown-content';
+      /** content-and-config：该页版本同时快照了结构化配置，回滚会一起还原 */
+      scope: 'markdown-content' | 'content-and-config';
       rollbackUnavailableReason: string | null;
       revisions: {
         revNo: number;
@@ -319,6 +320,8 @@ export const api = {
         editor: string;
         createdAt: string;
         isSnapshot: boolean;
+        /** 该版本是否带结构化配置快照 */
+        hasConfig?: boolean;
       }[];
     }>(`/pages/${encodeURIComponent(pageId)}/history?limit=${encodeURIComponent(String(limit))}`);
   },
@@ -368,7 +371,7 @@ export const api = {
 
   searchPages(
     q: string,
-    filters?: { spaceId?: string; authorId?: string; from?: string; to?: string }
+    filters?: { spaceId?: string; authorId?: string; from?: string; to?: string; pageType?: string }
   ) {
     const params = new URLSearchParams();
     if (q) params.set('q', q);
@@ -376,6 +379,7 @@ export const api = {
     if (filters?.authorId) params.set('authorId', filters.authorId);
     if (filters?.from) params.set('from', filters.from);
     if (filters?.to) params.set('to', filters.to);
+    if (filters?.pageType) params.set('pageType', filters.pageType);
     const qs = params.toString();
     return request<{
       pages: import('@/stores/wiki').WikiPage[];
@@ -866,6 +870,17 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  },
+
+  /**
+   * 只切换可见性/可见成员：不触发发布、不写修订、不清云草稿。
+   * 阅读页「分享」下拉用它；需要连正文一起改时仍用 updatePage。
+   */
+  updatePageVisibility(pageId: string, visibility: 'public' | 'private' | 'restricted') {
+    return request<{ page: import('@/stores/wiki').WikiPage }>(
+      `/pages/${encodeURIComponent(pageId)}/visibility`,
+      { method: 'PUT', body: JSON.stringify({ visibility }) }
+    );
   },
 
   updatePage(
@@ -1686,6 +1701,31 @@ export const api = {
       deletedWithChildren: boolean;
     }>(`/admin/pages/${encodeURIComponent(pageId)}`, { method: 'DELETE' });
   },
+
+  /* ---- 公共词库（读：所有登录用户；增删改：平台管理员） ---- */
+
+  listGlossaryTerms(q?: string) {
+    const qs = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    return request<{ terms: GlossaryTerm[] }>(`/glossary${qs}`);
+  },
+
+  createGlossaryTerm(input: GlossaryTermInput) {
+    return request<{ term: GlossaryTerm }>('/glossary', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateGlossaryTerm(id: string, input: GlossaryTermInput) {
+    return request<{ term: GlossaryTerm }>(`/glossary/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteGlossaryTerm(id: string) {
+    return request<{ ok: boolean }>(`/glossary/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
 };
 
 export interface AskAiStreamHandlers {
@@ -1990,4 +2030,27 @@ export type PlatformAdmin = {
   name?: string;
   avatarUrl?: string;
   addedAt: string;
+};
+
+/** 公共词库词条 */
+export type GlossaryTerm = {
+  id: string;
+  term: string;
+  aliases: string[];
+  definition: string;
+  docId: string | null;
+  /** 关联文档标题：仅当前用户可读（且文档未删除）时返回，否则为 null */
+  docTitle: string | null;
+  docSpaceId: string | null;
+  docReadable: boolean;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string | null;
+};
+
+export type GlossaryTermInput = {
+  term: string;
+  aliases?: string[];
+  definition?: string;
+  docId?: string | null;
 };

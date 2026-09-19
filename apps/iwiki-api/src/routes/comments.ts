@@ -3,6 +3,7 @@ import type { Request, Response } from 'express';
 import { db } from '../db/init.js';
 import { authMiddleware } from '../middleware/auth.js';
 import {
+  canEditPage,
   canViewPage,
   getGrantedPageIds,
   getSpaceRow,
@@ -85,6 +86,19 @@ function loadViewablePage(req: Request, res: Response): Page | null {
 
 // 评论列表 + 批注。批注可见性：发布者（文档创建者）的批注全员可见，
 // 其他阅读者的批注仅本人可见（服务端过滤，前端拿不到别人的）。
+/** 评论可用性判断所需的查看者信息（作者/编辑者可在未发布文档上评论） */
+function viewerContext(
+  page: ReturnType<typeof mapPage>,
+  userId: string,
+  role?: string
+): { id: string; canEdit: boolean } {
+  const spaceRow = getSpaceRow(page.spaceId);
+  return {
+    id: userId,
+    canEdit: Boolean(spaceRow) && canEditPage(page, mapSpace(spaceRow!), userId, role),
+  };
+}
+
 router.get('/pages/:pageId/comments', authMiddleware, (req, res) => {
   const page = loadViewablePage(req, res);
   if (!page) return;
@@ -98,7 +112,7 @@ router.get('/pages/:pageId/comments', authMiddleware, (req, res) => {
     limits.maxAnnotations
   );
   res.json({
-    enabled: commentsEnabledForPage(page),
+    enabled: commentsEnabledForPage(page, viewerContext(page, viewerId, req.user!.role)),
     publisherId: page.editorId,
     comments: comments.items,
     annotations: annotations.items,
@@ -154,11 +168,11 @@ router.put('/pages/:pageId/comment-limits', authMiddleware, (req, res) => {
   });
 });
 
-/** 发表评论：仅「已发布 + 公开」的文档可评论 */
+/** 发表评论：正式文档对读者开放；作者/编辑者对自己的文档随时可用 */
 router.post('/pages/:pageId/comments', authMiddleware, (req, res) => {
   const page = loadViewablePage(req, res);
   if (!page) return;
-  if (!commentsEnabledForPage(page)) {
+  if (!commentsEnabledForPage(page, viewerContext(page, req.user!.id, req.user!.role))) {
     res.status(403).json({ error: '该文档未发布或非公开，暂不支持评论' });
     return;
   }

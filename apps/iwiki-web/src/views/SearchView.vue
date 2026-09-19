@@ -6,6 +6,7 @@ import { useWikiStore, type WikiPage } from '@/stores/wiki';
 import { api } from '@/services/api';
 
 import DocCard from '@/components/DocCard.vue';
+import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
 
 const route = useRoute();
 const router = useRouter();
@@ -21,6 +22,36 @@ const fSpaceId = ref('');
 const fAuthorId = ref('');
 const fFrom = ref('');
 const fTo = ref('');
+/** 文档类型筛选：空=全部；类型清单与创建入口保持一致 */
+const fPageType = ref('');
+
+const RECENT_KEY = 'iwiki-recent-searches';
+const MAX_RECENT = 8;
+/** 最近搜索：纯本地偏好，按浏览器保存，登出不清（不含敏感数据） */
+const recentSearches = ref<string[]>(readRecentSearches());
+
+function readRecentSearches(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_KEY);
+    const parsed: unknown = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string').slice(0, MAX_RECENT) : [];
+  } catch {
+    return [];
+  }
+}
+
+function rememberSearch(text: string) {
+  const value = text.trim();
+  if (!value) return;
+  const next = [value, ...recentSearches.value.filter((x) => x !== value)].slice(0, MAX_RECENT);
+  recentSearches.value = next;
+  try { localStorage.setItem(RECENT_KEY, JSON.stringify(next)); } catch { /* 隐私模式下忽略 */ }
+}
+
+function clearRecentSearches() {
+  recentSearches.value = [];
+  try { localStorage.removeItem(RECENT_KEY); } catch { /* ignore */ }
+}
 
 let timer: ReturnType<typeof setTimeout> | null = null;
 /** 请求序号：快速输入时丢弃过期响应，避免旧结果覆盖新结果 */
@@ -33,7 +64,7 @@ const spaceOptions = computed(() =>
 );
 
 const hasActiveFilters = computed(() =>
-  Boolean(fSpaceId.value || fAuthorId.value || fFrom.value || fTo.value)
+  Boolean(fSpaceId.value || fAuthorId.value || fFrom.value || fTo.value || fPageType.value)
 );
 
 function toIsoParam(value: string): string | undefined {
@@ -48,6 +79,7 @@ async function runSearch() {
     authorId: fAuthorId.value || undefined,
     from: toIsoParam(fFrom.value),
     to: toIsoParam(fTo.value),
+    pageType: fPageType.value || undefined,
   };
   if (!text && !hasActiveFilters.value) {
     results.value = [];
@@ -60,6 +92,7 @@ async function runSearch() {
     if (seq !== requestSeq) return;
     results.value = data.pages;
     authors.value = data.authors ?? [];
+    if (text) rememberSearch(text);
   } catch {
     if (seq !== requestSeq) return;
     results.value = [];
@@ -81,6 +114,7 @@ function resetFilters() {
   fAuthorId.value = '';
   fFrom.value = '';
   fTo.value = '';
+  fPageType.value = '';
   void runSearch();
 }
 
@@ -106,6 +140,11 @@ function go(page: { spaceId: string; id: string }) {
   router.push({ name: 'page', params: { spaceId: page.spaceId, pageId: page.id } });
 }
 
+function applyRecent(text: string) {
+  query.value = text;
+  search();
+}
+
 const showResults = computed(
   () => query.value.trim() || hasActiveFilters.value
 );
@@ -128,6 +167,21 @@ const showResults = computed(
       <SlButton size="sm" @click="search">搜索</SlButton>
     </div>
 
+    <!-- 最近搜索：只在还没有输入关键词时露出，避免干扰当前检索 -->
+    <div v-if="!query.trim() && recentSearches.length" class="search-recent">
+      <span class="search-recent__label">最近搜索</span>
+      <button
+        v-for="item in recentSearches"
+        :key="item"
+        type="button"
+        class="search-recent__chip"
+        @click="applyRecent(item)"
+      >
+        {{ item }}
+      </button>
+      <button type="button" class="search-recent__clear" @click="clearRecentSearches">清除</button>
+    </div>
+
     <div class="search-filters">
       <select v-model="fSpaceId" class="search-filters__select" title="按空间筛选" @change="onFilterChange">
         <option value="">全部空间</option>
@@ -137,6 +191,11 @@ const showResults = computed(
       <select v-model="fAuthorId" class="search-filters__select" title="按作者筛选" @change="onFilterChange">
         <option value="">全部作者</option>
         <option v-for="a in authors" :key="a.id" :value="a.id">{{ a.name }}</option>
+      </select>
+
+      <select v-model="fPageType" class="search-filters__select" title="按文档类型筛选" @change="onFilterChange">
+        <option value="">全部类型</option>
+        <option v-for="option in PAGE_TYPE_OPTIONS" :key="option.type" :value="option.type">{{ option.label }}</option>
       </select>
 
       <div class="search-filters__time">
@@ -167,7 +226,7 @@ const showResults = computed(
     </div>
 
     <div v-else class="search-empty">
-      <p>输入关键词开始全文搜索，也可按空间 / 作者 / 更新时间筛选</p>
+      <p>输入关键词开始全文搜索，也可按空间 / 作者 / 类型 / 更新时间筛选</p>
     </div>
   </div>
 </template>
@@ -231,6 +290,20 @@ const showResults = computed(
 .search-filters__time { display: inline-flex; align-items: center; gap: 0.35rem; }
 
 .search-filters__label { font-size: 0.8125rem; color: var(--iwiki-muted-fg); }
+
+.search-recent {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 0.4rem;
+  margin: -0.75rem 0 1.25rem;
+}
+.search-recent__label { font-size: 0.8125rem; color: var(--iwiki-muted-fg); }
+.search-recent__chip,
+.search-recent__clear {
+  padding: 0.25rem 0.6rem; border: 1px solid var(--iwiki-border);
+  border-radius: 999px; background: var(--iwiki-card, #fff);
+  color: inherit; font: inherit; font-size: 0.78rem; cursor: pointer;
+}
+.search-recent__chip:hover { border-color: var(--iwiki-accent, #4a6cf7); color: var(--iwiki-accent, #4a6cf7); }
+.search-recent__clear { border-style: dashed; color: var(--iwiki-muted-fg); }
 
 .search-filters__tilde { color: var(--iwiki-muted-fg); }
 

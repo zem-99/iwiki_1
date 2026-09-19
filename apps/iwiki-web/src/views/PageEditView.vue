@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import { useRouter, onBeforeRouteLeave } from 'vue-router';
+import { useRoute, useRouter, onBeforeRouteLeave } from 'vue-router';
 import { useWikiUiStore } from '@/stores/wiki-ui';
 import { usePageEditor } from '@/composables/wiki/usePageEditor';
 import type { PageType } from '@/stores/wiki';
@@ -19,6 +19,7 @@ import CollabCursors from '@/components/CollabCursors.vue';
 import CollabCursorsContentEditable from '@/components/CollabCursorsContentEditable.vue';
 
 const router = useRouter();
+const route = useRoute();
 const ui = useWikiUiStore();
 
 const {
@@ -135,6 +136,23 @@ async function confirmPermModal() {
   if (!isDraftNew.value) await saveMembers();
   showPermModal.value = false;
 }
+
+/**
+ * 需求7：从阅读页「分享 → 指定成员」跳转而来（?perm=1）。
+ * 文档载入后自动打开既有权限弹窗，并立即清掉 URL 参数（replace，不留历史记录，刷新不再重复弹出）。
+ */
+const permAutoOpened = ref(false);
+watch(
+  [() => route.query.perm, ready, () => Boolean(page.value)],
+  async ([perm, editorReady, hasPage]) => {
+    if (perm !== '1' || permAutoOpened.value || !editorReady || !hasPage) return;
+    permAutoOpened.value = true;
+    // undefined 的 query 值不会被序列化（vue-router stringifyQuery 直接跳过），等价于移除 perm
+    void router.replace({ query: { ...route.query, perm: undefined } });
+    await openPermModal();
+  },
+  { immediate: true }
+);
 
 async function onDiscardNewDraft() {
   if (!window.confirm('确认删除这篇未发布的草稿？删除后不可恢复。')) return;

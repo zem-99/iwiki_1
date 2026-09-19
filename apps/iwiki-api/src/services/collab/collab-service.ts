@@ -158,7 +158,13 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
     }
 
     const { newRevNo } = db.transaction(() => {
-      const revision = appendRevision(input.pageId, input.userId, normalizeMarkdownContent(finalText));
+      // 结构化页面的配置与正文同版本落库，历史面板才能按版本还原配置
+      const revision = appendRevision(
+        input.pageId,
+        input.userId,
+        normalizeMarkdownContent(finalText),
+        type === 'doc' || type === 'md' ? undefined : config
+      );
       if (input.pageType !== undefined || input.pageConfig !== undefined) {
         db.prepare('UPDATE pages SET page_type = ?, page_config = ? WHERE id = ?')
           .run(type, JSON.stringify(config), input.pageId);

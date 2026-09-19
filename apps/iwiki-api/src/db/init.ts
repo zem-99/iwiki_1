@@ -266,6 +266,7 @@ export function initSchema() {
   ensureCodeWikiQuotaRequestTable();
   ensureCodeWikiProUsageTable();
   ensureTeamJoinTables();
+  ensureGlossaryTermsTable();
 }
 
 /**
@@ -521,6 +522,24 @@ function ensureApiTokensTable() {
   `);
 }
 
+/** 公共词库：全局术语表。doc_id 指向关联文档（文档删除时置空，词条本身保留）。 */
+function ensureGlossaryTermsTable() {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS glossary_terms (
+      id TEXT PRIMARY KEY,
+      term TEXT NOT NULL,
+      /* 别名：JSON 数组字符串，如 ["权限点","权限位"] */
+      aliases TEXT NOT NULL DEFAULT '[]',
+      definition TEXT NOT NULL DEFAULT '',
+      doc_id TEXT REFERENCES pages(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      created_by TEXT REFERENCES users(id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_glossary_terms_term ON glossary_terms(term);
+  `);
+}
+
 function ensureAccessRequestColumns() {
   const cols = db.prepare('PRAGMA table_info(access_requests)').all() as { name: string }[];
   const names = new Set(cols.map((c) => c.name));
@@ -611,6 +630,8 @@ function ensureWikiCollabTables() {
       is_snapshot INTEGER NOT NULL DEFAULT 0,
       full_content BLOB NULL,
       reverse_diff BLOB NULL,
+      /* 结构化页面（表格/流程图/PPT/简历/画布）的配置快照，与正文同版本保存 */
+      config_snapshot TEXT NULL,
       create_ts INTEGER NOT NULL,
       expire_mark INTEGER NOT NULL DEFAULT 0,
       UNIQUE(page_id, rev_no)
@@ -653,6 +674,11 @@ function ensureWikiCollabTables() {
   // 协作模式：collab=共享在线文档（Yjs 实时协作，最后发布者为准）；normal=普通文档（单人编辑，三路合并）
   if (!cols.some((c) => c.name === 'collab_mode')) {
     db.exec(`ALTER TABLE pages ADD COLUMN collab_mode TEXT NOT NULL DEFAULT 'collab'`);
+  }
+  // 结构化配置快照：已有库补列，兼容旧修订记录（旧版本该列为 NULL）
+  const revCols = db.prepare('PRAGMA table_info(wiki_revision)').all() as { name: string }[];
+  if (!revCols.some((c) => c.name === 'config_snapshot')) {
+    db.exec(`ALTER TABLE wiki_revision ADD COLUMN config_snapshot TEXT NULL`);
   }
 }
 
@@ -828,6 +854,7 @@ export function resetDatabase() {
     'wiki_edit_lock',
     'wiki_revision',
     'page_rag_chunks',
+    'glossary_terms',
     'page_editors',
     'page_allowed_users',
     'page_allowed_teams',
