@@ -206,8 +206,8 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
   const kbByPage = new Map<string, KbHit>();
   const webByUrl = new Map<string, WebSearchHit>();
   const notes: AgentNoteRef[] = [];
-  /** 同一次运行内每个 tool call 最多允许一次参数修复 */
-  const repairedCalls = new Set<string>();
+  /** 待模型修复的逻辑步骤；修正调用的 ID 可能与第一次不同。 */
+  const repairAttempts = new Map<string, number>();
 
   /** 长等待心跳：模型/工具执行期间定时写 ping（客户端判活 + 防代理空闲断连） */
   let lastEventAt = Date.now();
@@ -302,7 +302,7 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
       };
       messages.push(assistantMsg);
 
-      for (const call of toolCalls) {
+      for (const [callIndex, call] of toolCalls.entries()) {
         if (isAborted()) return;
         const name = call.function?.name || '';
         const { args, parseError } = parseArgs(call.function?.arguments || '{}');
@@ -318,16 +318,22 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
 
         if (name === 'fetch_url') writeTouched({ type: 'progress', stage: 'fetching_link', toolCallId: call.id, linkIndex: ++linkIndex });
         const started = Date.now();
-        let result = opts.webSearchFirst && ['write_note', 'append_to_doc'].includes(name)
-          ? { ok: false, data: { error: 'read_only_continuation' }, summary: '联网补充不会重复写入文档' }
-          : await withTimeout(executeTool(userId, ctx, name, args, { allowWeb, signal }), TOOL_TIMEOUT_MS);
+        // JSON 解析失败直接形成 invalid_arguments，禁止无必填字段工具收到空对象执行。
+        let result = parseError
+          ? { ok: false, data: { error: 'invalid_arguments', reason: parseError }, summary: '参数 JSON 无法解析' }
+          : opts.webSearchFirst && ['write_note', 'append_to_doc'].includes(name)
+            ? { ok: false, data: { error: 'read_only_continuation' }, summary: '联网补充不会重复写入文档' }
+            : await withTimeout(executeTool(userId, ctx, name, args, { allowWeb, signal }), TOOL_TIMEOUT_MS);
         if (isAborted()) return;
         let ms = Date.now() - started;
 
         // 参数无效：回喂纠错提示，给模型一次自查修正的机会；仍失败则跳过该步骤
         const isInvalidArgs = !result.ok && (result.data as { error?: string })?.error === 'invalid_arguments';
-        if (isInvalidArgs && !repairedCalls.has(call.id)) {
-          repairedCalls.add(call.id);
+        // 同一轮的调用位置与工具名代表同一个逻辑步骤；下一轮模型修正时调用 ID 会变化。
+        const stepKey = `${name}:${callIndex}`;
+        const repairs = repairAttempts.get(stepKey) ?? 0;
+        if (isInvalidArgs && repairs < 1) {
+          repairAttempts.set(stepKey, repairs + 1);
           const fixHint = parseError
             ? `上一次调用参数解析失败（${parseError}）。请输出合法 JSON 对象参数重试一次。`
             : `上一次调用参数无效（${result.summary}）。请修正参数后重试一次（同一工具最多再试一次）。`;

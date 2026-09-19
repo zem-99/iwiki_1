@@ -40,7 +40,7 @@ export function usePageEditor() {
   const content = ref('');
   const editorMode = ref<EditorMode>('rich');
   const collabMode = ref<CollabMode>('collab');
-  const pageType = ref<'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas'>('doc');
+  const pageType = ref<'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume'>('doc');
   const pageConfig = ref<Record<string, unknown>>({});
   const isStructured = computed(() => !['doc', 'md'].includes(pageType.value) || Object.keys(pageConfig.value).length > 0);
   function recoverableDraft(draft: { content?: string; pageType?: string; pageConfig?: Record<string, unknown> }) {
@@ -186,9 +186,9 @@ export function usePageEditor() {
       const local = loadLocalDraft('new', wiki.currentUser.id);
       const queryMode: EditorMode =
         route.query.mode === 'markdown' ? 'markdown' : route.query.mode === 'block' ? 'block' : 'rich';
-      const queryCollab: CollabMode = route.query.collab === 'normal' ? 'normal' : 'collab';
-      const queryType = ['doc', 'md', 'diagram', 'table', 'slides', 'canvas'].includes(String(route.query.type))
-        ? (String(route.query.type) as 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas')
+      const queryCollab: CollabMode = wiki.getSpace(spaceId.value)?.isPersonal || route.query.collab === 'normal' ? 'normal' : 'collab';
+      const queryType = ['doc', 'md', 'diagram', 'table', 'slides', 'canvas', 'resume'].includes(String(route.query.type))
+        ? (String(route.query.type) as 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume')
         : queryMode === 'markdown' ? 'md' : 'doc';
       const sp = wiki.getSpace(spaceId.value);
       const defaultVis: PageVisibility = sp?.isPersonal ? 'private' : 'public';
@@ -198,7 +198,7 @@ export function usePageEditor() {
         content.value = local.content;
         visibility.value = (local.visibility as PageVisibility) || defaultVis;
         editorMode.value = (local.editorMode as EditorMode) || queryMode;
-        collabMode.value = (local.collabMode as CollabMode) || queryCollab;
+        collabMode.value = sp?.isPersonal ? 'normal' : (local.collabMode as CollabMode) || queryCollab;
         pageType.value = (local.pageType as typeof pageType.value) || queryType;
         pageConfig.value = local.pageConfig ?? {};
         viewerMembers.value = toMembers(local.allowedUserIds ?? []);

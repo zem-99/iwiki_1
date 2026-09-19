@@ -9,6 +9,7 @@ import WikiTreeSidebar from '@/components/WikiTreeSidebar.vue';
 import WikiInlineSearch from '@/components/WikiInlineSearch.vue';
 import AiChatPanel from '@/components/AiChatPanel.vue';
 import OnboardingGuide from '@/components/OnboardingGuide.vue';
+import PageCreateMenu from '@/components/PageCreateMenu.vue';
 import { useOnboardingStore } from '@/stores/onboarding';
 
 const route = useRoute();
@@ -82,6 +83,7 @@ const showMobileTabBar = computed(
     <AiChatPanel v-if="ui.aiFloating || showOnboardingAi" placement="float" />
     <MobileTabBar v-if="showMobileTabBar" />
     <OnboardingGuide />
+    <PageCreateMenu />
   </div>
 </template>
 

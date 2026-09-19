@@ -3,11 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter, onBeforeRouteLeave } from 'vue-router';
 import { useWikiUiStore } from '@/stores/wiki-ui';
 import { usePageEditor } from '@/composables/wiki/usePageEditor';
-import type { DocumentTemplate, PageType } from '@/stores/wiki';
-import PageTypePicker from '@/components/PageTypePicker.vue';
+import type { PageType } from '@/stores/wiki';
 import CanvasEditor from '@/components/CanvasEditor.vue';
 import DiagramEditor from '@/components/DiagramEditor.vue';
 import TableEditor from '@/components/TableEditor.vue';
+import SlidesEditor from '@/components/SlidesEditor.vue';
+import ResumeEditor from '@/components/ResumeEditor.vue';
 import { api } from '@/services/api';
 import { removeLocalDraft } from '@/services/local-draft';
 import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlBlockEditor, SlSpinner } from '@sse/ui';
@@ -225,61 +226,6 @@ onBeforeRouteLeave(async (_to, _from, next) => {
   next();
 });
 
-const teamTemplates = ref<DocumentTemplate[]>([]);
-const teamTemplatesLoading = ref(false);
-const teamTemplatesEnabled = ref(false);
-
-const compatibleTeamTemplates = computed(() =>
-  teamTemplates.value.filter((template) => template.editorMode === editorMode.value)
-);
-
-async function loadTeamTemplates() {
-  const currentSpace = space.value;
-  if (
-    !isNew.value ||
-    !currentSpace ||
-    currentSpace.isPersonal ||
-    !currentSpace.teamId
-  ) {
-    teamTemplates.value = [];
-    teamTemplatesEnabled.value = false;
-    return;
-  }
-
-  teamTemplatesLoading.value = true;
-  try {
-    teamTemplates.value = (await api.getTeamTemplates(currentSpace.teamId)).templates;
-    teamTemplatesEnabled.value = true;
-  } catch {
-    // 默认占位团队或跨团队授权用户不能读取模板库时，直接隐藏团队模板区域。
-    teamTemplates.value = [];
-    teamTemplatesEnabled.value = false;
-  } finally {
-    teamTemplatesLoading.value = false;
-  }
-}
-
-function applyTeamTemplate(template: DocumentTemplate) {
-  if (content.value.trim() && !window.confirm('将替换当前正文，是否继续？')) return;
-  content.value = template.content;
-}
-
-function openTeamTemplateLibrary() {
-  const currentSpace = space.value;
-  if (!currentSpace?.teamId) return;
-  router.push({
-    name: 'team-templates',
-    params: { teamId: currentSpace.teamId },
-    query: { spaceId: currentSpace.id },
-  });
-}
-
-watch(
-  () => [isNew.value, space.value?.id, space.value?.teamId] as const,
-  () => void loadTeamTemplates(),
-  { immediate: true }
-);
-
 async function uploadImage(file: File, onProgress?: (percent: number) => void) {
   return api.uploadImage(file, onProgress);
 }
@@ -341,7 +287,6 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
 
     <div class="doc-edit__paper">
       <div class="doc-edit__paper-head">
-        <PageTypePicker v-if="isDraftNew" v-model="pageType" />
         <input
           v-model="title"
           class="doc-edit__title"
@@ -380,10 +325,8 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           <CanvasEditor v-else-if="pageType === 'canvas'" v-model="pageConfig" />
           <DiagramEditor v-else-if="pageType === 'diagram'" v-model="pageConfig" />
           <TableEditor v-else-if="pageType === 'table'" v-model="pageConfig" v-model:content="content" />
-          <div v-else-if="pageType === 'slides'" class="doc-edit__type-placeholder">
-            <strong>PPT 编辑器</strong>
-            <p>该类型使用独立结构化编辑器，当前正文保持只读兼容，不会被误写成 Markdown。</p>
-          </div>
+          <SlidesEditor v-else-if="pageType === 'slides'" v-model="pageConfig" v-model:content="content" />
+          <ResumeEditor v-else-if="pageType === 'resume'" v-model="pageConfig" />
           <SlMarkdownEditor
             v-else
             ref="richEditorRef"

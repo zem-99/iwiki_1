@@ -108,7 +108,7 @@ const runningHint = computed(() => {
   <p v-if="isNarration" class="tcc-narration">{{ step.summary }}</p>
 
   <div v-else class="tcc" :class="[`tcc--${step.status}`, { 'tcc--degraded': isDegraded }]">
-    <button type="button" class="tcc__head" @click="toggle">
+    <button type="button" class="tcc__head" :aria-expanded="expanded" @click="toggle">
       <span class="tcc__state" aria-hidden="true">
         <span v-if="step.status === 'running'" class="tcc__spinner" />
         <svg
@@ -153,36 +153,40 @@ const runningHint = computed(() => {
       <button type="button" class="tcc__link" @click.stop="emit('edit', step.noteRef.spaceId, step.noteRef.pageId)">继续编辑</button>
     </div>
     <p v-if="step.status === 'running' && liveMs >= 10000" class="tcc__elapsed" role="status">{{ runningHint || '正在执行工具…' }} · 已用时 {{ Math.floor(liveMs / 1000) }} 秒</p>
-    <div v-if="expanded" class="tcc__body">
-      <p v-if="step.status === 'error'" class="tcc__error">
-        {{ step.error || step.summary || '执行失败' }}
-        <button type="button" class="tcc__retry" @click.stop="retry">重试</button>
-      </p>
-      <p v-else-if="step.summary" class="tcc__summary">
-        <span v-if="isDegraded" class="tcc__degraded-label">已降级</span>
-        {{ step.summary }}
-      </p>
+    <div class="tcc__collapse" :class="{ 'tcc__collapse--open': expanded }" :inert="!expanded" :aria-hidden="!expanded">
+      <div class="tcc__collapse-inner">
+        <div class="tcc__body">
+          <p v-if="step.status === 'error'" class="tcc__error">
+            {{ step.error || step.summary || '执行失败' }}
+            <button type="button" class="tcc__retry" @click.stop="retry">重试</button>
+          </p>
+          <p v-else-if="step.summary" class="tcc__summary">
+            <span v-if="isDegraded" class="tcc__degraded-label">已降级</span>
+            {{ step.summary }}
+          </p>
 
-      <!-- search_kb 命中列表 -->
-      <ul v-if="hits.length" class="tcc__hits">
-        <li v-for="h in hits" :key="h.pageId">
-          <button type="button" class="tcc__hit" @click.stop="emit('open', h.spaceId, h.pageId)">
-            <span class="tcc__hit-title">{{ h.title }}</span>
-            <span v-if="scorePercent(h.score)" class="tcc__hit-score">{{ scorePercent(h.score) }}</span>
-            <span class="tcc__hit-excerpt">{{ h.excerpt }}</span>
-          </button>
-        </li>
-      </ul>
+          <!-- search_kb 命中列表 -->
+          <ul v-if="hits.length" class="tcc__hits">
+            <li v-for="h in hits" :key="h.pageId">
+              <button type="button" class="tcc__hit" @click.stop="emit('open', h.spaceId, h.pageId)">
+                <span class="tcc__hit-title">{{ h.title }}</span>
+                <span v-if="scorePercent(h.score)" class="tcc__hit-score">{{ scorePercent(h.score) }}</span>
+                <span class="tcc__hit-excerpt">{{ h.excerpt }}</span>
+              </button>
+            </li>
+          </ul>
 
-      <!-- search_web 命中列表 -->
-      <ul v-if="webHits.length" class="tcc__hits">
-        <li v-for="h in webHits" :key="h.url">
-          <button type="button" class="tcc__hit" @click.stop="emit('openUrl', h.url)">
-            <span class="tcc__hit-title">{{ h.title }} <span class="tcc__hit-ext">↗</span></span>
-            <span class="tcc__hit-excerpt">{{ h.snippet }}</span>
-          </button>
-        </li>
-      </ul>
+          <!-- search_web 命中列表 -->
+          <ul v-if="webHits.length" class="tcc__hits">
+            <li v-for="h in webHits" :key="h.url">
+              <button type="button" class="tcc__hit" @click.stop="emit('openUrl', h.url)">
+                <span class="tcc__hit-title">{{ h.title }} <span class="tcc__hit-ext">↗</span></span>
+                <span class="tcc__hit-excerpt">{{ h.snippet }}</span>
+              </button>
+            </li>
+          </ul>
+        </div>
+      </div>
     </div>
   </div>
 </template>
@@ -204,7 +208,9 @@ const runningHint = computed(() => {
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: 8px;
   background: var(--iwiki-card);
-  margin-bottom: 0.5rem;
+  margin-bottom: 0.25rem;
+  min-width: 0;
+  color: var(--iwiki-fg);
   overflow: hidden;
 }
 .tcc--running {
@@ -278,7 +284,11 @@ const runningHint = computed(() => {
   min-width: 0;
 }
 .tcc__hint {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-size: 0.6875rem;
   color: var(--iwiki-text-secondary, var(--iwiki-text-2, #6b7280));
 }
@@ -309,8 +319,34 @@ const runningHint = computed(() => {
 .tcc__chevron--open {
   transform: rotate(180deg);
 }
+.tcc__collapse {
+  display: grid;
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  transition: grid-template-rows 150ms ease, visibility 150ms;
+}
+.tcc__collapse--open {
+  grid-template-rows: 1fr;
+  visibility: visible;
+}
+.tcc__collapse-inner {
+  min-height: 0;
+  overflow: hidden;
+}
 .tcc__body {
   padding: 0.125rem 0.625rem 0.5rem;
+  overflow-wrap: anywhere;
+}
+.tcc__head:focus-visible,
+.tcc__hit:focus-visible,
+.tcc__retry:focus-visible,
+.tcc__link:focus-visible {
+  outline: 2px solid var(--iwiki-primary);
+  outline-offset: -2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .tcc__collapse, .tcc__chevron { transition: none; }
+  .tcc__spinner { animation: none; }
 }
 .tcc__summary {
   margin: 0.25rem 0 0.375rem;

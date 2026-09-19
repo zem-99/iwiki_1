@@ -1174,237 +1174,240 @@ onUnmounted(() => {
         title="拖拽调整宽度"
         @mousedown="onWidthDragStart"
       />
-      <div class="ai-panel__head">
-        <div class="ai-panel__head-left">
-          <div class="ai-panel__brand">
-            <span class="ai-panel__brand-icon" aria-hidden="true">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-                <path d="M12 3a7 7 0 0 1 7 7c0 2.5-1.2 4.7-3 6.1V19l-3.5-2.1A7 7 0 1 1 12 3z"/>
-              </svg>
-            </span>
-            <span class="ai-panel__title">AI 问答</span>
-          </div>
+      <div class="ai-panel__toolbar">
+        <div class="ai-panel__head">
+          <div class="ai-panel__head-left">
+            <div class="ai-panel__brand">
+              <span class="ai-panel__brand-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 3a7 7 0 0 1 7 7c0 2.5-1.2 4.7-3 6.1V19l-3.5-2.1A7 7 0 1 1 12 3z"/>
+                </svg>
+              </span>
+              <span class="ai-panel__title">AI 问答</span>
+            </div>
 
-          <div class="ai-panel__sessions-wrap">
-            <button
-              type="button"
-              class="ai-panel__tool-btn"
-              :aria-expanded="sessionsOpen"
-              title="历史对话"
-              @click="sessionsOpen = !sessionsOpen; mountOpen = false; modelOpen = false; writingOpen = false"
-            >
-              历史
-              <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-                <path d="M6 9l6 6 6-6"/>
-              </svg>
-            </button>
-            <div v-if="sessionsOpen" class="ai-panel__sessions-menu">
+            <div class="ai-panel__sessions-wrap">
               <button
                 type="button"
-                class="ai-panel__session-new"
-                :disabled="streaming"
-                @click="createNewChat"
+                class="ai-panel__tool-btn"
+                :aria-expanded="sessionsOpen"
+                title="历史对话"
+                @click="sessionsOpen = !sessionsOpen; mountOpen = false; modelOpen = false; writingOpen = false"
               >
-                + 新建对话
+                历史
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6"/>
+                </svg>
               </button>
-              <div class="ai-panel__session-list">
-                <div
-                  v-for="s in chat.sessionList"
-                  :key="s.id"
-                  class="ai-panel__session-item"
-                  :class="{
-                    'ai-panel__session-item--active': s.id === chat.activeSessionId,
-                    'ai-panel__session-item--disabled': streaming,
-                  }"
-                  role="button"
-                  tabindex="0"
-                  @click="!streaming && switchToSession(s.id)"
-                  @keydown.enter.prevent="!streaming && switchToSession(s.id)"
+              <div v-if="sessionsOpen" class="ai-panel__sessions-menu">
+                <button
+                  type="button"
+                  class="ai-panel__session-new"
+                  :disabled="streaming"
+                  @click="createNewChat"
                 >
-                  <span class="ai-panel__session-title">{{ s.title }}</span>
-                  <button
-                    type="button"
-                    class="ai-panel__session-del"
-                    title="删除"
-                    aria-label="删除对话"
-                    :disabled="streaming"
-                    @click="removeSession(s.id, $event)"
+                  + 新建对话
+                </button>
+                <div class="ai-panel__session-list">
+                  <div
+                    v-for="s in chat.sessionList"
+                    :key="s.id"
+                    class="ai-panel__session-item"
+                    :class="{
+                      'ai-panel__session-item--active': s.id === chat.activeSessionId,
+                      'ai-panel__session-item--disabled': streaming,
+                    }"
+                    role="button"
+                    tabindex="0"
+                    @click="!streaming && switchToSession(s.id)"
+                    @keydown.enter.prevent="!streaming && switchToSession(s.id)"
                   >
-                    ×
-                  </button>
+                    <span class="ai-panel__session-title">{{ s.title }}</span>
+                    <button
+                      type="button"
+                      class="ai-panel__session-del"
+                      title="删除"
+                      aria-label="删除对话"
+                      :disabled="streaming"
+                      @click="removeSession(s.id, $event)"
+                    >
+                      ×
+                    </button>
+                  </div>
                 </div>
               </div>
             </div>
+
+            <button
+              type="button"
+              class="ai-panel__tool-btn ai-panel__tool-btn--primary"
+              :disabled="streaming"
+              title="新建对话"
+              @click="createNewChat"
+            >
+              新建
+            </button>
+
+            <div v-if="canUseWriting" class="ai-panel__writing-wrap">
+              <button
+                type="button"
+                class="ai-panel__tool-btn"
+                :class="{ 'ai-panel__tool-btn--on': writingOpen }"
+                :aria-expanded="writingOpen"
+                title="写作助手"
+                @click="toggleWriting"
+              >
+                写作
+                <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                  <path d="M6 9l6 6 6-6"/>
+                </svg>
+              </button>
+              <div v-if="writingOpen" class="ai-panel__writing-menu">
+                <p class="ai-panel__writing-title">对《{{ docTitle }}》执行</p>
+                <button
+                  v-for="t in WRITING_TASKS"
+                  :key="t.value"
+                  type="button"
+                  class="ai-panel__writing-item"
+                  :disabled="writingRunning || streaming"
+                  @click="runWriting(t.value)"
+                >
+                  {{ t.label }}
+                </button>
+                <div class="ai-panel__writing-lang">
+                  <span>目标语言</span>
+                  <select v-model="writingLang" :disabled="writingRunning || streaming">
+                    <option v-for="lang in WRITING_LANGUAGES" :key="lang" :value="lang">{{ lang }}</option>
+                  </select>
+                </div>
+              </div>
+            </div>
+
+            <div v-if="modelOptions.length > 0" class="ai-panel__model-wrap">
+              <button
+                type="button"
+                class="ai-panel__model-btn"
+                :aria-expanded="modelOpen"
+                :disabled="modelOptions.length <= 1"
+                @click="modelOptions.length > 1 && (modelOpen = !modelOpen, writingOpen = false)"
+              >
+                <span class="ai-panel__model-label" :title="currentModelLabel">{{ currentModelLabel }}</span>
+                <svg
+                  v-if="modelOptions.length > 1"
+                  class="ai-panel__model-chevron"
+                  width="12"
+                  height="12"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="2"
+                  aria-hidden="true"
+                >
+                  <path d="M6 9l6 6 6-6"/>
+                </svg>
+              </button>
+              <div v-if="modelOpen && modelOptions.length > 1" class="ai-panel__model-menu">
+                <button
+                  v-for="m in modelOptions"
+                  :key="m.id"
+                  type="button"
+                  class="ai-panel__model-item"
+                  :class="{ 'ai-panel__model-item--active': ui.aiModel === m.id }"
+                  :disabled="!m.available"
+                  @click="selectModel(m.id)"
+                >
+                  {{ m.label }}<span v-if="!m.available">（当前不可用）</span>
+                </button>
+              </div>
+            </div>
+
+            <button
+              v-if="agentEnabled"
+              type="button"
+              class="ai-panel__tool-btn"
+              :class="{ 'ai-panel__tool-btn--on': ui.agentMode }"
+              :title="ui.agentMode ? 'Agent 工具模式：开启（多步检索 · 可写笔记 · 全程可见）' : 'Agent 工具模式：关闭'"
+              :aria-pressed="ui.agentMode"
+              @click="ui.setAgentMode(!ui.agentMode)"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
+                <path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2 19 19M19 5l-2.8 2.8M7.8 16.2 5 19" />
+                <circle cx="12" cy="12" r="3.2" />
+              </svg>
+              Agent
+            </button>
           </div>
 
           <button
+            v-if="isFloat"
             type="button"
-            class="ai-panel__tool-btn ai-panel__tool-btn--primary"
-            :disabled="streaming"
-            title="新建对话"
-            @click="createNewChat"
+            class="ai-panel__minimize"
+            aria-label="收起"
+            @click="toggleFloat"
           >
-            新建
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M6 6l12 12M18 6L6 18"/>
+            </svg>
           </button>
+          <button
+            v-else-if="!isFloat && messages.length === 0"
+            type="button"
+            class="ai-panel__minimize"
+            aria-label="收起"
+            @click="collapseInline"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <path d="M6 6l12 12M18 6L6 18"/>
+            </svg>
+          </button>
+        </div>
 
-          <div v-if="canUseWriting" class="ai-panel__writing-wrap">
+        <div class="ai-panel__mount">
+          <div class="ai-panel__mount-wrap">
             <button
               type="button"
-              class="ai-panel__tool-btn"
-              :class="{ 'ai-panel__tool-btn--on': writingOpen }"
-              :aria-expanded="writingOpen"
-              title="写作助手"
-              @click="toggleWriting"
+              class="ai-panel__mount-btn"
+              :aria-expanded="mountOpen"
+              @click="mountOpen = !mountOpen; sessionsOpen = false; modelOpen = false; writingOpen = false"
             >
-              写作
+              <span class="ai-panel__mount-label">挂载</span>
+              <span class="ai-panel__mount-value">{{ mountLabel }}</span>
               <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                 <path d="M6 9l6 6 6-6"/>
               </svg>
             </button>
-            <div v-if="writingOpen" class="ai-panel__writing-menu">
-              <p class="ai-panel__writing-title">对《{{ docTitle }}》执行</p>
+            <div v-if="mountOpen" class="ai-panel__mount-menu">
               <button
-                v-for="t in WRITING_TASKS"
-                :key="t.value"
+                v-for="opt in mountOptions"
+                :key="opt.mode"
                 type="button"
-                class="ai-panel__writing-item"
-                :disabled="writingRunning || streaming"
-                @click="runWriting(t.value)"
+                class="ai-panel__mount-item"
+                :class="{ 'ai-panel__mount-item--active': currentMount.mode === opt.mode }"
+                :disabled="opt.disabled"
+                @click="applyMountMode(opt.mode)"
               >
-                {{ t.label }}
-              </button>
-              <div class="ai-panel__writing-lang">
-                <span>目标语言</span>
-                <select v-model="writingLang" :disabled="writingRunning || streaming">
-                  <option v-for="lang in WRITING_LANGUAGES" :key="lang" :value="lang">{{ lang }}</option>
-                </select>
-              </div>
-            </div>
-          </div>
-
-          <div v-if="modelOptions.length > 0" class="ai-panel__model-wrap">
-            <button
-              type="button"
-              class="ai-panel__model-btn"
-              :aria-expanded="modelOpen"
-              :disabled="modelOptions.length <= 1"
-              @click="modelOptions.length > 1 && (modelOpen = !modelOpen, writingOpen = false)"
-            >
-              {{ currentModelLabel }}
-              <svg
-                v-if="modelOptions.length > 1"
-                class="ai-panel__model-chevron"
-                width="12"
-                height="12"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                aria-hidden="true"
-              >
-                <path d="M6 9l6 6 6-6"/>
-              </svg>
-            </button>
-            <div v-if="modelOpen && modelOptions.length > 1" class="ai-panel__model-menu">
-              <button
-                v-for="m in modelOptions"
-                :key="m.id"
-                type="button"
-                class="ai-panel__model-item"
-                :class="{ 'ai-panel__model-item--active': ui.aiModel === m.id }"
-                :disabled="!m.available"
-                @click="selectModel(m.id)"
-              >
-                {{ m.label }}<span v-if="!m.available">（当前不可用）</span>
+                {{ opt.label }}
               </button>
             </div>
           </div>
-
           <button
-            v-if="agentEnabled"
+            v-if="currentMount.mode === 'pages' || effectiveSpaceId || effectivePageId"
             type="button"
-            class="ai-panel__tool-btn"
-            :class="{ 'ai-panel__tool-btn--on': ui.agentMode }"
-            :title="ui.agentMode ? 'Agent 工具模式：开启（多步检索 · 可写笔记 · 全程可见）' : 'Agent 工具模式：关闭'"
-            :aria-pressed="ui.agentMode"
-            @click="ui.setAgentMode(!ui.agentMode)"
+            class="ai-panel__mount-add"
+            @click="openDocPicker"
           >
-            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" aria-hidden="true">
-              <path d="M12 2v4M12 18v4M2 12h4M18 12h4M5 5l2.8 2.8M16.2 16.2 19 19M19 5l-2.8 2.8M7.8 16.2 5 19" />
-              <circle cx="12" cy="12" r="3.2" />
-            </svg>
-            Agent
+            添加文档
           </button>
+          <label
+            v-if="agentActive"
+            class="ai-panel__web-toggle"
+            title="开启后 Agent 可使用全网搜索工具补充知识库没有的内容"
+          >
+            <input v-model="webIncluded" type="checkbox" />
+            <span>含全网</span>
+          </label>
         </div>
 
-        <button
-          v-if="isFloat"
-          type="button"
-          class="ai-panel__minimize"
-          aria-label="收起"
-          @click="toggleFloat"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M6 6l12 12M18 6L6 18"/>
-          </svg>
-        </button>
-        <button
-          v-else-if="!isFloat && messages.length === 0"
-          type="button"
-          class="ai-panel__minimize"
-          aria-label="收起"
-          @click="collapseInline"
-        >
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M6 6l12 12M18 6L6 18"/>
-          </svg>
-        </button>
-      </div>
-
-      <div class="ai-panel__mount">
-        <div class="ai-panel__mount-wrap">
-          <button
-            type="button"
-            class="ai-panel__mount-btn"
-            :aria-expanded="mountOpen"
-            @click="mountOpen = !mountOpen; sessionsOpen = false; modelOpen = false; writingOpen = false"
-          >
-            <span class="ai-panel__mount-label">挂载</span>
-            <span class="ai-panel__mount-value">{{ mountLabel }}</span>
-            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
-              <path d="M6 9l6 6 6-6"/>
-            </svg>
-          </button>
-          <div v-if="mountOpen" class="ai-panel__mount-menu">
-            <button
-              v-for="opt in mountOptions"
-              :key="opt.mode"
-              type="button"
-              class="ai-panel__mount-item"
-              :class="{ 'ai-panel__mount-item--active': currentMount.mode === opt.mode }"
-              :disabled="opt.disabled"
-              @click="applyMountMode(opt.mode)"
-            >
-              {{ opt.label }}
-            </button>
-          </div>
-        </div>
-        <button
-          v-if="currentMount.mode === 'pages' || effectiveSpaceId || effectivePageId"
-          type="button"
-          class="ai-panel__mount-add"
-          @click="openDocPicker"
-        >
-          添加文档
-        </button>
-        <label
-          v-if="agentActive"
-          class="ai-panel__web-toggle"
-          title="开启后 Agent 可使用全网搜索工具补充知识库没有的内容"
-        >
-          <input v-model="webIncluded" type="checkbox" />
-          <span>含全网</span>
-        </label>
       </div>
 
       <div v-if="pickerOpen" class="ai-panel__picker">
@@ -1652,7 +1655,8 @@ onUnmounted(() => {
               class="ai-panel__textarea"
               :placeholder="placeholder"
               :disabled="streaming"
-              :rows="isHero && !heroChatting ? 3 : 2"
+              rows="2"
+              aria-label="向 AI 提问"
               @focus="ui.focusAiInline()"
               @keydown="onComposerKeydown"
             />
@@ -1704,6 +1708,11 @@ onUnmounted(() => {
 </template>
 
 <style scoped>
+.ai-panel {
+  --ai-chat-width: 48rem;
+  min-width: 0;
+  color: var(--iwiki-fg);
+}
 .ai-panel--inline {
   overflow: visible;
   width: 100%;
@@ -1724,14 +1733,14 @@ onUnmounted(() => {
   max-height: min(40rem, calc(100vh - 8rem));
 }
 .ai-panel--hero.ai-panel--inline-expanded {
-  border: none;
+  border: 1px solid var(--iwiki-border-subtle);
   background: var(--iwiki-card);
-  box-shadow: var(--iwiki-shadow-sm);
+  box-shadow: none;
 }
 .ai-panel--hero.ai-panel--hero-chatting {
   min-height: auto;
-  height: min(36rem, calc(100vh - 10rem));
-  max-height: min(36rem, calc(100vh - 10rem));
+  height: min(42rem, calc(100dvh - 10rem));
+  max-height: min(42rem, calc(100dvh - 10rem));
 }
 .ai-panel__body {
   display: flex;
@@ -1931,15 +1940,26 @@ onUnmounted(() => {
   background: var(--iwiki-primary-soft);
 }
 
+.ai-panel__toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.375rem 1rem;
+  padding: 0.75rem 1rem;
+  border-bottom: 1px solid var(--iwiki-border-subtle);
+  background: color-mix(in srgb, var(--iwiki-muted) 45%, var(--iwiki-card));
+  flex-shrink: 0;
+  position: relative;
+  z-index: 2;
+}
 .ai-panel__head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 0.5rem;
-  padding: 0.625rem 0.875rem;
-  border-bottom: 1px solid var(--iwiki-border-subtle);
-  background: rgba(255, 255, 255, 0.85);
-  flex-shrink: 0;
+  padding: 0;
+  flex: 1 1 auto;
+  min-width: 0;
 }
 .ai-panel__head-left {
   display: flex;
@@ -1949,6 +1969,7 @@ onUnmounted(() => {
   min-width: 0;
 }
 .ai-panel__brand {
+  margin-right: 0.375rem;
   display: flex;
   align-items: center;
   gap: 0.4375rem;
@@ -2001,7 +2022,8 @@ onUnmounted(() => {
 .ai-panel__writing-wrap,
 .ai-panel__mount-wrap {
   position: relative;
-  flex-shrink: 0;
+  min-width: 0;
+  max-width: 100%;
 }
 .ai-panel__writing-menu {
   position: absolute;
@@ -2009,7 +2031,7 @@ onUnmounted(() => {
   left: 0;
   width: 13rem;
   padding: 0.375rem;
-  background: #fff;
+  background: var(--iwiki-card);
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: var(--iwiki-radius);
   box-shadow: var(--iwiki-shadow-md);
@@ -2054,7 +2076,7 @@ onUnmounted(() => {
   padding: 0.1875rem 0.375rem;
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: var(--iwiki-radius-sm);
-  background: #fff;
+  background: var(--iwiki-card);
   font-family: inherit;
   font-size: 0.6875rem;
   color: var(--iwiki-fg);
@@ -2070,10 +2092,10 @@ onUnmounted(() => {
   position: absolute;
   top: calc(100% + 0.375rem);
   left: 0;
-  min-width: 14rem;
-  max-width: 18rem;
+  width: 16rem;
+  max-width: calc(100vw - 4rem);
   padding: 0.375rem;
-  background: #fff;
+  background: var(--iwiki-card);
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: var(--iwiki-radius);
   box-shadow: var(--iwiki-shadow-md);
@@ -2082,7 +2104,15 @@ onUnmounted(() => {
 .ai-panel__model-menu {
   right: 0;
   left: auto;
-  min-width: 11rem;
+  width: 14rem;
+}
+.ai-panel__mount-menu {
+  right: 0;
+  left: auto;
+}
+.ai-panel--float .ai-panel__mount-menu {
+  left: 0;
+  right: auto;
 }
 .ai-panel__session-new {
   display: block;
@@ -2151,7 +2181,14 @@ onUnmounted(() => {
   background: #fee2e2;
   color: #dc2626;
 }
+.ai-panel__model-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 12rem;
+}
 .ai-panel__model-btn {
+  max-width: 100%;
   display: inline-flex;
   align-items: center;
   gap: 0.25rem;
@@ -2214,10 +2251,10 @@ onUnmounted(() => {
   display: flex;
   align-items: center;
   gap: 0.5rem;
-  padding: 0.5rem 0.875rem;
-  border-bottom: 1px solid var(--iwiki-border-subtle);
-  background: #fafbfd;
-  flex-shrink: 0;
+  padding: 0;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: wrap;
 }
 .ai-panel__mount-btn {
   display: inline-flex;
@@ -2227,13 +2264,14 @@ onUnmounted(() => {
   padding: 0.3125rem 0.625rem;
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: 999px;
-  background: #fff;
+  background: var(--iwiki-card);
   font-family: inherit;
   font-size: 0.6875rem;
   color: var(--iwiki-fg-secondary);
   cursor: pointer;
 }
 .ai-panel__mount-label {
+  flex-shrink: 0;
   font-weight: 700;
   color: var(--iwiki-primary);
 }
@@ -2263,7 +2301,7 @@ onUnmounted(() => {
   flex-shrink: 0;
   padding: 0.625rem 0.875rem;
   border-bottom: 1px solid var(--iwiki-border-subtle);
-  background: #fff;
+  background: var(--iwiki-card);
   max-height: 12rem;
   display: flex;
   flex-direction: column;
@@ -2364,7 +2402,7 @@ onUnmounted(() => {
 
 .ai-panel__history {
   flex: 1 1 auto;
-  min-height: 12rem;
+  min-height: 0;
   height: auto;
   overflow-y: auto;
   overflow-x: hidden;
@@ -2372,11 +2410,11 @@ onUnmounted(() => {
   -webkit-overflow-scrolling: touch;
   scroll-behavior: auto;
   scrollbar-gutter: stable;
-  padding: 1rem;
+  padding: 1.5rem 1rem;
   display: flex;
   flex-direction: column;
-  gap: 1.125rem;
-  background: linear-gradient(180deg, var(--iwiki-muted) 0%, transparent 100%);
+  gap: 1.5rem;
+  background: var(--iwiki-card);
 }
 .ai-msg__markdown :deep(.sl-markdown) {
   font-size: 0.875rem;
@@ -2394,6 +2432,8 @@ onUnmounted(() => {
   gap: 0.625rem;
   align-items: flex-start;
   width: 100%;
+  max-width: var(--ai-chat-width);
+  margin-inline: auto;
   flex-shrink: 0;
 }
 .ai-msg--user {
@@ -2418,15 +2458,17 @@ onUnmounted(() => {
   display: block;
 }
 .ai-msg__avatar--ai {
-  color: #fff;
-  background: var(--iwiki-primary);
-  box-shadow: 0 2px 8px rgba(59, 130, 246, 0.28);
+  color: var(--iwiki-primary);
+  background: var(--iwiki-primary-soft);
 }
 .ai-msg__body {
   min-width: 0;
-  max-width: min(100%, 36rem);
+  flex: 1;
+  max-width: calc(100% - 2.375rem);
 }
 .ai-msg--user .ai-msg__body {
+  flex: 0 1 auto;
+  max-width: min(85%, calc(100% - 2.375rem));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -2452,17 +2494,14 @@ onUnmounted(() => {
   word-break: break-word;
 }
 .ai-msg--assistant .ai-msg__bubble {
-  background: #fff;
+  padding: 0.25rem 0;
   color: var(--iwiki-fg);
-  border: 1px solid var(--iwiki-border-subtle);
-  border-top-left-radius: 0.3125rem;
-  box-shadow: var(--iwiki-shadow-xs);
 }
 .ai-msg--user .ai-msg__bubble {
-  background: var(--iwiki-primary);
-  color: #fff;
+  background: var(--iwiki-primary-soft);
+  color: var(--iwiki-fg);
+  border: 1px solid color-mix(in srgb, var(--iwiki-primary) 12%, transparent);
   border-bottom-right-radius: 0.3125rem;
-  box-shadow: 0 4px 14px rgba(59, 130, 246, 0.22);
 }
 .ai-msg__text {
   white-space: pre-wrap;
@@ -2543,13 +2582,15 @@ onUnmounted(() => {
   50% { opacity: 0; }
 }
 .ai-msg__citations {
-  margin-top: 0.625rem;
+  margin-top: 0.875rem;
+  padding-top: 0.625rem;
+  border-top: 1px solid var(--iwiki-border-subtle);
 }
 .ai-msg__cite-label {
   display: block;
   margin-bottom: 0.375rem;
-  font-size: 0.625rem;
-  font-weight: 700;
+  font-size: 0.6875rem;
+  font-weight: 600;
   letter-spacing: 0.06em;
   text-transform: uppercase;
   color: var(--iwiki-muted-fg);
@@ -2593,21 +2634,26 @@ onUnmounted(() => {
 
 .ai-panel__composer {
   flex-shrink: 0;
+  min-width: 0;
   padding: 0.875rem 1rem 1rem;
   border-top: 1px solid var(--iwiki-border-subtle);
-  background: #fff;
+  background: var(--iwiki-card);
 }
 .ai-panel__composer--solo {
+  flex-shrink: 1;
+  min-height: 0;
   border-top: none;
-  padding: 1.125rem 1.25rem 1.25rem;
+  padding: 1.75rem 1.25rem 1.5rem;
+  overflow-y: auto;
 }
 .ai-panel__hero-intro {
-  margin-bottom: 1rem;
+  margin-bottom: 1.25rem;
+  text-align: center;
 }
 .ai-panel__hero-title {
   margin: 0 0 0.375rem;
-  font-size: 1.125rem;
-  font-weight: 700;
+  font-size: clamp(1.125rem, 2vw, 1.375rem);
+  font-weight: 600;
   letter-spacing: -0.02em;
   color: var(--iwiki-fg);
 }
@@ -2630,9 +2676,9 @@ onUnmounted(() => {
               background var(--iwiki-duration) var(--iwiki-ease);
 }
 .ai-panel__input-shell:focus-within {
-  border-color: rgba(59, 130, 246, 0.45);
-  background: #fff;
-  box-shadow: 0 0 0 3px var(--iwiki-ring);
+  border-color: color-mix(in srgb, var(--iwiki-primary) 55%, var(--iwiki-border-subtle));
+  background: var(--iwiki-card);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--iwiki-primary) 10%, transparent);
 }
 .ai-panel__textarea {
   flex: 1;
@@ -2703,6 +2749,7 @@ onUnmounted(() => {
   margin-top: 0.875rem;
 }
 .ai-panel__prompts-label {
+  text-align: center;
   display: block;
   font-size: 0.6875rem;
   font-weight: 600;
@@ -2720,7 +2767,7 @@ onUnmounted(() => {
   padding: 0.4375rem 0.8125rem;
   border: 1px solid var(--iwiki-border-subtle);
   border-radius: 999px;
-  background: #fff;
+  background: var(--iwiki-card);
   font-family: inherit;
   font-size: 0.8125rem;
   color: var(--iwiki-fg-secondary);
@@ -2742,7 +2789,8 @@ onUnmounted(() => {
   flex-direction: column;
   justify-content: center;
   gap: 0.875rem;
-  padding: 1rem 0.25rem;
+  padding: 1.5rem 1rem;
+  overflow-y: auto;
 }
 .ai-panel__greet-text {
   margin: 0;
@@ -2771,9 +2819,9 @@ onUnmounted(() => {
     padding: 0.75rem 0.75rem 0.875rem;
   }
   .ai-panel__composer-tip { display: none; }
-  .ai-msg__body {
-    max-width: 100%;
-  }
+  .ai-panel__toolbar { padding: 0.625rem 0.75rem; }
+  .ai-panel__history { padding: 1rem 0.75rem; }
+  .ai-panel__composer--solo { padding: 1.25rem 0.75rem; }
   .ai-float-trigger {
     right: 1rem;
     /* 底部标签栏可见时上移，避免被遮住 */
@@ -2800,5 +2848,82 @@ onUnmounted(() => {
   .ai-panel--float.ai-panel--chatting {
     height: calc(100dvh - var(--iwiki-tabbar-h, 0px) - 2rem);
   }
+}
+
+/* Share one reading column between the conversation and composer. */
+.ai-panel__composer > * {
+  max-width: var(--ai-chat-width);
+  margin-inline: auto;
+}
+.ai-panel__composer--solo > * { max-width: 40rem; }
+.ai-panel__composer-tip { text-align: center; }
+.ai-panel__textarea:focus {
+  outline: none;
+  box-shadow: none;
+  border: none;
+}
+.ai-panel__textarea::placeholder { color: var(--iwiki-muted-fg); }
+.ai-panel__prompts .ai-panel__prompts-list {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.ai-panel__prompts .ai-panel__prompt-chip {
+  border-radius: 0.625rem;
+  text-align: left;
+  line-height: 1.5;
+  background: color-mix(in srgb, var(--iwiki-muted) 50%, var(--iwiki-card));
+}
+.ai-panel__prompt-chip { overflow-wrap: anywhere; }
+.ai-panel__greet .ai-panel__prompts-list { flex-direction: column; align-items: stretch; }
+.ai-panel__greet .ai-panel__prompt-chip { text-align: left; border-radius: 0.625rem; }
+.ai-panel__model-item,
+.ai-panel__mount-item,
+.ai-panel__session-item { color: var(--iwiki-fg); }
+.ai-panel__model-item--active,
+.ai-panel__mount-item--active,
+.ai-panel__session-item--active { color: var(--iwiki-primary); }
+.ai-panel__picker-search { background: var(--iwiki-card); color: var(--iwiki-fg); }
+.ai-panel__mount-btn svg { flex-shrink: 0; }
+.ai-msg__bubble,
+.ai-msg__cite { min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.ai-msg__markdown { min-width: 0; overflow-wrap: anywhere; }
+.ai-msg__markdown :deep(pre) { max-width: 100%; overflow-x: auto; }
+.ai-msg__markdown :deep(table) { display: block; max-width: 100%; overflow-x: auto; }
+.ai-msg__markdown :deep(img) { max-width: 100%; height: auto; }
+.ai-panel button:focus-visible {
+  outline: 2px solid var(--iwiki-primary);
+  outline-offset: 2px;
+}
+.ai-panel--float .ai-panel__toolbar { gap: 0.5rem; }
+.ai-panel--float .ai-panel__head { flex-basis: 100%; }
+.ai-panel--float .ai-panel__mount { width: 100%; }
+.ai-panel--float :is(.ai-panel__sessions-wrap, .ai-panel__model-wrap, .ai-panel__writing-wrap, .ai-panel__mount-wrap) {
+  position: static;
+}
+.ai-panel--float :is(.ai-panel__sessions-menu, .ai-panel__model-menu, .ai-panel__writing-menu, .ai-panel__mount-menu) {
+  left: 0.75rem;
+  right: auto;
+  top: calc(100% - 0.25rem);
+  max-width: calc(100% - 1.5rem);
+}
+.ai-panel--hero .ai-panel__compact { max-width: 48rem; margin-inline: auto; }
+@media (max-width: 640px) {
+  .ai-panel__head { flex-basis: 100%; }
+  .ai-panel :is(.ai-panel__sessions-wrap, .ai-panel__model-wrap, .ai-panel__writing-wrap, .ai-panel__mount-wrap) { position: static; }
+  .ai-panel :is(.ai-panel__sessions-menu, .ai-panel__model-menu, .ai-panel__writing-menu, .ai-panel__mount-menu) {
+    left: 0.75rem;
+    right: auto;
+    top: calc(100% - 0.25rem);
+    max-width: calc(100% - 1.5rem);
+  }
+  .ai-panel__prompts .ai-panel__prompts-list { grid-template-columns: minmax(0, 1fr); }
+  .ai-panel--float.ai-panel--chatting { height: calc(100dvh - 3rem); }
+  .ai-panel--float .ai-panel__composer { padding-bottom: max(0.875rem, env(safe-area-inset-bottom)); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .ai-panel--float,
+  .ai-msg__cursor,
+  .ai-msg__stage { animation: none; }
+  .ai-panel *, .ai-float-trigger { transition: none; }
 }
 </style>

@@ -23,6 +23,8 @@ import type { PageAnnotation, SelectionInfo } from '@/types/comment';
 import CanvasViewer from '@/components/CanvasViewer.vue';
 import DiagramViewer from '@/components/DiagramViewer.vue';
 import TableViewer from '@/components/TableViewer.vue';
+import SlidesViewer from '@/components/SlidesViewer.vue';
+import ResumeViewer from '@/components/ResumeViewer.vue';
 import PageTypeBadge from '@/components/PageTypeBadge.vue';
 
 const {
@@ -640,7 +642,9 @@ function formatReadTime(readAt: string): string {
           <CanvasViewer v-else-if="page.pageType === 'canvas'" :config="page.pageConfig" />
           <DiagramViewer v-else-if="page.pageType === 'diagram'" :config="page.pageConfig" />
           <TableViewer v-else-if="page.pageType === 'table'" :config="page.pageConfig" :content="page.content" />
-          <div v-else-if="page.pageType && !['doc', 'md'].includes(page.pageType)" class="doc-article__type-placeholder">
+          <SlidesViewer v-else-if="page.pageType === 'slides'" :config="page.pageConfig" />
+          <ResumeViewer v-else-if="page.pageType === 'resume'" :config="page.pageConfig" />
+          <div v-else-if="page.pageType && !['doc', 'md', 'canvas', 'diagram', 'table', 'slides', 'resume'].includes(page.pageType)" class="doc-article__type-placeholder">
             <strong>PPT 文档</strong>
             <p>该文档使用独立结构化编辑器，阅读投影将在对应编辑器完成后启用。</p>
           </div>

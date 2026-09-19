@@ -1032,7 +1032,7 @@ router.post('/', authMiddleware, (req, res) => {
   const mode = resolveCreateEditorMode(editorMode, normalizedContent);
   const type = parsePageType(pageType ?? (mode === 'markdown' ? 'md' : 'doc'));
   const config = normalizePageConfig(type, pageConfig);
-  const collab = collabMode === 'normal' ? 'normal' : 'collab';
+  const collab = space.isPersonal || collabMode === 'normal' ? 'normal' : 'collab';
   // 空间配额：新增文档占用 1 篇 + 正文字节数（含祖先空间配额）
   if (
     !ensureSpaceQuota(res, spaceId, {

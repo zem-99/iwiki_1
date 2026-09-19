@@ -1,6 +1,6 @@
 import type { Page } from '../types.js';
 
-export const PAGE_TYPES = ['doc', 'md', 'diagram', 'table', 'slides', 'canvas'] as const;
+export const PAGE_TYPES = ['doc', 'md', 'diagram', 'table', 'slides', 'canvas', 'resume'] as const;
 export type PageType = (typeof PAGE_TYPES)[number];
 
 export type PageConfig = Record<string, unknown>;
@@ -33,7 +33,8 @@ export function pageTypeLabel(type: PageType): string {
     table: '表格',
     slides: 'PPT',
     canvas: '图文画布',
-  }[type];
+    resume: '简历',
+  }[type] ?? '文档';
 }
 
 export function normalizePageConfig(type: PageType, value: unknown): PageConfig {
@@ -50,6 +51,13 @@ export function normalizePageConfig(type: PageType, value: unknown): PageConfig 
   if (type === 'diagram') return { version: 1, source: '', ...config };
   if (type === 'table') return { version: 1, sheets: [{ id: 'sheet-1', name: 'Sheet 1', rows: [] }], ...config };
   if (type === 'slides') return { version: 1, slides: [], ...config };
+  if (type === 'resume') return {
+    version: 1,
+    template: 'single',
+    profile: { name: '', email: '', phone: '', location: '', website: '', summary: '' },
+    education: [], experience: [], projects: [], skills: [],
+    ...config,
+  };
   return config;
 }
 

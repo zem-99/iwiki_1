@@ -1,7 +1,7 @@
 import { ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
-import { useCollabModeChoice } from '@/composables/wiki/useCollabModeChoice';
+import { usePageTypeChoice } from '@/composables/wiki/usePageTypeChoice';
 import { loadLocalDraft } from '@/services/local-draft';
 
 /**
@@ -14,7 +14,7 @@ export function useStartNewDocument() {
   const route = useRoute();
   const router = useRouter();
   const wiki = useWikiStore();
-  const collabChoice = useCollabModeChoice();
+  const typeChoice = usePageTypeChoice();
   const starting = ref(false);
 
   function resolveSpaceId(): string | null {
@@ -34,7 +34,7 @@ export function useStartNewDocument() {
     parentId: string | null,
     editorMode: 'rich' | 'markdown' | 'block',
     collabMode: 'collab' | 'normal',
-    pageType: 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' = editorMode === 'markdown' ? 'md' : 'doc'
+    pageType: 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume' = editorMode === 'markdown' ? 'md' : 'doc'
   ) {
     // 灰度策略：所有新建富文本文档统一使用 block 编辑器并随文档持久化 editorMode；
     // 存量文档保持原 editorMode，仍走旧编辑器 fallback。
@@ -45,7 +45,7 @@ export function useStartNewDocument() {
       query: {
         new: '1',
         mode: resolvedMode,
-        collab: collabMode,
+        collab: wiki.getSpace(spaceId)?.isPersonal ? 'normal' : collabMode,
         ...(parentId ? { parent: parentId } : {}),
         type: pageType,
       },
@@ -70,19 +70,18 @@ export function useStartNewDocument() {
         existing.parentId ?? parentId,
         (existing.editorMode as 'rich' | 'markdown' | 'block') || editorMode,
         (existing.collabMode as 'collab' | 'normal') || 'collab',
-        (existing.pageType as 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas') ||
+        (existing.pageType as 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume') ||
           ((existing.editorMode as 'rich' | 'markdown' | 'block') === 'markdown' ? 'md' : 'doc')
       );
       return;
     }
 
-    // 无草稿：选择协作方式后进入编辑（页面推迟到「发布」时才创建）
-    const collabMode = await collabChoice.choose(editorMode === 'markdown' ? 'Markdown' : '富文本');
-    if (!collabMode) return;
-
     starting.value = true;
     try {
-      await openNewDraftEditor(resolved, parentId, editorMode, collabMode);
+      const selected = await typeChoice.choose(Boolean(wiki.getSpace(resolved)?.isPersonal));
+      if (!selected) return;
+      const mode = selected.type === 'md' ? 'markdown' : 'block';
+      await openNewDraftEditor(resolved, parentId, mode, selected.collabMode, selected.type);
     } finally {
       starting.value = false;
     }
