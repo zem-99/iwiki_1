@@ -475,8 +475,11 @@ html, body {
 .iwiki-prose :deep(th),
 .iwiki-prose :deep(td) {
   border: 1px solid var(--iwiki-border-subtle);
+  /* 与编辑器一致：空单元格也保持单行内容的高度，不塌陷 */
+  height: 2.5rem;
   padding: 0.5rem 0.75rem;
   text-align: left;
+  vertical-align: top;
 }
 .iwiki-prose :deep(th) {
   background: var(--iwiki-muted);
