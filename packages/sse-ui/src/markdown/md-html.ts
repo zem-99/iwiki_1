@@ -426,9 +426,8 @@ function blockToMd(el: HTMLElement): string {
       const pre = el.querySelector('pre');
       if (pre) return blockToMd(pre as HTMLElement);
     }
-    // 表格包装等
-    const table = el.querySelector(':scope > table');
-    if (table) return blockToMd(table as HTMLElement);
+    // 浏览器允许在表格包装内、table 的前后继续输入。逐个序列化所有子节点，
+    // 不能只取 table，否则界面可见的相邻文字会在发布时丢失。
     const inner = Array.from(el.childNodes)
       .map((n) => {
         if (n.nodeType === Node.ELEMENT_NODE) return blockToMd(n as HTMLElement);
