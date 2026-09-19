@@ -5,23 +5,20 @@ import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
 import type { CollabMode, PageType } from '@/stores/wiki';
 
 const choice = usePageTypeChoice();
-/** 只有「共享文档」需要再选一次类型，普通文档类型直接一级铺开 */
-const sharePanelOpen = ref(false);
 const menu = ref<HTMLElement | null>(null);
 
+/** 一级列表：基础类型 + 可协作类型并列，不再有二级下拉 */
 const NORMAL_TYPES: PageType[] = ['doc', 'md', 'diagram', 'table', 'slides', 'resume'];
+/** 支持多人实时协作的类型：富文本、表格、PPT、流程图 */
 const SHARED_TYPES: PageType[] = ['doc', 'table', 'slides', 'diagram'];
 
-const normalOptions = computed(() =>
-  NORMAL_TYPES.map((type) => PAGE_TYPE_OPTIONS.find((option) => option.type === type)).filter(
-    (option): option is (typeof PAGE_TYPE_OPTIONS)[number] => Boolean(option)
-  )
-);
-const sharedOptions = computed(() =>
-  SHARED_TYPES.map((type) => PAGE_TYPE_OPTIONS.find((option) => option.type === type)).filter(
-    (option): option is (typeof PAGE_TYPE_OPTIONS)[number] => Boolean(option)
-  )
-);
+function toOptions(types: PageType[]) {
+  return types
+    .map((type) => PAGE_TYPE_OPTIONS.find((option) => option.type === type))
+    .filter((option): option is (typeof PAGE_TYPE_OPTIONS)[number] => Boolean(option));
+}
+const normalOptions = computed(() => toOptions(NORMAL_TYPES));
+const sharedOptions = computed(() => toOptions(SHARED_TYPES));
 
 let previousFocus: HTMLElement | null = null;
 
@@ -31,22 +28,11 @@ function pick(type: PageType, collabMode: CollabMode) {
 function close() {
   choice.finish(null);
 }
-function openSharePanel() {
-  sharePanelOpen.value = true;
-  void nextTick(() => menu.value?.querySelector<HTMLButtonElement>('[data-share-type]')?.focus());
-}
 
 function keydown(event: KeyboardEvent) {
   if (event.key === 'Escape') {
     event.preventDefault();
-    // 二级面板先退回一级，再按一次才关闭整个菜单
-    if (sharePanelOpen.value) sharePanelOpen.value = false;
-    else close();
-    return;
-  }
-  if (event.key === 'ArrowLeft' && sharePanelOpen.value) {
-    sharePanelOpen.value = false;
-    void nextTick(() => menu.value?.querySelector<HTMLButtonElement>('[data-share-entry]')?.focus());
+    close();
     return;
   }
   if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
@@ -65,7 +51,6 @@ function keydown(event: KeyboardEvent) {
 watch(choice.visible, async (open) => {
   if (open) {
     previousFocus = document.activeElement as HTMLElement;
-    sharePanelOpen.value = false;
     await nextTick();
     menu.value?.querySelector<HTMLButtonElement>('button')?.focus();
   } else {
@@ -86,51 +71,31 @@ onBeforeUnmount(close);
         aria-label="新建文档"
         @keydown="keydown"
       >
-        <template v-if="!sharePanelOpen">
-          <p class="create-menu__title">{{ choice.personal.value ? '新建文档' : '新建文档' }}</p>
-          <button
-            v-for="option in normalOptions"
-            :key="option.type"
-            data-create-type
-            type="button"
-            role="menuitem"
-            @click="pick(option.type, 'normal')"
-          >
-            <span class="create-menu__icon" aria-hidden="true">{{ option.icon }}</span>
-            {{ option.label }}
-          </button>
-          <template v-if="!choice.personal.value">
-            <div class="create-menu__divider" role="separator" />
-            <button
-              data-share-entry
-              type="button"
-              role="menuitem"
-              aria-haspopup="menu"
-              aria-expanded="false"
-              @click="openSharePanel"
-              @mouseenter="openSharePanel"
-            >
-              <span class="create-menu__icon" aria-hidden="true">⇄</span>
-              共享文档（多人实时协作）
-              <span class="create-menu__chevron" aria-hidden="true">›</span>
-            </button>
-          </template>
-        </template>
+        <button
+          v-for="option in normalOptions"
+          :key="option.type"
+          type="button"
+          role="menuitem"
+          @click="pick(option.type, 'normal')"
+        >
+          <span class="create-menu__icon" aria-hidden="true">{{ option.icon }}</span>
+          <span class="create-menu__label">{{ option.label }}</span>
+        </button>
 
-        <template v-else>
-          <p class="create-menu__title">共享文档 · 选择类型</p>
+        <template v-if="!choice.personal.value">
+          <div class="create-menu__divider" role="separator" />
+          <p class="create-menu__hint">以下支持多人实时协作</p>
           <button
             v-for="option in sharedOptions"
-            :key="option.type"
-            data-share-type
+            :key="`shared-${option.type}`"
             type="button"
             role="menuitem"
             @click="pick(option.type, 'collab')"
           >
             <span class="create-menu__icon" aria-hidden="true">{{ option.icon }}</span>
-            {{ option.label }}
+            <span class="create-menu__label">{{ option.label }}</span>
+            <span class="create-menu__tag">协作</span>
           </button>
-          <p class="create-menu__hint">多人同时在线编辑，内容实时同步</p>
         </template>
       </div>
     </div>
@@ -142,7 +107,7 @@ onBeforeUnmount(close);
 .create-menu-backdrop { position: fixed; inset: 0; z-index: 1100; }
 .create-menu {
   position: absolute;
-  width: 214px;
+  width: 224px;
   max-width: calc(100vw - 16px);
   max-height: calc(100dvh - 24px);
   overflow: auto;
@@ -188,7 +153,11 @@ onBeforeUnmount(close);
   color: var(--iwiki-muted-fg);
   font-size: 0.75rem;
 }
-.create-menu__chevron { margin-left: auto; color: var(--iwiki-muted-fg); }
+.create-menu__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.create-menu__tag {
+  flex: 0 0 auto; padding: 0 .25rem; border: 1px solid var(--iwiki-border-subtle);
+  border-radius: 3px; color: var(--iwiki-muted-fg); font-size: .625rem; line-height: 1.5;
+}
 .create-menu__divider {
   height: 1px;
   margin: 0.25rem 0.375rem;
