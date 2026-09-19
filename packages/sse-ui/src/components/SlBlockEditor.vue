@@ -97,10 +97,10 @@ const editor = useEditor({
         instance.chain().focus().setHardBreak().run();
         return true;
       }
-      // 回车＝在表格之后另起一段继续写正文；表格加行走右键菜单
+      // 回车：下面还有行就进下一行同一列；已经是最后一行才另起正文
       if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
         event.preventDefault();
-        insertParagraphAfterTable();
+        enterNextRowOrParagraph();
         return true;
       }
       return false;
@@ -352,6 +352,41 @@ function refreshTableAdd() {
     colTop: rect.top + rect.height / 2 - 11,
     colLeft: rect.right + 6,
   };
+}
+
+/**
+ * 回车：下面还有行 → 进下一行同一列；已是最后一行 → 在表格后另起一段正文。
+ * 与表格软件一致，键盘就能纵向录入。
+ */
+function enterNextRowOrParagraph() {
+  const instance = editor.value;
+  if (!instance) return;
+  const { state } = instance;
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name !== 'table') continue;
+    const rowIndex = $from.index(depth);
+    const cellIndex = $from.index(depth - 1);
+    const table = $from.node(depth);
+    const nextRow = table.child(rowIndex + 1);
+    if (nextRow && cellIndex < nextRow.childCount) {
+      // 下一行同一列：把光标放进那个单元格
+      let pos = $from.start(depth) + 1;
+      for (let r = 0; r < rowIndex + 1; r += 1) {
+        pos += table.child(r).nodeSize;
+      }
+      const target = table.child(rowIndex + 1);
+      let cellPos = pos + 1;
+      for (let c = 0; c < cellIndex; c += 1) {
+        cellPos += target.child(c).nodeSize;
+      }
+      instance.chain().focus().setTextSelection(Math.min(cellPos + 1, state.doc.content.size)).run();
+      void nextTick(refreshTableAdd);
+      return;
+    }
+    insertParagraphAfterTable();
+    return;
+  }
 }
 
 /** 在光标所在表格之后插入一个空段落并落位，便于继续写文档 */
@@ -675,8 +710,9 @@ const headingLabel = computed(() => {
 .sl-block__canvas :deep(th) {
   position: relative;
   min-width: 3rem;
-  /* 单元格留出舒适的上下留白，空行也保持文档表格该有的高度 */
-  padding: .75rem .8rem;
+  /* 空单元格也要保持和 Excel 一样的行高，不能塌成一条线 */
+  height: 2.6rem;
+  padding: .6rem .8rem;
   border: 1px solid #cbd5e1;
   vertical-align: top;
   line-height: 1.5;

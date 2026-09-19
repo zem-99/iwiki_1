@@ -953,14 +953,76 @@ function caretCell(): HTMLTableCellElement | null {
   return cell;
 }
 
+/** 把光标放进某个单元格 */
+function focusCell(cell: HTMLElement, atEnd = false) {
+  placeCaretInside(cell, atEnd);
+}
+
 /**
- * 表格内按回车：在表格之后插入一个空段落并把光标移过去。
- * 这样创建完表格还能继续写正文，而不是被困在表格里一行行加。
+ * 表格内方向键：上下切到上/下一行的同一列，左右切到相邻单元格。
+ * 左右只在文字首尾时才接管，避免影响单元格内的正常光标移动。
+ */
+function onTableArrow(e: KeyboardEvent): boolean {
+  const key = e.key;
+  if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'ArrowLeft' && key !== 'ArrowRight') return false;
+  const cell = caretCell();
+  const table = cell?.closest('table') as HTMLTableElement | null;
+  const row = cell?.closest('tr') as HTMLTableRowElement | null;
+  if (!cell || !table || !row) return false;
+
+  const rows = tableRows(table);
+  const rowIndex = rows.indexOf(row);
+  const columnIndex = [...row.children].indexOf(cell);
+
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    const target = rows[rowIndex + (key === 'ArrowDown' ? 1 : -1)]?.children[columnIndex] as HTMLElement | undefined;
+    if (!target) return false;
+    e.preventDefault();
+    focusCell(target, key === 'ArrowUp');
+    return true;
+  }
+
+  // 左右：只有光标已经在文字首/尾时才跨格
+  const sel = window.getSelection();
+  if (!sel?.rangeCount) return false;
+  const range = sel.getRangeAt(0);
+  if (!range.collapsed) return false;
+  const atStart = range.startOffset === 0;
+  const atEnd = range.endOffset >= (range.endContainer.textContent?.length ?? 0);
+  if (key === 'ArrowLeft' && !atStart) return false;
+  if (key === 'ArrowRight' && !atEnd) return false;
+  const next = row.children[columnIndex + (key === 'ArrowRight' ? 1 : -1)] as HTMLElement | undefined;
+  if (!next) return false;
+  e.preventDefault();
+  focusCell(next, key === 'ArrowLeft');
+  return true;
+}
+
+/**
+ * 表格内按回车：
+ * - 下面还有行 → 光标进入下一行同一列（像表格软件那样纵向录入）
+ * - 已经是最后一行 → 在表格之后另起一段普通正文
  */
 function leaveTableToParagraph(): boolean {
   const cell = caretCell();
   const table = cell?.closest('table') as HTMLTableElement | null;
-  if (!cell || !table) return false;
+  const row = cell?.closest('tr') as HTMLTableRowElement | null;
+  if (!cell || !table || !row) return false;
+
+  // 下面还有行：进入下一行同一列
+  const rows = tableRows(table);
+  const rowIndex = rows.indexOf(row);
+  const nextRow = rows[rowIndex + 1];
+  if (nextRow) {
+    const columnIndex = [...row.children].indexOf(cell);
+    const target = nextRow.children[columnIndex] as HTMLElement | undefined;
+    if (target) {
+      focusCell(target, false);
+      return true;
+    }
+  }
+
+  // 最后一行：另起普通正文，方便继续写文档
   const block = (table.closest('.sl-md-table-wrap') ?? table) as HTMLElement;
   const paragraph = document.createElement('p');
   paragraph.innerHTML = '<br>';
@@ -1032,6 +1094,9 @@ function onKeydown(e: KeyboardEvent) {
     emitFromDom();
     return;
   }
+  // 表格内方向键：按单元格移动
+  if (onTableArrow(e)) return;
+
   // 表格内按回车＝在表格后面另起一段普通文本继续写文档；
   // 表格加行只通过右键菜单，Ctrl+Enter 才是单元格内换行
   if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
@@ -1753,6 +1818,8 @@ onBeforeUnmount(() => {
 .sl-live__editor :deep(.sl-md-table th),
 .sl-live__editor :deep(.sl-md-table td) {
   border: 1px solid #e2e8f0;
+  /* 固定最小行高：空单元格也要有和 Excel 一样的行高，不能塌成一条线 */
+  height: 2.5rem;
   padding: 0.45rem 0.7rem;
   text-align: left;
   vertical-align: top;
