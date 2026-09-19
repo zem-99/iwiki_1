@@ -463,16 +463,12 @@ const headingLabel = computed(() => {
 .sl-block__fullscreen { margin-left: auto; }
 .sl-block__canvas {
   flex: 1; min-height: 0; overflow: auto;
-  /* 与阅读端同一套观感：白底、居中、--iwiki-prose-width 宽 */
-  padding: 2rem 1.5rem 4rem;
+  /* 与协同编辑的富文本（SlMarkdownEditor）保持同一套边距：白底、整幅、不留居中窄栏 */
+  padding: 0.85rem 1.5rem 8rem;
   background: #fff;
 }
 .sl-block__canvas :deep(.sl-block__paper),
-.sl-block__paper {
-  box-sizing: border-box;
-  width: min(100%, var(--iwiki-prose-width, 60rem));
-  margin: 0 auto;
-}
+.sl-block__paper { box-sizing: border-box; width: 100%; }
 /* ProseMirror 节点由 Tiptap 在运行时创建，拿不到 scoped 属性，
    必须用 :deep 才能盖掉全局 :focus-visible 的焦点描边（否则整个编辑区会被套一圈蓝框） */
 /* 表格加号：贴在表格右缘与下缘的小圆钮，悬停高亮 */
@@ -522,8 +518,16 @@ const headingLabel = computed(() => {
   font-size: 0.9375rem;
   line-height: 1.75;
 }
-.sl-block__content :deep(p) { margin: 0 0 .7rem; }
-.sl-block__content :deep(p:last-child) { margin-bottom: 0; }
+/* 以下排版与阅读端 .iwiki-prose 对齐，保证「编辑时看到的就是发布后的样子」 */
+.sl-block__content :deep(p) { margin: 0 0 1rem; }
+.sl-block__content :deep(h1) { font-size: 1.625rem; font-weight: 700; font-style: italic; margin: 0 0 1rem; line-height: 1.35; letter-spacing: -0.02em; }
+.sl-block__content :deep(h2) { font-size: 1.25rem; font-weight: 600; font-style: italic; margin: 2rem 0 .75rem; line-height: 1.4; }
+.sl-block__content :deep(h3) { font-size: 1.0625rem; font-weight: 600; margin: 1.5rem 0 .5rem; }
+.sl-block__content :deep(h4) { font-size: .9375rem; font-weight: 600; margin: 1.25rem 0 .4rem; }
+.sl-block__content :deep(h5) { font-size: .875rem; font-weight: 600; margin: 1.1rem 0 .35rem; color: #4b5563; }
+.sl-block__content :deep(h6) { font-size: .8125rem; font-weight: 600; margin: 1rem 0 .3rem; color: #6b7280; }
+.sl-block__content :deep(ul), .sl-block__content :deep(ol) { padding-left: 1.5rem; margin: 0 0 1rem; }
+.sl-block__content :deep(li) { margin-bottom: .25rem; }
 .sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
 .sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
 .sl-block__content :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

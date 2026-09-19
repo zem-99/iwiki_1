@@ -70,29 +70,14 @@ export function useStartNewDocument() {
       const selected = await typeChoice.choose(Boolean(wiki.getSpace(resolved)?.isPersonal));
       if (!selected) return;
 
+      // 新建必须是空白文档：不再用上一篇未发布草稿的内容「续写」，
+      // 否则用户会以为系统给新文档塞了模板。草稿有内容时先确认，避免静默丢弃。
       const existing = loadLocalDraft(NEW_DRAFT_PAGE_ID, wiki.currentUser.id);
-      const existingType = (existing?.pageType ?? 'doc') as PageType;
       const existingHasContent = Boolean((existing?.content ?? '').trim()) ||
         Object.keys(existing?.pageConfig ?? {}).length > 0;
-
-      // 同一类型的未发布草稿直接续写（仍然是「同一时间最多一篇未发布草稿」）
-      if (existing && existingHasContent && existingType === selected.type) {
-        await openNewDraftEditor(
-          existing.spaceId || resolved,
-          existing.parentId ?? parentId,
-          (existing.editorMode as 'rich' | 'markdown' | 'block') || editorMode,
-          existing.collabMode === 'collab' ? 'collab' : selected.collabMode,
-          existingType
-        );
-        return;
-      }
-
-      // 类型不同：草稿里有内容时先确认，避免静默丢弃；确认后按新类型重开
-      if (existing && existingHasContent && existingType !== selected.type) {
-        const label = PAGE_TYPE_OPTIONS.find((option) => option.type === existingType)?.label ?? '文档';
-        const ok = window.confirm(
-          `你还有一篇未发布的${label}草稿。继续新建会放弃该草稿，确定放弃并新建吗？`
-        );
+      if (existing && existingHasContent) {
+        const label = PAGE_TYPE_OPTIONS.find((option) => option.type === ((existing.pageType ?? 'doc') as PageType))?.label ?? '文档';
+        const ok = window.confirm(`你还有一篇未写完的${label}草稿。继续新建会放弃它，确定吗？`);
         if (!ok) return;
       }
       removeLocalDraft(NEW_DRAFT_PAGE_ID, wiki.currentUser.id);
