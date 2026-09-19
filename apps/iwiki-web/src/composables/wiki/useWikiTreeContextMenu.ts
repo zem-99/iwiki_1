@@ -477,6 +477,8 @@ export function useWikiTreeContextMenu(options: {
   }
 
   return {
+    /** 供侧栏「+」直接开建文档流程（创建文档只有一层菜单） */
+    startNewDocument,
     menuOpen,
     menuX,
     menuY,
