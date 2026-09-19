@@ -392,6 +392,25 @@ const headingLabel = computed(() => {
 .sl-block__mark--strike { text-decoration: line-through; }
 .sl-block__fullscreen { margin-left: auto; }
 .sl-block__canvas { flex: 1; min-height: 0; overflow: auto; padding: 1.5rem clamp(1rem, 7vw, 6rem) 5rem; }
+/* ProseMirror 节点由 Tiptap 在运行时创建，拿不到 scoped 属性，
+   必须用 :deep 才能盖掉全局 :focus-visible 的焦点描边（否则整个编辑区会被套一圈蓝框） */
+.sl-block__canvas :deep(.ProseMirror) { outline: none; }
+.sl-block__canvas :deep(.ProseMirror-focused) { outline: none; }
+/* Tiptap 不自带表格样式：不给边框的话插进去的表格是看不见的 */
+.sl-block__content :deep(.tableWrapper) { overflow-x: auto; margin: .6rem 0; }
+.sl-block__content :deep(th),
+.sl-block__content :deep(td) {
+  position: relative;
+  min-width: 3rem;
+  padding: .4rem .55rem;
+  border: 1px solid #cbd5e1;
+  vertical-align: top;
+}
+.sl-block__content :deep(th) { background: #f4f5f7; font-weight: 600; text-align: left; }
+.sl-block__content :deep(th p), .sl-block__content :deep(td p) { margin: 0; }
+.sl-block__content :deep(.selectedCell) { outline: none; }
+.sl-block__content :deep(.selectedCell)::after { border: 0; }
+.sl-block__content :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
 .sl-block__content { max-width: 860px; min-height: 100%; margin: 0 auto; outline: none; color: #1f2937; line-height: 1.75; }
 .sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
 .sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }

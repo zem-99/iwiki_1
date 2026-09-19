@@ -83,8 +83,6 @@ onBeforeUnmount(close);
         </button>
 
         <template v-if="!choice.personal.value">
-          <div class="create-menu__divider" role="separator" />
-          <p class="create-menu__hint">以下支持多人实时协作</p>
           <button
             v-for="option in sharedOptions"
             :key="`shared-${option.type}`"
@@ -93,8 +91,8 @@ onBeforeUnmount(close);
             @click="pick(option.type, 'collab')"
           >
             <span class="create-menu__icon" aria-hidden="true">{{ option.icon }}</span>
-            <span class="create-menu__label">{{ option.label }}</span>
-            <span class="create-menu__tag">协作</span>
+            <span class="create-menu__label">协同{{ option.label }}</span>
+            <span class="create-menu__tag">多人实时</span>
           </button>
         </template>
       </div>
