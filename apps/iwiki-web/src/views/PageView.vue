@@ -28,6 +28,8 @@ import TableViewer from '@/components/TableViewer.vue';
 import SlidesViewer from '@/components/SlidesViewer.vue';
 import ResumeViewer from '@/components/ResumeViewer.vue';
 import PageTypeBadge from '@/components/PageTypeBadge.vue';
+import PageExportMenu from '@/components/PageExportMenu.vue';
+import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
 
 const {
   wiki,
@@ -500,6 +502,21 @@ const tocItems = computed(() => {
   });
 });
 
+/** 富文档/Markdown 才有 Markdown 源可直接导出；结构化类型走纯文本投影 */
+const isMarkdownPage = computed(() => {
+  const type = page.value?.pageType ?? 'doc';
+  return type === 'doc' || type === 'md';
+});
+const pageTypeLabel = computed(() => {
+  const type = page.value?.pageType ?? 'doc';
+  return PAGE_TYPE_OPTIONS.find((option) => option.type === type)?.label ?? '富文档';
+});
+/** 结构化页面的纯文本导出：取阅读区可见文本，避免导出空文件 */
+const plainTextExport = computed(() => {
+  const body = docBodyRef.value?.innerText ?? '';
+  return body.trim() || page.value?.title || '';
+});
+
 const displayContent = computed(() => {
   const p = page.value;
   if (!p) return '';
@@ -826,6 +843,13 @@ function formatReadTime(readAt: string): string {
             >
               {{ pagePinned ? '取消置顶' : '置顶' }}
             </button>
+            <!-- 导出：Markdown 源文件 / A4 PDF（结构化成文类型导出纯文本投影） -->
+            <PageExportMenu
+              :title="page.title"
+              :markdown="isMarkdownPage ? page.content : undefined"
+              :plain-text="plainTextExport"
+              :page-type-label="pageTypeLabel"
+            />
           </div>
         </header>
 
