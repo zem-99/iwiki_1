@@ -89,20 +89,18 @@ const editor = useEditor({
       'aria-multiline': 'true',
     },
     handleKeyDown(view, event) {
-      // 表格内回车＝在下方新增一行，不要把光标带出表格
-      if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
-        const instance = editor.value;
-        if (instance?.isActive('table')) {
-          event.preventDefault();
-          instance.chain().focus().addRowAfter().run();
-          void nextTick(refreshTableAdd);
-          return true;
-        }
-      }
-      // 表格内 Ctrl+Enter＝单元格内换行（Enter 留给「新增一行」）
-      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && editor.value?.isActive('table')) {
+      const instance = editor.value;
+      if (!instance?.isActive('table')) return false;
+      // Ctrl+Enter＝单元格内换行
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        editor.value.chain().focus().setHardBreak().run();
+        instance.chain().focus().setHardBreak().run();
+        return true;
+      }
+      // 回车＝在表格之后另起一段继续写正文；表格加行走右键菜单
+      if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        insertParagraphAfterTable();
         return true;
       }
       return false;
@@ -356,6 +354,52 @@ function refreshTableAdd() {
   };
 }
 
+/** 在光标所在表格之后插入一个空段落并落位，便于继续写文档 */
+function insertParagraphAfterTable() {
+  const instance = editor.value;
+  if (!instance) return;
+  const { state } = instance;
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name !== 'table') continue;
+    const after = $from.after(depth);
+    instance.chain().focus().insertContentAt(after, { type: 'paragraph' }).run();
+    void nextTick(refreshTableAdd);
+    return;
+  }
+}
+
+/** 表格右键：只在这里加行/删行 */
+const tableMenu = ref<{ x: number; y: number; row: number } | null>(null);
+
+function onTableContextMenu(event: MouseEvent) {
+  const instance = editor.value;
+  if (!instance?.isActive('table')) return;
+  event.preventDefault();
+  const { $from } = instance.state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name !== 'table') continue;
+    const index = $from.index(depth);
+    tableMenu.value = { x: event.clientX, y: event.clientY, row: index };
+    window.addEventListener('pointerdown', closeTableMenu, { once: true });
+    return;
+  }
+}
+
+function closeTableMenu() {
+  tableMenu.value = null;
+}
+
+function tableRowOp(op: 'addRowBefore' | 'addRowAfter' | 'deleteRow') {
+  tableMenu.value = null;
+  const chain = editor.value?.chain().focus();
+  if (!chain) return;
+  if (op === 'addRowBefore') chain.addRowBefore().run();
+  else if (op === 'addRowAfter') chain.addRowAfter().run();
+  else chain.deleteRow().run();
+  void nextTick(refreshTableAdd);
+}
+
 function addTableRow() {
   editor.value?.chain().focus().addRowAfter().run();
   void nextTick(refreshTableAdd);
@@ -461,11 +505,26 @@ const headingLabel = computed(() => {
       <button type="button" @click="tableOp('toggleHeaderRow')">表头行</button>
       <button type="button" class="sl-block__tablebar-danger" @click="tableOp('deleteTable')">删除表格</button>
     </div>
-    <div ref="canvasRef" class="sl-block__canvas" @keydown="onKeydown" @scroll.passive="refreshTableAdd">
+    <div ref="canvasRef" class="sl-block__canvas" @keydown="onKeydown" @contextmenu="onTableContextMenu" @scroll.passive="refreshTableAdd">
       <div class="sl-block__paper">
         <EditorContent :editor="editor" class="sl-block__editor" />
       </div>
     </div>
+
+    <Teleport to="body">
+      <div
+        v-if="tableMenu"
+        class="sl-block__table-menu"
+        :style="{ top: `${tableMenu.y}px`, left: `${tableMenu.x}px` }"
+        role="menu"
+        @pointerdown.stop
+        @contextmenu.prevent
+      >
+        <button type="button" role="menuitem" @click="tableRowOp('addRowBefore')">在上方插入行</button>
+        <button type="button" role="menuitem" @click="tableRowOp('addRowAfter')">在下方插入行</button>
+        <button type="button" role="menuitem" @click="tableRowOp('deleteRow')">删除本行</button>
+      </div>
+    </Teleport>
 
     <!-- 表格边缘的两个加号：底部加行、右侧加列 -->
     <template v-if="tableAdd">
@@ -513,6 +572,30 @@ const headingLabel = computed(() => {
 /* ProseMirror 节点由 Tiptap 在运行时创建，拿不到 scoped 属性，
    必须用 :deep 才能盖掉全局 :focus-visible 的焦点描边（否则整个编辑区会被套一圈蓝框） */
 /* 表格加号：贴在表格右缘与下缘的小圆钮，悬停高亮 */
+.sl-block__table-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 9.5rem;
+  padding: .25rem;
+  border: 1px solid #dbe2ea;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+}
+.sl-block__table-menu button {
+  padding: .4rem .55rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: .78rem;
+  text-align: left;
+  cursor: pointer;
+}
+.sl-block__table-menu button:hover { background: var(--iwiki-primary-soft, #eef4ff); color: var(--iwiki-primary, #3370ff); }
 .sl-block__table-add {
   position: fixed;
   z-index: 20;

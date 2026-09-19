@@ -953,21 +953,19 @@ function caretCell(): HTMLTableCellElement | null {
   return cell;
 }
 
-/** 在表格末尾追加一行并进入第一格；返回是否处理了这次回车 */
-function appendTableRow(): boolean {
+/**
+ * 表格内按回车：在表格之后插入一个空段落并把光标移过去。
+ * 这样创建完表格还能继续写正文，而不是被困在表格里一行行加。
+ */
+function leaveTableToParagraph(): boolean {
   const cell = caretCell();
   const table = cell?.closest('table') as HTMLTableElement | null;
   if (!cell || !table) return false;
-  const columns = cell.closest('tr')?.children.length ?? 1;
-  const row = document.createElement('tr');
-  for (let i = 0; i < columns; i += 1) {
-    const td = document.createElement('td');
-    td.innerHTML = '<br>';
-    row.appendChild(td);
-  }
-  const currentRow = cell.closest('tr') as HTMLTableRowElement;
-  currentRow.insertAdjacentElement('afterend', row);
-  placeCaretInside(row.firstElementChild as HTMLElement, false);
+  const block = (table.closest('.sl-md-table-wrap') ?? table) as HTMLElement;
+  const paragraph = document.createElement('p');
+  paragraph.innerHTML = '<br>';
+  block.insertAdjacentElement('afterend', paragraph);
+  placeCaretInside(paragraph, false);
   emitFromDom();
   return true;
 }
@@ -1034,9 +1032,10 @@ function onKeydown(e: KeyboardEvent) {
     emitFromDom();
     return;
   }
-  // 在表格里按回车＝新增一行（并进入新行第一格），不要把表格拆开
+  // 表格内按回车＝在表格后面另起一段普通文本继续写文档；
+  // 表格加行只通过右键菜单，Ctrl+Enter 才是单元格内换行
   if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
-    if (appendTableRow()) {
+    if (leaveTableToParagraph()) {
       e.preventDefault();
       return;
     }
@@ -1270,17 +1269,6 @@ onBeforeUnmount(() => {
         <span class="sl-live__upload-bar"><i :style="{ width: uploadPercent + '%' }"></i></span>
         <span class="sl-live__upload-pct">{{ uploadPercent }}%</span>
       </p>
-      <div
-        v-if="tableMenu"
-        class="sl-live__table-menu"
-        :style="{ top: `${tableMenu.y}px`, left: `${tableMenu.x}px` }"
-        role="menu"
-        @pointerdown.stop
-      >
-        <button type="button" role="menuitem" @click="insertRowAt(-1)">在上方插入行</button>
-        <button type="button" role="menuitem" @click="insertRowAt(1)">在下方插入行</button>
-        <button type="button" role="menuitem" @click="deleteRowAt">删除本行</button>
-      </div>
       <p v-if="uploadError" class="sl-live__error">
         {{ uploadError }}
         <button v-if="failedUploadTask" type="button" class="sl-live__retry" @click="retryFailedUpload">重试</button>
@@ -1315,6 +1303,21 @@ onBeforeUnmount(() => {
       />
     </div>
   </div>
+  <Teleport to="body">
+    <!-- 表格右键菜单：传送到 body，且固定在鼠标位置 -->
+    <div
+      v-if="tableMenu"
+      class="sl-live__table-menu"
+      :style="{ top: `${tableMenu.y}px`, left: `${tableMenu.x}px` }"
+      role="menu"
+      @pointerdown.stop
+      @contextmenu.prevent
+    >
+      <button type="button" role="menuitem" @click="insertRowAt(-1)">在上方插入行</button>
+      <button type="button" role="menuitem" @click="insertRowAt(1)">在下方插入行</button>
+      <button type="button" role="menuitem" @click="deleteRowAt">删除本行</button>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
