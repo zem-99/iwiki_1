@@ -632,50 +632,62 @@ const headingLabel = computed(() => {
 }
 .sl-block__canvas :deep(.ProseMirror) { outline: none; }
 .sl-block__canvas :deep(.ProseMirror-focused) { outline: none; }
-/* Tiptap 不自带表格样式：不给边框的话插进去的表格是看不见的 */
-.sl-block__content :deep(.tableWrapper) { overflow-x: auto; margin: .6rem 0; }
-.sl-block__content :deep(th),
-.sl-block__content :deep(td) {
-  position: relative;
-  min-width: 3rem;
-  padding: .4rem .55rem;
-  border: 1px solid #cbd5e1;
-  vertical-align: top;
-  /* 长文本自动换行，行高随内容增长 */
-  white-space: normal;
-  word-break: break-word;
-  overflow-wrap: anywhere;
-}
-.sl-block__content :deep(th) { background: #f4f5f7; font-weight: 600; text-align: left; }
-.sl-block__content :deep(th p), .sl-block__content :deep(td p) { margin: 0; }
-.sl-block__content :deep(.selectedCell) { outline: none; }
-.sl-block__content :deep(.selectedCell)::after { border: 0; }
-.sl-block__content :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
-.sl-block__content {
+/*
+ * 正文排版。ProseMirror 节点由 Tiptap 运行时创建，拿不到 scoped 的 data-v 属性，
+ * 因此必须从模板里的 .sl-block__canvas 用 :deep() 往下选——直接写
+ * .sl-block__content :deep(x) 是匹配不上的（这也是表格没边框、字号不对的原因）。
+ * 这里与阅读端 .iwiki-prose 使用同一组值，保证「编辑所见 = 发布所见」。
+ */
+.sl-block__canvas :deep(.sl-block__content) {
   min-height: 60vh;
   outline: none;
   color: #1f2937;
   font-size: 0.9375rem;
-  line-height: 1.75;
+  line-height: 1.6;
 }
-/* 以下排版与阅读端 .iwiki-prose 对齐，保证「编辑时看到的就是发布后的样子」 */
-.sl-block__content :deep(p) { margin: 0 0 1rem; }
-.sl-block__content :deep(h1) { font-size: 1.625rem; font-weight: 700; font-style: italic; margin: 0 0 1rem; line-height: 1.35; letter-spacing: -0.02em; }
-.sl-block__content :deep(h2) { font-size: 1.25rem; font-weight: 600; font-style: italic; margin: 2rem 0 .75rem; line-height: 1.4; }
-.sl-block__content :deep(h3) { font-size: 1.0625rem; font-weight: 600; margin: 1.5rem 0 .5rem; }
-.sl-block__content :deep(h4) { font-size: .9375rem; font-weight: 600; margin: 1.25rem 0 .4rem; }
-.sl-block__content :deep(h5) { font-size: .875rem; font-weight: 600; margin: 1.1rem 0 .35rem; color: #4b5563; }
-.sl-block__content :deep(h6) { font-size: .8125rem; font-weight: 600; margin: 1rem 0 .3rem; color: #6b7280; }
-.sl-block__content :deep(ul), .sl-block__content :deep(ol) { padding-left: 1.5rem; margin: 0 0 0.6rem; }
-.sl-block__content :deep(li) { margin-bottom: .2rem; }
-.sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
-.sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
-.sl-block__content :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
-.sl-block__content :deep(:not(pre) > code) { padding: .1em .3em; border-radius: 3px; background: #eef2ff; }
-.sl-block__content :deep(table) { width: 100%; border-collapse: collapse; table-layout: fixed; }
-.sl-block__content :deep(td), .sl-block__content :deep(th) { min-width: 6rem; border: 1px solid #cbd5e1; padding: .45rem .6rem; vertical-align: top; }
-.sl-block__content :deep(th) { background: #f1f5f9; font-weight: 600; }
-.sl-block__content :deep(.is-empty)::before, .sl-block__content:empty::before { content: v-bind('props.placeholder'); color: #94a3b8; pointer-events: none; }
+.sl-block__canvas :deep(.sl-block__content):empty::before,
+.sl-block__canvas :deep(.is-empty)::before {
+  content: v-bind('props.placeholder');
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+/* 块级：段落与标题 */
+.sl-block__canvas :deep(p) { margin: 0 0 0.6rem; }
+.sl-block__canvas :deep(h1) { font-size: 1.625rem; font-weight: 700; font-style: italic; margin: 0 0 1rem; line-height: 1.35; letter-spacing: -0.02em; }
+.sl-block__canvas :deep(h2) { font-size: 1.25rem; font-weight: 600; font-style: italic; margin: 2rem 0 .75rem; line-height: 1.4; }
+.sl-block__canvas :deep(h3) { font-size: 1.0625rem; font-weight: 600; margin: 1.5rem 0 .5rem; }
+.sl-block__canvas :deep(h4) { font-size: .9375rem; font-weight: 600; margin: 1.25rem 0 .4rem; }
+.sl-block__canvas :deep(h5) { font-size: .875rem; font-weight: 600; margin: 1.1rem 0 .35rem; color: #4b5563; }
+.sl-block__canvas :deep(h6) { font-size: .8125rem; font-weight: 600; margin: 1rem 0 .3rem; color: #6b7280; }
+.sl-block__canvas :deep(ul), .sl-block__canvas :deep(ol) { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.sl-block__canvas :deep(li) { margin-bottom: .2rem; }
+
+/* 代码 */
+.sl-block__canvas :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
+.sl-block__canvas :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sl-block__canvas :deep(:not(pre) > code) { padding: .1em .3em; border-radius: 3px; background: #eef2ff; }
+
+/* 表格：边框、内边距、长文本换行与行高自适应 */
+.sl-block__canvas :deep(.tableWrapper) { overflow-x: auto; margin: .6rem 0; }
+.sl-block__canvas :deep(table) { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.sl-block__canvas :deep(td),
+.sl-block__canvas :deep(th) {
+  position: relative;
+  min-width: 3rem;
+  padding: .5rem .65rem;
+  border: 1px solid #cbd5e1;
+  vertical-align: top;
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.sl-block__canvas :deep(th) { background: #f4f5f7; font-weight: 600; text-align: left; }
+.sl-block__canvas :deep(th p), .sl-block__canvas :deep(td p) { margin: 0; }
+.sl-block__canvas :deep(.selectedCell) { outline: none; }
+.sl-block__canvas :deep(.selectedCell)::after { border: 0; }
+.sl-block__canvas :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
 .sl-block__bubble { position: absolute; z-index: 10; display: flex; gap: .2rem; padding: .25rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #0f172a; box-shadow: 0 5px 18px rgb(15 23 42 / 22%); }
 .sl-block__bubble button { border: 0; border-radius: 4px; padding: .25rem .4rem; background: transparent; color: #fff; font: inherit; font-size: .72rem; cursor: pointer; }
 .sl-block__bubble button:hover { background: rgb(255 255 255 / 15%); }
