@@ -350,7 +350,8 @@ html, body {
 /* ----------------------------------------------------------------- prose */
 .iwiki-prose {
   max-width: var(--iwiki-prose-width);
-  line-height: 1.75;
+  /* 行距 1.6 / 段距 0.6rem：中文长文可读又不松散，编辑器使用同一组值 */
+  line-height: 1.6;
   font-size: 0.9375rem;
   color: var(--iwiki-fg);
 }
@@ -405,10 +406,10 @@ html, body {
   color: var(--iwiki-muted-fg);
 }
 
-.iwiki-prose :deep(p) { margin: 0 0 1rem; }
-.iwiki-prose :deep(ul) { padding-left: 1.5rem; margin: 0 0 1rem; }
-.iwiki-prose :deep(ol) { padding-left: 1.5rem; margin: 0 0 1rem; }
-.iwiki-prose :deep(li) { margin-bottom: 0.25rem; }
+.iwiki-prose :deep(p) { margin: 0 0 0.6rem; }
+.iwiki-prose :deep(ul) { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.iwiki-prose :deep(ol) { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.iwiki-prose :deep(li) { margin-bottom: 0.2rem; }
 
 .iwiki-prose :deep(code) {
   font-family: var(--iwiki-mono);

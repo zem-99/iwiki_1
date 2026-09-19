@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
+import { api } from '@/services/api';
 import {
   CONTACT_KINDS,
   emptyEntry,
@@ -77,6 +78,44 @@ function removeContact(index: number) {
 function exportPdf() {
   window.print();
 }
+
+/* ---------- 照片：抬头右上角 ---------- */
+const photoInput = ref<HTMLInputElement | null>(null);
+const photoUploading = ref(false);
+const photoError = ref('');
+
+function pickPhoto() {
+  photoError.value = '';
+  photoInput.value?.click();
+}
+
+async function onPhotoChange(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  if (!file.type.startsWith('image/')) {
+    photoError.value = '请选择图片文件';
+    return;
+  }
+  if (file.size > 5 * 1024 * 1024) {
+    photoError.value = '图片请不要超过 5MB';
+    return;
+  }
+  photoUploading.value = true;
+  try {
+    const uploaded = await api.uploadImage(file);
+    update({ profile: { ...config.value.profile, photoUrl: uploaded.url } });
+  } catch (e) {
+    photoError.value = e instanceof Error ? e.message : '上传失败';
+  } finally {
+    photoUploading.value = false;
+  }
+}
+
+function clearPhoto() {
+  update({ profile: { name: config.value.profile.name } });
+}
 </script>
 
 <template>
@@ -98,12 +137,26 @@ function exportPdf() {
     </div>
 
     <div class="resume-edit__body">
-      <input
-        class="resume-edit__name"
-        :value="config.profile.name"
-        placeholder="姓名"
-        @input="update({ profile: { name: ($event.target as HTMLInputElement).value } })"
-      />
+      <div class="resume-edit__head">
+        <input
+          class="resume-edit__name"
+          :value="config.profile.name"
+          placeholder="姓名"
+          @input="update({ profile: { ...config.profile, name: ($event.target as HTMLInputElement).value } })"
+        />
+        <div class="resume-edit__photo">
+          <img v-if="config.profile.photoUrl" :src="config.profile.photoUrl" alt="简历照片" />
+          <div v-else class="resume-edit__photo-empty">照片</div>
+          <div class="resume-edit__photo-actions">
+            <button type="button" :disabled="photoUploading" @click="pickPhoto">
+              {{ photoUploading ? '上传中…' : config.profile.photoUrl ? '更换' : '上传照片' }}
+            </button>
+            <button v-if="config.profile.photoUrl" type="button" @click="clearPhoto">移除</button>
+          </div>
+          <input ref="photoInput" type="file" accept="image/*" class="resume-edit__photo-input" @change="onPhotoChange" />
+        </div>
+      </div>
+      <p v-if="photoError" class="resume-edit__photo-error" role="alert">{{ photoError }}</p>
 
       <!-- 联系方式：图标类型 + 显示文本 + 可点击地址 -->
       <ul class="resume-edit__contacts">
@@ -223,7 +276,23 @@ function exportPdf() {
 }
 .resume-edit__body textarea { resize: vertical; line-height: 1.5; }
 
-.resume-edit__name { font-size: 1.6rem !important; font-weight: 700 !important; text-align: center; margin-bottom: .5rem; }
+.resume-edit__head { position: relative; display: flex; align-items: flex-start; gap: 1rem; margin-bottom: .5rem; }
+.resume-edit__name { flex: 1; font-size: 1.6rem !important; font-weight: 700 !important; text-align: center; padding-top: 1rem !important; }
+.resume-edit__photo { flex: 0 0 6rem; display: flex; flex-direction: column; align-items: center; gap: .3rem; }
+.resume-edit__photo img { width: 5rem; height: 6.5rem; object-fit: cover; border: 1px solid var(--iwiki-border-subtle, #e5e7eb); border-radius: 3px; }
+.resume-edit__photo-empty {
+  width: 5rem; height: 6.5rem; display: grid; place-items: center;
+  border: 1px dashed var(--iwiki-border-subtle, #d7dbe2); border-radius: 3px;
+  color: var(--iwiki-muted-fg); font-size: .75rem;
+}
+.resume-edit__photo-actions { display: flex; gap: .25rem; }
+.resume-edit__photo-actions button {
+  padding: .15rem .45rem; border: 1px solid var(--iwiki-border-subtle, #e5e7eb); border-radius: 4px;
+  background: #fff; color: var(--iwiki-muted-fg); font: inherit; font-size: .7rem; cursor: pointer;
+}
+.resume-edit__photo-actions button:hover:not(:disabled) { border-color: var(--iwiki-primary); color: var(--iwiki-primary); }
+.resume-edit__photo-input { display: none; }
+.resume-edit__photo-error { margin: 0 0 .5rem; color: #b42318; font-size: .75rem; text-align: right; }
 .resume-edit__contacts { list-style: none; margin: 0 0 .4rem; padding: 0; }
 .resume-edit__contacts li { display: flex; align-items: center; gap: .35rem; }
 .resume-edit__kind { flex: 0 0 6.5rem; border-color: var(--iwiki-border-subtle, #e5e7eb); }

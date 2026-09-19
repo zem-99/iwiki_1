@@ -422,7 +422,7 @@ const headingLabel = computed(() => {
     </div>
     <div ref="canvasRef" class="sl-block__canvas" @keydown="onKeydown" @scroll.passive="refreshTableAdd">
       <div class="sl-block__paper">
-        <EditorContent :editor="editor" class="sl-block__content" />
+        <EditorContent :editor="editor" class="sl-block__editor" />
       </div>
     </div>
 
@@ -526,8 +526,8 @@ const headingLabel = computed(() => {
 .sl-block__content :deep(h4) { font-size: .9375rem; font-weight: 600; margin: 1.25rem 0 .4rem; }
 .sl-block__content :deep(h5) { font-size: .875rem; font-weight: 600; margin: 1.1rem 0 .35rem; color: #4b5563; }
 .sl-block__content :deep(h6) { font-size: .8125rem; font-weight: 600; margin: 1rem 0 .3rem; color: #6b7280; }
-.sl-block__content :deep(ul), .sl-block__content :deep(ol) { padding-left: 1.5rem; margin: 0 0 1rem; }
-.sl-block__content :deep(li) { margin-bottom: .25rem; }
+.sl-block__content :deep(ul), .sl-block__content :deep(ol) { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.sl-block__content :deep(li) { margin-bottom: .2rem; }
 .sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
 .sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
 .sl-block__content :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

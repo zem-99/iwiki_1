@@ -19,6 +19,12 @@ const CONTACT_ICON: Record<ResumeContactKind, string[]> = {
   <article class="resume" :class="`resume--${resume.template}`">
     <!-- 抬头：姓名居中 -->
     <header class="resume__head">
+      <img
+        v-if="resume.profile.photoUrl"
+        class="resume__photo"
+        :src="resume.profile.photoUrl"
+        alt="照片"
+      />
       <h1>{{ resume.profile.name || '未命名简历' }}</h1>
       <p v-if="resume.contacts.length" class="resume__contacts">
         <template v-for="(contact, index) in resume.contacts" :key="contact.id">
@@ -86,7 +92,12 @@ const CONTACT_ICON: Record<ResumeContactKind, string[]> = {
 .resume--double .resume__section { column-count: 2; column-gap: 2.2rem; }
 .resume--double .resume__head { column-span: all; }
 
-.resume__head { text-align: center; margin-bottom: 1.6rem; }
+.resume__head { position: relative; text-align: center; margin-bottom: 1.4rem; }
+.resume__photo {
+  position: absolute; right: 0; top: 0;
+  width: 4.6rem; height: 6rem; object-fit: cover;
+  border-radius: 2px;
+}
 .resume__head h1 { margin: 0 0 .45rem; font-size: 2rem; font-weight: 700; letter-spacing: .01em; }
 .resume__contacts { display: flex; flex-wrap: wrap; justify-content: center; align-items: center; gap: .3rem .45rem; margin: 0; font-size: .8rem; }
 .resume__contact { display: inline-flex; align-items: center; gap: .25rem; color: inherit; text-decoration: none; }

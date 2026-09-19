@@ -46,7 +46,8 @@ export interface ResumeSection {
 export interface ResumeConfig {
   version: 2;
   template: ResumeTemplate;
-  profile: { name: string };
+  /** photoUrl：抬头右上角照片；留空则不显示 */
+  profile: { name: string; photoUrl?: string };
   contacts: ResumeContact[];
   sections: ResumeSection[];
 }
@@ -132,7 +133,10 @@ function migrateV1(raw: Record<string, unknown>): ResumeConfig {
   return {
     version: 2,
     template,
-    profile: { name: String(profile.name ?? '') },
+    profile: {
+      name: String(profile.name ?? ''),
+      ...(profile.photoUrl ? { photoUrl: String(profile.photoUrl) } : {}),
+    },
     contacts,
     sections,
   };
@@ -179,6 +183,9 @@ export function parseResumeConfig(raw: Record<string, unknown> | undefined): Res
           ? (value.profile as Record<string, unknown>).name
           : '') ?? ''
       ).slice(0, 80),
+      ...(value.profile && typeof value.profile === 'object' && (value.profile as Record<string, unknown>).photoUrl
+        ? { photoUrl: String((value.profile as Record<string, unknown>).photoUrl).slice(0, 500) }
+        : {}),
     },
     contacts,
     sections: sections.length ? sections : emptyResume().sections,
