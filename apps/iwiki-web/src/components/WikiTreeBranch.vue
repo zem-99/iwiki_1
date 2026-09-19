@@ -28,13 +28,23 @@ export interface BranchNode {
   children?: BranchNode[];
 }
 
-/** 目录里的类型标签：短标签省空间，完整名称放 title */
-const TYPE_SHORT: Record<string, string> = {
-  md: 'MD', diagram: '图', table: '表', slides: 'PPT', canvas: '画布', resume: '简历',
+/** 文件图标按文档类型区分：同一种镂空线性风格，不额外加文字标签 */
+const FILE_ICON_PATHS: Record<string, string[]> = {
+  doc: ['M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z', 'M14 2v6h6', 'M8 13h8', 'M8 17h5'],
+  md: ['M9 18l-6-6 6-6', 'M15 6l6 6-6 6'],
+  table: ['M3 5.5h18v13H3z', 'M3 10.5h18', 'M3 15h18', 'M9 5.5v13', 'M15 5.5v13'],
+  slides: ['M3 4.5h18v11H3z', 'M12 15.5V20', 'M8.5 20h7'],
+  diagram: ['M3 3.5h5v4H3z', 'M16 3.5h5v4h-5z', 'M9.5 16.5h5v4h-5z', 'M5.5 7.5v4h13v-4', 'M12 11.5v5'],
+  resume: ['M4.5 3.5h15v17h-15z', 'M12 10.5a2.3 2.3 0 1 0 0-4.6 2.3 2.3 0 0 0 0 4.6z', 'M8 17c.9-1.9 2.4-2.8 4-2.8s3.1.9 4 2.8'],
+  canvas: ['M3.5 3.5h17v17h-17z', 'M3.5 9h17', 'M9.5 20.5V9'],
 };
-const TYPE_LABELS: Record<string, string> = {
-  md: 'Markdown 文档', diagram: '流程图', table: '表格', slides: 'PPT', canvas: '图文画布', resume: '简历',
+const TYPE_TITLES: Record<string, string> = {
+  doc: '富文档', md: 'Markdown 文档', table: '表格', slides: 'PPT',
+  diagram: '流程图', resume: '简历', canvas: '图文画布',
 };
+function fileIconPaths(type?: string): string[] {
+  return FILE_ICON_PATHS[type ?? 'doc'] ?? FILE_ICON_PATHS.doc;
+}
 
 const props = defineProps<{
   nodes: BranchNode[];
@@ -226,10 +236,9 @@ function onDropEnd() {
 
           <span v-else-if="node.kind === 'more'" class="tree-branch__icon tree-branch__icon--more" aria-hidden="true"></span>
 
-          <span v-else-if="node.kind === 'file'" class="tree-branch__icon tree-branch__icon--file" aria-hidden="true">
+          <span v-else-if="node.kind === 'file'" class="tree-branch__icon tree-branch__icon--file" :title="TYPE_TITLES[node.pageType ?? 'doc'] ?? ''" aria-hidden="true">
             <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-              <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/>
-              <path d="M14 2v6h6"/>
+              <path v-for="(d, index) in fileIconPaths(node.pageType)" :key="index" :d="d" />
             </svg>
           </span>
 
@@ -243,11 +252,6 @@ function onDropEnd() {
             class="tree-branch__label"
             :class="{ 'tree-branch__label--more': node.kind === 'more' }"
           >{{ node.label }}</span>
-          <span
-            v-if="node.pageId && node.pageType && node.pageType !== 'doc'"
-            class="tree-branch__type"
-            :title="TYPE_LABELS[node.pageType] ?? ''"
-          >{{ TYPE_SHORT[node.pageType] ?? '' }}</span>
           <span
             v-if="node.pageId && node.collabMode === 'collab'"
             class="tree-branch__badge"
@@ -495,16 +499,6 @@ function onDropEnd() {
   flex-shrink: 0;
   opacity: 0.5;
   color: var(--iwiki-muted-fg);
-}
-.tree-branch__type {
-  flex: 0 0 auto;
-  margin-left: .25rem;
-  padding: 0 .2rem;
-  border: 1px solid var(--iwiki-border-subtle);
-  border-radius: 3px;
-  color: var(--iwiki-muted-fg);
-  font-size: .6rem;
-  line-height: 1.4;
 }
 .tree-branch__badge {
   flex-shrink: 0;
