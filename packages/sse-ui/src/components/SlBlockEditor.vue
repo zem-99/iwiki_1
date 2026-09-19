@@ -375,7 +375,11 @@ const headingLabel = computed(() => {
       <button type="button" @click="tableOp('toggleHeaderRow')">表头行</button>
       <button type="button" class="sl-block__tablebar-danger" @click="tableOp('deleteTable')">删除表格</button>
     </div>
-    <EditorContent :editor="editor" class="sl-block__canvas" @keydown="onKeydown" />
+    <div class="sl-block__canvas" @keydown="onKeydown">
+      <div class="sl-block__paper">
+        <EditorContent :editor="editor" class="sl-block__content" />
+      </div>
+    </div>
   </div>
 </template>
 
@@ -391,7 +395,25 @@ const headingLabel = computed(() => {
 .sl-block__mark--italic { font-style: italic; }
 .sl-block__mark--strike { text-decoration: line-through; }
 .sl-block__fullscreen { margin-left: auto; }
-.sl-block__canvas { flex: 1; min-height: 0; overflow: auto; padding: 1.5rem clamp(1rem, 7vw, 6rem) 5rem; }
+.sl-block__canvas {
+  flex: 1; min-height: 0; overflow: auto;
+  /* 灰底 + 居中的白色纸张：左右空白才读得出是「页边距」，而不是莫名的缩进 */
+  padding: 1.5rem 1rem 3rem;
+  background: #f1f3f5;
+}
+/* 纸张：宽度固定、四周留出正常的页边距 */
+.sl-block__canvas :deep(.sl-block__paper),
+.sl-block__paper {
+  box-sizing: border-box;
+  width: min(100%, 820px);
+  min-height: calc(100% - 1rem);
+  margin: 0 auto;
+  padding: 2.5rem clamp(1.25rem, 4vw, 3.25rem) 4rem;
+  background: #fff;
+  border: 1px solid #e6e8eb;
+  border-radius: 4px;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 6%);
+}
 /* ProseMirror 节点由 Tiptap 在运行时创建，拿不到 scoped 属性，
    必须用 :deep 才能盖掉全局 :focus-visible 的焦点描边（否则整个编辑区会被套一圈蓝框） */
 .sl-block__canvas :deep(.ProseMirror) { outline: none; }
@@ -411,7 +433,7 @@ const headingLabel = computed(() => {
 .sl-block__content :deep(.selectedCell) { outline: none; }
 .sl-block__content :deep(.selectedCell)::after { border: 0; }
 .sl-block__content :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
-.sl-block__content { max-width: 860px; min-height: 100%; margin: 0 auto; outline: none; color: #1f2937; line-height: 1.75; }
+.sl-block__content { min-height: 60vh; outline: none; color: #1f2937; line-height: 1.75; }
 .sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
 .sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
 .sl-block__content :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }

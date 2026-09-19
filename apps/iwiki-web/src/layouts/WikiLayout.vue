@@ -11,10 +11,13 @@ import AiChatPanel from '@/components/AiChatPanel.vue';
 import OnboardingGuide from '@/components/OnboardingGuide.vue';
 import PageCreateMenu from '@/components/PageCreateMenu.vue';
 import { useOnboardingStore } from '@/stores/onboarding';
+import { useBuildWatcher } from '@/composables/useBuildWatcher';
 
 const route = useRoute();
 const ui = useWikiUiStore();
 const onboarding = useOnboardingStore();
+/** 部署了新版本时提示刷新，避免用户一直跑着旧代码以为改动没生效 */
+const { outdated: buildOutdated, reload: reloadBuild } = useBuildWatcher();
 const showOnboardingAi = computed(
   () => onboarding.open && onboarding.step === 4 && !ui.aiFloating
 );
@@ -80,6 +83,11 @@ const showMobileTabBar = computed(
       </div>
     </div>
 
+    <div v-if="buildOutdated" class="iwiki-build-banner" role="status">
+      iWiki 已更新到新版本
+      <button type="button" @click="reloadBuild">立即刷新</button>
+    </div>
+
     <AiChatPanel v-if="ui.aiFloating || showOnboardingAi" placement="float" />
     <MobileTabBar v-if="showMobileTabBar" />
     <OnboardingGuide />
@@ -91,6 +99,33 @@ const showMobileTabBar = computed(
 .iwiki-app {
   min-height: 100vh;
   background: var(--iwiki-bg);
+}
+.iwiki-build-banner {
+  position: fixed;
+  left: 50%;
+  bottom: 1.25rem;
+  transform: translateX(-50%);
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  padding: .5rem .9rem;
+  border: 1px solid var(--iwiki-border);
+  border-radius: 999px;
+  background: var(--iwiki-card);
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+  font-size: .8rem;
+  color: var(--iwiki-fg);
+}
+.iwiki-build-banner button {
+  padding: .2rem .6rem;
+  border: 1px solid var(--iwiki-primary);
+  border-radius: 999px;
+  background: var(--iwiki-primary);
+  color: #fff;
+  font: inherit;
+  font-size: .75rem;
+  cursor: pointer;
 }
 .iwiki-shell {
   display: flex;
