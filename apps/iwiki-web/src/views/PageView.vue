@@ -27,6 +27,7 @@ import DiagramViewer from '@/components/DiagramViewer.vue';
 import TableViewer from '@/components/TableViewer.vue';
 import SlidesViewer from '@/components/SlidesViewer.vue';
 import ResumeViewer from '@/components/ResumeViewer.vue';
+import { SlDocViewer } from '@sse/ui';
 import PageTypeBadge from '@/components/PageTypeBadge.vue';
 import PageExportMenu from '@/components/PageExportMenu.vue';
 import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
@@ -550,6 +551,14 @@ function gotoHeading(event: MouseEvent, id: string) {
   window.history.replaceState(window.history.state, '', next);
 }
 
+/** 富文档若保存了结构化正文，阅读端直接渲染它，不再走 Markdown 往返 */
+const hasStructuredDoc = computed(() => {
+  const type = page.value?.pageType ?? 'doc';
+  if (type !== 'doc') return false;
+  const doc = page.value?.pageConfig?.doc as { content?: unknown } | undefined;
+  return Array.isArray(doc?.content);
+});
+
 /** 富文档/Markdown 才有 Markdown 源可直接导出；结构化类型走纯文本投影 */
 const isMarkdownPage = computed(() => {
   const type = page.value?.pageType ?? 'doc';
@@ -955,6 +964,8 @@ function formatReadTime(readAt: string): string {
             <strong>PPT 文档</strong>
             <p>该文档使用独立结构化编辑器，阅读投影将在对应编辑器完成后启用。</p>
           </div>
+          <!-- 有结构化正文时用编辑器同一份 JSON 渲染，保证「发布所见 = 编辑所见」 -->
+          <SlDocViewer v-else-if="hasStructuredDoc" :doc="page.pageConfig!.doc as Record<string, unknown>" />
           <SlMarkdownView v-else :content="displayContent" @navigate="onMarkdownNavigate" />
 
           <!-- 术语提示：挂在正文容器内部，指针移入提示时不会触发容器的 mouseleave -->
