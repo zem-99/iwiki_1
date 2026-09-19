@@ -97,7 +97,22 @@ export type WikiConflictItem = {
   theirsContent: string[];
 };
 
+export type TrashedPage = {
+  id: string;
+  title: string;
+  spaceId: string;
+  spaceName: string;
+  deletedAt: string;
+  parentId: string | null;
+  canRestore: boolean;
+};
+
 export type TeamRole = 'owner' | 'admin' | 'member';
+
+export type OnboardingSettings = {
+  onboardingCompleted: boolean;
+  onboardingStep: number;
+};
 /** open=免审批直接加入；approval=需管理员审批；closed=仅管理员添加 */
 export type TeamJoinMode = 'open' | 'approval' | 'closed';
 export type WikiTeam = {
@@ -219,8 +234,21 @@ export const api = {
         avatarUrl?: string;
         oauthId?: string;
         isPlatformAdmin?: boolean;
+        onboardingCompleted?: boolean;
+        onboardingStep?: number;
       };
     }>('/auth/me');
+  },
+
+  getMeSettings() {
+    return request<{ settings: OnboardingSettings }>('/auth/me/settings');
+  },
+
+  updateMeSettings(patch: Partial<OnboardingSettings>) {
+    return request<{ settings: OnboardingSettings }>('/auth/me/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
   },
 
   listUsers() {
@@ -279,6 +307,37 @@ export const api = {
     }>(`/pages/${encodeURIComponent(pageId)}/path`);
   },
 
+  getPageHistory(pageId: string, limit = 50) {
+    return request<{
+      currentRevNo: number;
+      currentContent: string;
+      scope: 'markdown-content';
+      rollbackUnavailableReason: string | null;
+      revisions: {
+        revNo: number;
+        editorId: string;
+        editor: string;
+        createdAt: string;
+        isSnapshot: boolean;
+      }[];
+    }>(`/pages/${encodeURIComponent(pageId)}/history?limit=${encodeURIComponent(String(limit))}`);
+  },
+
+  /** 读取历史版本完整正文（预览 / diff 用） */
+  getRevisionContent(pageId: string, revNo: number) {
+    return request<{ revNo: number; content: string }>(
+      `/pages/${encodeURIComponent(pageId)}/history/${encodeURIComponent(String(revNo))}/content`
+    );
+  },
+
+  /** 回滚到指定版本（服务端以追加新版本方式落库，历史不丢失） */
+  rollbackPage(pageId: string, revNo: number, expectedRevNo: number) {
+    return request<{ ok: boolean; newRevNo: number; page: import('@/stores/wiki').WikiPage }>(`/pages/${encodeURIComponent(pageId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ revNo, expectedRevNo }),
+    });
+  },
+
   getPageMeta(pageId: string) {
     return request<{
       page: {
@@ -322,6 +381,11 @@ export const api = {
       pages: import('@/stores/wiki').WikiPage[];
       authors: { id: string; name: string }[];
     }>(`/pages/search${qs ? `?${qs}` : ''}`);
+  },
+
+  /** 当前用户创建的全部可见文档，不依赖目录懒加载 */
+  getMyDocuments() {
+    return request<{ pages: import('@/stores/wiki').WikiPage[] }>('/pages/mine');
   },
 
   getHotPages() {
@@ -678,7 +742,7 @@ export const api = {
 
   createTeamTemplate(
     teamId: string,
-    body: { name: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' }
+    body: { name: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' | 'block' }
   ) {
     return request<{ template: import('@/stores/wiki').DocumentTemplate }>(
       `/teams/${encodeURIComponent(teamId)}/templates`,
@@ -689,7 +753,7 @@ export const api = {
   updateTeamTemplate(
     teamId: string,
     templateId: string,
-    body: { name?: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' }
+    body: { name?: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' | 'block' }
   ) {
     return request<{ template: import('@/stores/wiki').DocumentTemplate }>(
       `/teams/${encodeURIComponent(teamId)}/templates/${encodeURIComponent(templateId)}`,
@@ -793,8 +857,10 @@ export const api = {
     allowedUserIds?: string[];
     editorUserIds?: string[];
     content?: string;
-    editorMode?: 'rich' | 'markdown';
+    editorMode?: 'rich' | 'markdown' | 'block';
     collabMode?: 'collab' | 'normal';
+    pageType?: import('@/stores/wiki').PageType;
+    pageConfig?: Record<string, unknown>;
   }) {
     return request<{ page: import('@/stores/wiki').WikiPage }>('/pages', {
       method: 'POST',
@@ -809,7 +875,7 @@ export const api = {
       content?: string;
       visibility?: string;
       allowedUserIds?: string[];
-      editorMode?: 'rich' | 'markdown';
+      editorMode?: 'rich' | 'markdown' | 'block';
     }
   ) {
     return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}`, {
@@ -844,6 +910,17 @@ export const api = {
     }>(`/pages/${pageId}`, { method: 'DELETE' });
   },
 
+  getTrashedPages() {
+    return request<{ pages: TrashedPage[] }>('/pages/trash');
+  },
+
+  restorePage(pageId: string) {
+    return request<{ page: import('@/stores/wiki').WikiPage; restoredIds: string[] }>(
+      `/pages/${encodeURIComponent(pageId)}/restore`,
+      { method: 'POST' }
+    );
+  },
+
   publishPageToSpace(
     pageId: string,
     body: {
@@ -870,6 +947,9 @@ export const api = {
       visibility: string;
       allowedUserIds: string[];
       allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
+      pageType?: import('@/stores/wiki').PageType;
+      pageConfig?: Record<string, unknown>;
+      baseRevNo?: number;
     }
   ) {
     return request<{ ok: boolean; updatedAt: string }>(`/pages/${pageId}/draft`, {
@@ -885,6 +965,9 @@ export const api = {
   publishDraft(
     pageId: string,
     body: {
+      pageType?: import('@/stores/wiki').PageType;
+      pageConfig?: Record<string, unknown>;
+      baseRevNo?: number;
       title: string;
       content: string;
       visibility: string;
@@ -907,6 +990,8 @@ export const api = {
         latestRevNo: number;
         baseRevNo: number;
         content: string;
+        pageType: import('@/stores/wiki').PageType;
+        pageConfig: Record<string, unknown>;
         lock: { locked: boolean; lockedByMe: boolean; lockedByUserId?: string };
       };
     }>(`/wiki/page/${pageId}`);
@@ -921,7 +1006,9 @@ export const api = {
     allowedUserIds?: string[];
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     editorUserIds?: string[];
-    editorMode?: 'rich' | 'markdown';
+    editorMode?: 'rich' | 'markdown' | 'block';
+    pageType?: import('@/stores/wiki').PageType;
+    pageConfig?: Record<string, unknown>;
   }) {
     const { ok, status, body: data } = await wikiCollabFetch<{
       code: number;
@@ -931,7 +1018,7 @@ export const api = {
       data?: { mergedDraft: string; conflictList: WikiConflictItem[] };
     }>(`/wiki/page/${pageId}/save`, { method: 'POST', body: JSON.stringify(body) });
 
-    if (status === 409) {
+    if (status === 409 && data.data) {
       return { conflict: true as const, ...data };
     }
     if (!ok) {

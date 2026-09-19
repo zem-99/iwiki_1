@@ -711,9 +711,9 @@ export function useAdminSettings() {
     const { page, childCount } = pageLookup.value;
     const hint =
       childCount > 0
-        ? `将同时删除 ${childCount} 篇子文档。`
+        ? `将同时移入 ${childCount} 篇子文档。`
         : '';
-    if (!confirm(`确定删除文档「${page.title}」（${id}）？${hint}`)) return;
+    if (!confirm(`确定将文档「${page.title}」（${id}）移入回收站？${hint}可在个人主页的「回收站」中恢复。`)) return;
 
     pageDeleteLoading.value = true;
     error.value = null;

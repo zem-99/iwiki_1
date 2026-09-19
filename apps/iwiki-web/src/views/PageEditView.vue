@@ -1,11 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter, onBeforeRouteLeave } from 'vue-router';
+import { useWikiUiStore } from '@/stores/wiki-ui';
 import { usePageEditor } from '@/composables/wiki/usePageEditor';
-import type { DocumentTemplate } from '@/stores/wiki';
+import type { DocumentTemplate, PageType } from '@/stores/wiki';
+import PageTypePicker from '@/components/PageTypePicker.vue';
+import CanvasEditor from '@/components/CanvasEditor.vue';
+import DiagramEditor from '@/components/DiagramEditor.vue';
+import TableEditor from '@/components/TableEditor.vue';
 import { api } from '@/services/api';
 import { removeLocalDraft } from '@/services/local-draft';
-import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlSpinner } from '@sse/ui';
+import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlBlockEditor, SlSpinner } from '@sse/ui';
 import UserMultiSelect from '@/components/UserMultiSelect.vue';
 import TeamAccessSelect from '@/components/TeamAccessSelect.vue';
 import CollabPresence from '@/components/CollabPresence.vue';
@@ -13,6 +18,7 @@ import CollabCursors from '@/components/CollabCursors.vue';
 import CollabCursorsContentEditable from '@/components/CollabCursorsContentEditable.vue';
 
 const router = useRouter();
+const ui = useWikiUiStore();
 
 const {
   page,
@@ -34,6 +40,9 @@ const {
   wiki,
   editorMode,
   collabMode,
+  pageType,
+  pageConfig,
+  baseRevNo,
   title,
   content,
   visibility,
@@ -68,17 +77,24 @@ interface RichEditorApi {
 }
 const richEditorRef = ref<RichEditorApi | null>(null);
 
+/** 块级编辑器实例：暴露与 SlMarkdownEditor 相同的光标 API，供协同光标复用 */
+const blockEditorRef = ref<RichEditorApi | null>(null);
+
 function getCollabTextarea(): HTMLTextAreaElement | null {
   const el = splitEditorRef.value?.getTextarea?.();
   return el instanceof HTMLTextAreaElement ? el : null;
 }
 
 function getRichEditorElement(): HTMLElement | null {
-  return richEditorRef.value?.getEditorElement?.() ?? null;
+  return richEditorRef.value?.getEditorElement?.() ?? blockEditorRef.value?.getEditorElement?.() ?? null;
 }
 
 function getRichCaretRect(offset: number): DOMRect | null {
-  return richEditorRef.value?.getMarkdownCaretRect?.(offset) ?? null;
+  return (
+    richEditorRef.value?.getMarkdownCaretRect?.(offset) ??
+    blockEditorRef.value?.getMarkdownCaretRect?.(offset) ??
+    null
+  );
 }
 
 /** 本地选择变化 → 广播自己的光标位置（Markdown 源码 / 富文本各自换算为 markdown 偏移） */
@@ -91,6 +107,12 @@ function onSelectionChange() {
   const rich = richEditorRef.value;
   if (rich?.isFocused?.()) {
     const sel = rich.getSelectionMarkdownOffsets?.();
+    if (sel) setLocalCursor(sel.anchor, sel.head);
+    return;
+  }
+  const block = blockEditorRef.value;
+  if (block?.isFocused?.()) {
+    const sel = block.getSelectionMarkdownOffsets?.();
     if (sel) setLocalCursor(sel.anchor, sel.head);
   }
 }
@@ -134,7 +156,8 @@ async function saveDraft() {
       content.value,
       visibility.value,
       viewerMembers.value.map((u) => u.id),
-      pageTeams.value.map((t) => ({ teamId: t.teamId, role: t.role }))
+      pageTeams.value.map((t) => ({ teamId: t.teamId, role: t.role })),
+      { pageType: pageType.value, pageConfig: pageConfig.value, baseRevNo: baseRevNo.value }
     );
     draftSavedAt.value = new Date().toISOString();
     hasDraft.value = true;
@@ -150,7 +173,7 @@ async function saveDraft() {
 async function deletePage() {
   if (!page.value) return;
   const name = page.value.title || '未命名文档';
-  if (!window.confirm(`确认删除「${name}」？删除后不可恢复。`)) return;
+  if (!window.confirm(`确认将「${name}」及其子文档移入回收站？可在个人主页的「回收站」中恢复。`)) return;
   deleting.value = true;
   try {
     const spId = spaceId.value || page.value.spaceId;
@@ -166,7 +189,8 @@ async function deletePage() {
 /** 新建文档但未输入实质内容就离开时，自动清理；有内容则保留草稿 */
 async function discardEmptyPage() {
   if (!isNew.value) return false;
-  const hasContent = (content.value || '').trim() !== '';
+  const hasContent = (content.value || '').trim() !== '' ||
+    !['doc', 'md'].includes(pageType.value) || Object.keys(pageConfig.value).length > 0;
   const titleChanged = (title.value || '').trim() !== '' &&
     title.value.trim() !== '未命名文档' &&
     title.value.trim() !== '未命名页面';
@@ -298,22 +322,26 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <SlButton variant="secondary" size="sm" @click="openPermModal">
           权限 · {{ wiki.visibilityLabel(visibility) }}
         </SlButton>
+        <SlButton variant="secondary" size="sm" @click="ui.aiExpanded = true">
+          打开 AI 问答
+        </SlButton>
         <SlButton variant="secondary" size="sm" :loading="savingDraft" @click="saveDraft">暂存</SlButton>
         <SlButton size="sm" @click="publish">发布</SlButton>
-        <SlButton
-          v-if="isDraftNew"
-          variant="danger"
-          size="sm"
-          @click="onDiscardNewDraft"
-        >
-          删除草稿
-        </SlButton>
-        <SlButton v-else-if="!isNew" variant="danger" size="sm" :loading="deleting" @click="deletePage">删除</SlButton>
+        <details class="doc-edit__more">
+          <summary>⋯ 更多</summary>
+          <div class="doc-edit__more-menu">
+            <button v-if="isDraftNew" type="button" @click="onDiscardNewDraft">删除草稿</button>
+            <button v-else-if="!isNew" type="button" class="doc-edit__more-danger" :disabled="deleting" @click="deletePage">
+              {{ deleting ? '删除中…' : '删除文档' }}
+            </button>
+          </div>
+        </details>
       </div>
     </header>
 
     <div class="doc-edit__paper">
       <div class="doc-edit__paper-head">
+        <PageTypePicker v-if="isDraftNew" v-model="pageType" />
         <input
           v-model="title"
           class="doc-edit__title"
@@ -321,63 +349,41 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           autofocus
         />
 
-        <section v-if="isNew" class="doc-edit__templates">
-          <p class="doc-edit__templates-label">平台模板</p>
-          <div class="doc-edit__templates-list">
-            <button
-              v-for="t in wiki.templates"
-              :key="t.id"
-              type="button"
-              class="doc-edit__templates-item"
-              @click="content = t.content"
-            >
-              <div class="doc-edit__templates-info">
-                <div class="doc-edit__templates-name">{{ t.name }}</div>
-                <div class="doc-edit__templates-desc">{{ t.desc }}</div>
-              </div>
-            </button>
-          </div>
-
-          <template v-if="teamTemplatesEnabled && space && !space.isPersonal && space.teamId">
-            <div class="doc-edit__templates-team-head">
-              <p class="doc-edit__templates-label doc-edit__templates-label--team">团队模板</p>
-              <button type="button" class="doc-edit__templates-manage" @click="openTeamTemplateLibrary">
-                打开模板库 →
-              </button>
-            </div>
-            <p v-if="teamTemplatesLoading" class="doc-edit__templates-hint">正在加载团队模板…</p>
-            <div v-else-if="compatibleTeamTemplates.length" class="doc-edit__templates-list">
-              <button
-                v-for="t in compatibleTeamTemplates"
-                :key="t.id"
-                type="button"
-                class="doc-edit__templates-item doc-edit__templates-item--team"
-                @click="applyTeamTemplate(t)"
-              >
-                <div class="doc-edit__templates-info">
-                  <div class="doc-edit__templates-name">{{ t.name }}</div>
-                  <div class="doc-edit__templates-desc">{{ t.description || '团队自定义模板' }}</div>
-                </div>
-              </button>
-            </div>
-            <p v-else-if="teamTemplates.length" class="doc-edit__templates-hint">
-              当前{{ editorMode === 'markdown' ? ' Markdown ' : '富文本' }}文档没有匹配的团队模板。
-            </p>
-            <p v-else class="doc-edit__templates-hint">团队暂未配置自定义模板。</p>
-          </template>
-        </section>
       </div>
 
       <div class="doc-edit__editor">
         <template v-if="ready">
           <SlMarkdownSplitEditor
-            v-if="editorMode === 'markdown'"
+            v-if="pageType === 'md' || (pageType === 'doc' && editorMode === 'markdown')"
             ref="splitEditorRef"
             v-model="content"
             :upload-image="uploadImage"
             :upload-file="uploadFile"
             placeholder="输入 Markdown… 支持 # 标题、表格、```mermaid 流程图"
           />
+          <!-- 灰度：新建富文档与 editorMode=block 的文档使用块级编辑器 -->
+          <SlBlockEditor
+            v-else-if="pageType === 'doc' && (editorMode === 'block' || isNew)"
+            ref="blockEditorRef"
+            v-model="content"
+            placeholder="开始输入，或粘贴 Markdown…"
+          />
+          <!-- 存量富文档 fallback：继续使用旧编辑器，避免一次性切换 -->
+          <SlMarkdownEditor
+            v-else-if="pageType === 'doc'"
+            ref="richEditorRef"
+            v-model="content"
+            :upload-image="uploadImage"
+            :upload-file="uploadFile"
+            placeholder="开始输入，或粘贴 Markdown…"
+          />
+          <CanvasEditor v-else-if="pageType === 'canvas'" v-model="pageConfig" />
+          <DiagramEditor v-else-if="pageType === 'diagram'" v-model="pageConfig" />
+          <TableEditor v-else-if="pageType === 'table'" v-model="pageConfig" v-model:content="content" />
+          <div v-else-if="pageType === 'slides'" class="doc-edit__type-placeholder">
+            <strong>PPT 编辑器</strong>
+            <p>该类型使用独立结构化编辑器，当前正文保持只读兼容，不会被误写成 Markdown。</p>
+          </div>
           <SlMarkdownEditor
             v-else
             ref="richEditorRef"
@@ -579,6 +585,47 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
   box-shadow: 0 0 0 2px var(--sl-color-primary-20);
 }
 
+.doc-edit__more {
+  position: relative;
+}
+
+.doc-edit__more summary {
+  list-style: none;
+  cursor: pointer;
+  padding: 0.4rem 0.55rem;
+  border: 1px solid var(--sl-color-gray-300);
+  border-radius: 4px;
+  color: var(--sl-color-text-secondary);
+  font-size: 0.8125rem;
+}
+
+.doc-edit__more summary::-webkit-details-marker { display: none; }
+.doc-edit__more-menu {
+  position: absolute;
+  z-index: 10;
+  right: 0;
+  top: calc(100% + 0.35rem);
+  min-width: 8rem;
+  padding: 0.25rem;
+  border: 1px solid var(--sl-color-gray-200);
+  border-radius: 6px;
+  background: var(--sl-color-bg);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
+}
+.doc-edit__more-menu button {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  padding: 0.45rem 0.55rem;
+  text-align: left;
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
+}
+.doc-edit__more-menu button:hover { background: var(--sl-color-gray-100); }
+.doc-edit__more-danger { color: var(--sl-color-red-700); }
+
 .doc-edit__templates {
   margin-top: 16px;
 }
@@ -675,6 +722,19 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
   min-height: 0;
   min-width: 0;
 }
+
+.doc-edit__type-placeholder {
+  display: grid;
+  place-content: center;
+  gap: .5rem;
+  flex: 1;
+  min-height: 18rem;
+  padding: 2rem;
+  text-align: center;
+  color: var(--sl-color-text-secondary);
+}
+.doc-edit__type-placeholder strong { color: var(--sl-color-text); }
+.doc-edit__type-placeholder p { max-width: 32rem; margin: 0; font-size: .8125rem; line-height: 1.6; }
 
 .doc-edit__editor-loading {
   flex: 1;

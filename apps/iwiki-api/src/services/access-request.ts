@@ -29,7 +29,7 @@ export function getAccessRequestRow(requestId: string): AccessRequestRow | undef
 }
 
 export function mapAccessRequestDetail(row: AccessRequestRow) {
-  const pageRow = db.prepare('SELECT * FROM pages WHERE id = ?').get(row.page_id) as
+  const pageRow = db.prepare('SELECT * FROM pages WHERE id = ? AND deleted_at IS NULL').get(row.page_id) as
     | Parameters<typeof mapPage>[0]
     | undefined;
   const page = pageRow ? mapPage(pageRow) : null;
@@ -64,7 +64,9 @@ export function mapAccessRequestDetail(row: AccessRequestRow) {
 export function getUserPendingRequestPageIds(userId: string): string[] {
   const rows = db
     .prepare(
-      'SELECT page_id FROM access_requests WHERE user_id = ? AND status = ?'
+      `SELECT ar.page_id FROM access_requests ar
+       JOIN pages p ON p.id = ar.page_id AND p.deleted_at IS NULL
+       WHERE ar.user_id = ? AND ar.status = ?`
     )
     .all(userId, 'pending') as { page_id: string }[];
   return rows.map((r) => r.page_id);
@@ -75,6 +77,9 @@ export function applyAccessRequestDecision(
   request: AccessRequestRow,
   action: 'approve' | 'reject'
 ): AccessRequestRow {
+  if (!db.prepare('SELECT 1 FROM pages WHERE id = ? AND deleted_at IS NULL').get(request.page_id)) {
+    throw new Error('页面不存在');
+  }
   const status = action === 'approve' ? 'approved' : 'rejected';
   db.prepare('UPDATE access_requests SET status = ? WHERE id = ?').run(status, request.id);
   if (action === 'approve') {

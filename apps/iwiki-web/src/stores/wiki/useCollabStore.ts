@@ -23,9 +23,10 @@ export const useCollabStore = defineStore('collab', () => {
     content: string,
     visibility: PageVisibility,
     allowedUserIds: string[],
-    allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[]
+    allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[],
+    structured?: { pageType?: import('@/stores/wiki').PageType; pageConfig?: Record<string, unknown>; baseRevNo?: number }
   ) {
-    return api.saveDraft(pageId, { title, content, visibility, allowedUserIds, allowedTeams });
+    return api.saveDraft(pageId, { title, content, visibility, allowedUserIds, allowedTeams, ...structured });
   }
 
   async function loadDraft(pageId: string) {
@@ -73,6 +74,8 @@ export const useCollabStore = defineStore('collab', () => {
       allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
       editorUserIds?: string[];
       editorMode?: EditorMode;
+      pageType?: import('@/stores/wiki').PageType;
+      pageConfig?: Record<string, unknown>;
     }
   ) {
     const result = await api.saveWikiPage(pageId, {
@@ -84,6 +87,8 @@ export const useCollabStore = defineStore('collab', () => {
       allowedTeams: meta?.allowedTeams,
       editorUserIds: meta?.editorUserIds,
       editorMode: meta?.editorMode,
+      pageType: meta?.pageType,
+      pageConfig: meta?.pageConfig,
     });
     if (result.conflict) {
       return {

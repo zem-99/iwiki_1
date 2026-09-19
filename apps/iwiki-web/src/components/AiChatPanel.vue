@@ -1119,6 +1119,7 @@ onUnmounted(() => {
     type="button"
     class="ai-pin"
     aria-label="打开 AI 问答"
+    data-onboarding-target="ai-float"
     title="AI 问答（⌘/Ctrl+J）· 双击切换图钉/悬浮"
     @click="toggleFloat"
     @dblclick="ui.setAiPinned(false)"

@@ -59,6 +59,9 @@ let emitTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressEmptyOverwriteUntil = 0;
 /** 是否曾把非空正文渲染进 DOM —— 用于区分「正文尚未到达的空 DOM」与「用户主动清空的 DOM」 */
 let renderedNonEmptyOnce = false;
+const composing = ref(false);
+const dirtyDuringComposition = ref(false);
+let queuedExternal: string | null = null;
 
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -324,8 +327,31 @@ function placeCaretAtEnd(root: HTMLElement) {
   sel.addRange(range);
 }
 
+function onCompositionStart() {
+  composing.value = true;
+  dirtyDuringComposition.value = false;
+  queuedExternal = null;
+}
+
+function onCompositionEnd() {
+  composing.value = false;
+  void nextTick(() => {
+    if (dirtyDuringComposition.value) {
+      tryConvertInlineMarkers();
+      emitFromDom(true);
+    }
+    const queued = queuedExternal;
+    queuedExternal = null;
+    if (queued !== null && queued !== currentMarkdown()) setDomFromMarkdown(queued);
+  });
+}
+
 function onInput() {
   if (syncingDom) return;
+  if (composing.value) {
+    dirtyDuringComposition.value = true;
+    return;
+  }
   tryConvertInlineMarkers();
   emitFromDom(false);
 }
@@ -996,6 +1022,10 @@ watch(
     if (!el) return;
 
     if (normalizeMd(next) === normalizeMd(currentMarkdown())) return;
+    if (composing.value) {
+      queuedExternal = next;
+      return;
+    }
 
     // 外部空串不要冲掉编辑器里已有正文（无标题/异步加载时常见）
     if (
@@ -1147,6 +1177,8 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
         :data-placeholder="placeholder || '开始输入…'"
         spellcheck="false"
         @input="onInput"
+        @compositionstart="onCompositionStart"
+        @compositionend="onCompositionEnd"
         @paste="onPaste"
         @click="onEditorClick"
         @keydown="onKeydown"

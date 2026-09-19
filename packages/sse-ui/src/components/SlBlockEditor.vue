@@ -1,0 +1,355 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue';
+import { EditorContent, useEditor } from '@tiptap/vue-3';
+import type { EditorEvents } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import Link from '@tiptap/extension-link';
+import Placeholder from '@tiptap/extension-placeholder';
+import { Table } from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableCell from '@tiptap/extension-table-cell';
+import TableHeader from '@tiptap/extension-table-header';
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
+import { common, createLowlight } from 'lowlight';
+import {
+  defaultTableMarkdown,
+  editableHtmlToMarkdown,
+  markdownToEditableHtml,
+} from '../markdown/md-html';
+
+const props = withDefaults(
+  defineProps<{
+    modelValue?: string;
+    placeholder?: string;
+    uploadImage?: (file: File, onProgress?: (percent: number) => void) => Promise<{ url: string; alt?: string }>;
+  }>(),
+  { modelValue: '', placeholder: '开始输入，或粘贴 Markdown…' }
+);
+
+const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+const lowlight = createLowlight(common);
+const root = ref<HTMLElement | null>(null);
+const composing = ref(false);
+const dirtyDuringComposition = ref(false);
+const pendingExternal = ref<string | null>(null);
+const applyingExternal = ref(false);
+const toolbar = ref<HTMLElement | null>(null);
+const bubbleVisible = ref(false);
+const bubbleStyle = ref<Record<string, string>>({});
+const inTable = ref(false);
+const fullscreen = ref(false);
+const language = ref('plaintext');
+
+function markdownToHtml(value: string) {
+  return markdownToEditableHtml(value || '');
+}
+
+function htmlToMarkdown() {
+  const host = document.createElement('div');
+  host.innerHTML = editor.value?.getHTML() ?? '';
+  return editableHtmlToMarkdown(host);
+}
+
+const editor = useEditor({
+  content: markdownToHtml(props.modelValue),
+  extensions: [
+    StarterKit.configure({ codeBlock: false }),
+    Link.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
+    Placeholder.configure({ placeholder: props.placeholder }),
+    Table.configure({ resizable: true }),
+    TableRow,
+    TableHeader,
+    TableCell,
+    CodeBlockLowlight.configure({ lowlight, defaultLanguage: 'plaintext' }),
+  ],
+  editorProps: {
+    attributes: {
+      class: 'sl-block__content',
+      spellcheck: 'false',
+      role: 'textbox',
+      'aria-multiline': 'true',
+    },
+    handlePaste(view, event) {
+      const text = event.clipboardData?.getData('text/plain') ?? '';
+      if (!text || (!text.includes('\n') && !/^\s*#{1,6}\s/.test(text))) return false;
+      event.preventDefault();
+      view.dispatch(view.state.tr.insertText(text));
+      return true;
+    },
+  },
+  onUpdate({ editor: instance }: EditorEvents['update']) {
+    if (applyingExternal.value) return;
+    if (composing.value) {
+      dirtyDuringComposition.value = true;
+      return;
+    }
+    emit('update:modelValue', htmlToMarkdown());
+    updateBubble();
+  },
+  onSelectionUpdate: updateBubble,
+});
+
+function updateBubble() {
+  const instance = editor.value;
+  inTable.value = Boolean(instance?.isActive('table'));
+  if (!instance || instance.isDestroyed || !root.value?.querySelector('.ProseMirror') || instance.state.selection.empty || composing.value) {
+    bubbleVisible.value = false;
+    return;
+  }
+  const { from, to } = instance.state.selection;
+  if (to <= from || !root.value) {
+    bubbleVisible.value = false;
+    return;
+  }
+  const start = instance.view.coordsAtPos(from);
+  const end = instance.view.coordsAtPos(to);
+  const host = root.value.getBoundingClientRect();
+  bubbleStyle.value = {
+    left: `${Math.max(8, (start.left + end.right) / 2 - host.left - 120)}px`,
+    top: `${Math.max(4, start.top - host.top - 42)}px`,
+  };
+  bubbleVisible.value = true;
+}
+
+function emitCommitted() {
+  if (!editor.value) return;
+  dirtyDuringComposition.value = false;
+  emit('update:modelValue', htmlToMarkdown());
+  updateBubble();
+}
+
+function onCompositionStart() {
+  composing.value = true;
+  dirtyDuringComposition.value = false;
+  pendingExternal.value = null;
+  bubbleVisible.value = false;
+}
+
+function onCompositionEnd() {
+  composing.value = false;
+  void nextTick(() => {
+    if (dirtyDuringComposition.value) emitCommitted();
+    const queued = pendingExternal.value;
+    pendingExternal.value = null;
+    if (queued !== null && queued !== htmlToMarkdown()) applyExternal(queued);
+  });
+}
+
+function applyExternal(value: string) {
+  const instance = editor.value;
+  if (!instance || value === htmlToMarkdown()) return;
+  if (composing.value) {
+    pendingExternal.value = value;
+    return;
+  }
+  applyingExternal.value = true;
+  try {
+    instance.commands.setContent(markdownToHtml(value), { emitUpdate: false });
+  } finally {
+    applyingExternal.value = false;
+  }
+}
+
+watch(
+  () => props.modelValue,
+  (value) => {
+    const nextValue = value ?? '';
+    if (nextValue === htmlToMarkdown()) return;
+    applyExternal(nextValue);
+  }
+);
+
+function run(command: () => boolean) {
+  editor.value?.chain().focus();
+  command();
+  emitCommitted();
+}
+
+function setHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6) {
+  if (level === 0) run(() => editor.value?.chain().focus().setParagraph().run() ?? false);
+  else run(() => editor.value?.chain().focus().toggleHeading({ level: level as 1 | 2 | 3 | 4 | 5 | 6 }).run() ?? false);
+}
+
+function insertCode() {
+  const instance = editor.value;
+  if (!instance) return;
+  const lang = language.value === 'plaintext' ? '' : language.value;
+  run(() => {
+    const chain = instance.chain().focus();
+    // 空段落直接转换为代码块；非空段落在光标处插入独立代码块，避免吞掉当前段落内容
+    const { $from } = instance.state.selection;
+    const currentParaEmpty = $from.parent.type.name === 'paragraph' && $from.parent.textContent.trim() === '';
+    if (currentParaEmpty) return chain.setCodeBlock({ language: lang }).run();
+    return chain.insertContent({ type: 'codeBlock', attrs: { language: lang || null }, content: [] }).run();
+  });
+}
+
+function insertTable() {
+  run(() => editor.value?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() ?? false);
+  if (!htmlToMarkdown().includes(defaultTableMarkdown())) emitCommitted();
+}
+
+function toggleMark(mark: 'bold' | 'italic' | 'code') {
+  run(() => {
+    const chain = editor.value?.chain().focus();
+    if (!chain) return false;
+    if (mark === 'bold') return chain.toggleBold().run();
+    if (mark === 'italic') return chain.toggleItalic().run();
+    return chain.toggleCode().run();
+  });
+}
+
+function toggleLink() {
+  const instance = editor.value;
+  if (!instance) return;
+  const previous = instance.getAttributes('link').href as string | undefined;
+  const href = window.prompt('链接地址', previous ?? 'https://');
+  if (href === null) return;
+  run(() => instance.chain().focus().extendMarkRange('link').setLink({ href }).run());
+}
+
+type TableOp =
+  | 'addRowBefore' | 'addRowAfter' | 'deleteRow'
+  | 'addColumnBefore' | 'addColumnAfter' | 'deleteColumn'
+  | 'toggleHeaderRow' | 'deleteTable';
+
+function tableOp(op: TableOp) {
+  run(() => {
+    const chain = editor.value?.chain().focus();
+    if (!chain) return false;
+    switch (op) {
+      case 'addRowBefore': return chain.addRowBefore().run();
+      case 'addRowAfter': return chain.addRowAfter().run();
+      case 'deleteRow': return chain.deleteRow().run();
+      case 'addColumnBefore': return chain.addColumnBefore().run();
+      case 'addColumnAfter': return chain.addColumnAfter().run();
+      case 'deleteColumn': return chain.deleteColumn().run();
+      case 'toggleHeaderRow': return chain.toggleHeaderRow().run();
+      case 'deleteTable': return chain.deleteTable().run();
+      default: return false;
+    }
+  });
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === '/' && editor.value?.isActive('paragraph')) {
+    // 斜杠命令先提供无侵入的键盘入口：输入 /code、/table、/todo 后按空格。
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    insertCode();
+  }
+}
+
+function setFullscreen() {
+  fullscreen.value = !fullscreen.value;
+}
+
+function getSelectionMarkdownOffsets() {
+  const instance = editor.value;
+  if (!instance) return null;
+  const { from, to } = instance.state.selection;
+  const before = instance.state.doc.textBetween(0, from, '\n');
+  const selected = instance.state.doc.textBetween(from, to, '\n');
+  return { anchor: before.length, head: before.length + selected.length };
+}
+
+defineExpose({
+  getEditorElement: () => root.value?.querySelector<HTMLElement>('.ProseMirror') ?? null,
+  isFocused: () => Boolean(editor.value?.isFocused),
+  getSelectionMarkdownOffsets,
+  getMarkdownCaretRect: (offset: number) => {
+    const instance = editor.value;
+    if (!instance || instance.isDestroyed || !root.value?.querySelector('.ProseMirror')) return null;
+    const pos = Math.min(instance.state.doc.content.size, Math.max(1, offset + 1));
+    return instance.view.coordsAtPos(pos) as unknown as DOMRect;
+  },
+});
+
+// Composition events bubble from the editor; bind on the stable wrapper because
+// useEditor mounts its view asynchronously and manages destruction itself.
+
+const headingLabel = computed(() => {
+  for (let level = 1; level <= 6; level += 1) {
+    if (editor.value?.isActive('heading', { level })) return `标题 ${level}`;
+  }
+  return '正文';
+});
+</script>
+
+<template>
+  <div ref="root" class="sl-block" :class="{ 'sl-block--fullscreen': fullscreen }" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd">
+    <div class="sl-block__chrome" @mousedown.prevent="editor?.commands.focus()">
+      <select class="sl-block__select" :value="headingLabel === '正文' ? '0' : headingLabel.slice(-1)" aria-label="段落样式" @change="setHeading(Number(($event.target as HTMLSelectElement).value) as 0|1|2|3|4|5|6)">
+        <option value="0">正文</option>
+        <option v-for="level in 6" :key="level" :value="level">标题 {{ level }}</option>
+      </select>
+      <button type="button" @click="toggleMark('bold')">粗体</button>
+      <button type="button" @click="toggleMark('italic')">斜体</button>
+      <button type="button" @click="toggleMark('code')">行内码</button>
+      <button type="button" @click="toggleLink">链接</button>
+      <select v-model="language" aria-label="代码语言">
+        <option value="plaintext">纯文本</option>
+        <option value="javascript">JavaScript</option>
+        <option value="typescript">TypeScript</option>
+        <option value="json">JSON</option>
+        <option value="python">Python</option>
+        <option value="bash">Bash</option>
+        <option value="sql">SQL</option>
+      </select>
+      <button type="button" @click="insertCode">代码块</button>
+      <button type="button" @click="insertTable">表格</button>
+      <button type="button" @click="run(() => editor?.chain().focus().toggleBulletList().run() ?? false)">列表</button>
+      <button type="button" @click="run(() => editor?.chain().focus().toggleBlockquote().run() ?? false)">引用</button>
+      <button type="button" class="sl-block__fullscreen" @click="setFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</button>
+    </div>
+    <div v-if="bubbleVisible" ref="toolbar" class="sl-block__bubble" :style="bubbleStyle">
+      <button type="button" @click="toggleMark('bold')">粗体</button>
+      <button type="button" @click="toggleMark('italic')">斜体</button>
+      <button type="button" @click="toggleMark('code')">行内码</button>
+      <button type="button" @click="toggleLink">链接</button>
+    </div>
+    <div v-if="inTable" class="sl-block__tablebar">
+      <span class="sl-block__tablebar-label">表格</span>
+      <button type="button" @click="tableOp('addRowBefore')">上方插行</button>
+      <button type="button" @click="tableOp('addRowAfter')">下方插行</button>
+      <button type="button" @click="tableOp('deleteRow')">删除行</button>
+      <button type="button" @click="tableOp('addColumnBefore')">左侧插列</button>
+      <button type="button" @click="tableOp('addColumnAfter')">右侧插列</button>
+      <button type="button" @click="tableOp('deleteColumn')">删除列</button>
+      <button type="button" @click="tableOp('toggleHeaderRow')">表头行</button>
+      <button type="button" class="sl-block__tablebar-danger" @click="tableOp('deleteTable')">删除表格</button>
+    </div>
+    <EditorContent :editor="editor" class="sl-block__canvas" @keydown="onKeydown" />
+  </div>
+</template>
+
+<style scoped>
+.sl-block { position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%; background: transparent; }
+.sl-block--fullscreen { position: fixed; inset: 0; z-index: 100; background: #fff; }
+.sl-block__chrome { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding: .45rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #fff; }
+.sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .28rem .45rem; font: inherit; font-size: .72rem; cursor: pointer; }
+.sl-block__chrome button:hover, .sl-block__chrome select:hover { background: #f8fafc; border-color: #94a3b8; }
+.sl-block__fullscreen { margin-left: auto; }
+.sl-block__canvas { flex: 1; min-height: 0; overflow: auto; padding: 1.5rem clamp(1rem, 7vw, 6rem) 5rem; }
+.sl-block__content { max-width: 860px; min-height: 100%; margin: 0 auto; outline: none; color: #1f2937; line-height: 1.75; }
+.sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
+.sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
+.sl-block__content :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sl-block__content :deep(:not(pre) > code) { padding: .1em .3em; border-radius: 3px; background: #eef2ff; }
+.sl-block__content :deep(table) { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.sl-block__content :deep(td), .sl-block__content :deep(th) { min-width: 6rem; border: 1px solid #cbd5e1; padding: .45rem .6rem; vertical-align: top; }
+.sl-block__content :deep(th) { background: #f1f5f9; font-weight: 600; }
+.sl-block__content :deep(.is-empty)::before, .sl-block__content:empty::before { content: v-bind('props.placeholder'); color: #94a3b8; pointer-events: none; }
+.sl-block__bubble { position: absolute; z-index: 10; display: flex; gap: .2rem; padding: .25rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #0f172a; box-shadow: 0 5px 18px rgb(15 23 42 / 22%); }
+.sl-block__bubble button { border: 0; border-radius: 4px; padding: .25rem .4rem; background: transparent; color: #fff; font: inherit; font-size: .72rem; cursor: pointer; }
+.sl-block__bubble button:hover { background: rgb(255 255 255 / 15%); }
+.sl-block__tablebar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; padding: .35rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #f8fafc; }
+.sl-block__tablebar-label { color: #64748b; font-size: .72rem; font-weight: 600; margin-right: .15rem; }
+.sl-block__tablebar button { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .22rem .45rem; font: inherit; font-size: .7rem; cursor: pointer; }
+.sl-block__tablebar button:hover { background: #eef2f7; border-color: #94a3b8; }
+.sl-block__tablebar-danger { color: #b91c1c !important; border-color: #fecaca !important; }
+.sl-block__tablebar-danger:hover { background: #fef2f2 !important; }
+</style>

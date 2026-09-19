@@ -597,6 +597,7 @@ function onHeadAdd(e: MouseEvent) {
 <template>
   <aside
     class="wiki-tree"
+    data-onboarding-target="space-list"
     :class="{
       'wiki-tree--resizing': resizing,
       'wiki-tree--mobile-open': ui.sidebarMobileOpen,

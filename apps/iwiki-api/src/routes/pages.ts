@@ -36,13 +36,42 @@ import { broadcastCatalogChange } from '../websocket-server-new.js';
 import { indexPageAsync } from '../services/rag-index.js';
 import { setPublished } from '../services/page-state.js';
 import { ensureSpaceQuota } from '../services/space-quota.js';
+import { getLatestRevNo, listRevisionSummaries, loadRevisionText } from '../services/collab/revision-loader.js';
+import { enqueueWrite } from '../services/collab/write-queue.js';
+import { hasActiveCollabRoom } from '../collab/yjs-server.js';
+import { appendRevision } from '../services/collab/revision-writer.js';
+import { normalizePageConfig, parsePageType } from '../services/page-types.js';
 import {
   normalizeMarkdownContent,
   parseEditorMode,
   resolveCreateEditorMode,
 } from '../services/markdown-normalize.js';
 
+import { listTrashedPages, restorePageRecursive } from '../services/page-delete.js';
+
 const router = Router();
+
+router.get('/trash', authMiddleware, (req, res) => {
+  res.json({ pages: listTrashedPages(req.user!.id) });
+});
+
+router.post('/:pageId/restore', authMiddleware, (req, res) => {
+  try {
+    const result = restorePageRecursive(req.params.pageId, req.user!.id);
+    const restoredSpaceIds = new Set<string>();
+    for (const id of result.restoredIds) {
+      const row = db.prepare('SELECT title, content, space_id FROM pages WHERE id = ?').get(id) as { title: string; content: string; space_id: string };
+      restoredSpaceIds.add(row.space_id);
+      indexPageAsync(id, row.title, row.content);
+    }
+    for (const spaceId of restoredSpaceIds) broadcastCatalogChange(spaceId, null);
+    res.json(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '恢复失败';
+    const status = message === '回收站文档不存在' ? 404 : message === '无权恢复该文档' ? 403 : 409;
+    res.status(status).json({ error: message });
+  }
+});
 
 function allPages() {
   return db.prepare('SELECT * FROM pages').all() as Parameters<typeof mapPage>[0][];
@@ -67,7 +96,7 @@ function accessiblePages(user: { id: string; role: string }) {
 function pageMetaRows() {
   return db
     .prepare(
-      `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+      `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, deleted_at, editor_mode, published, page_type, page_config
        FROM pages`
     )
     .all() as Parameters<typeof mapPageMetaForList>[0][];
@@ -127,6 +156,14 @@ function loadMatchedContents(tokens: string[]): Map<string, string> {
 
 router.get('/', authMiddleware, (req, res) => {
   res.json({ pages: accessiblePages(req.user!) });
+});
+
+/** 当前用户创建的全部可见文档，独立于目录懒加载，供「我的文档」使用。 */
+router.get('/mine', authMiddleware, (req, res) => {
+  const pages = accessiblePageMetas(req.user!)
+    .filter((page) => page.editorId === req.user!.id)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  res.json({ pages: attachContents(pages) });
 });
 
 router.get('/hot', authMiddleware, (req, res) => {
@@ -307,7 +344,7 @@ router.get('/picker', authMiddleware, (req, res) => {
   // 带上 published：未发布草稿要据此判定仅创建者/协同编辑者可见
   const metaRows = db
     .prepare(
-      `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+      `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, deleted_at, editor_mode, published
        FROM pages ORDER BY updated_at DESC`
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
@@ -367,7 +404,7 @@ router.get('/:pageId/path', authMiddleware, (req, res) => {
   while (cursor && guard++ < 100) {
     const row = db
       .prepare(
-        `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published
+        `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, deleted_at, editor_mode, published
          FROM pages WHERE id = ?`
       )
       .get(cursor) as Parameters<typeof mapPageTreeMeta>[0] | undefined;
@@ -434,7 +471,7 @@ router.get('/recent', authMiddleware, (req, res) => {
     const pageRows = db
       .prepare(
         `SELECT id, space_id, parent_id, title, substr(content, 1, 800) AS content,
-                visibility, editor_id, view_count, updated_at, editor_mode, published
+                visibility, editor_id, view_count, updated_at, deleted_at, editor_mode, published
          FROM pages WHERE id IN (${placeholders})`
       )
       .all(...pageIds) as Parameters<typeof mapPageForList>[0][];
@@ -524,6 +561,130 @@ router.post('/batch-content', authMiddleware, (req, res) => {
   res.json({ pages: out });
 });
 
+function historyRollbackUnavailable(page: ReturnType<typeof mapPage>): string | null {
+  if (!['doc', 'md'].includes(page.pageType ?? 'doc') || Object.keys(page.pageConfig ?? {}).length) {
+    return '历史记录仅包含 Markdown 正文，不包含结构化页面配置；此页面不支持回滚';
+  }
+  if (page.collabMode === 'collab' || hasActiveCollabRoom(page.id) ||
+      db.prepare('SELECT 1 FROM yjs_docs WHERE page_id = ?').get(page.id)) {
+    return '协作文档暂不支持历史回滚，以免协作状态覆盖恢复的正文';
+  }
+  return null;
+}
+
+router.get('/:pageId/history', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  const granted = getGrantedPageIds(req.user!.id);
+  if (!canViewPage(page, space, req.user!.id, granted, req.user!.role)) {
+    res.status(403).json({ error: '无权查看' });
+    return;
+  }
+  const limit = Number(req.query.limit ?? 50);
+  const revisions = listRevisionSummaries(page.id, Number.isFinite(limit) ? limit : 50);
+  const names = getUserNameMap();
+  res.json({
+    currentRevNo: getLatestRevNo(page.id),
+    currentContent: page.content,
+    scope: 'markdown-content',
+    rollbackUnavailableReason: historyRollbackUnavailable(page),
+    revisions: revisions.map((revision) => ({
+      ...revision,
+      editor: sanitizeUserName(names.get(revision.editorId)),
+    })),
+  });
+});
+
+/** 读取某个历史版本的完整 Markdown 正文（用于历史预览 / diff / 回滚确认） */
+router.get('/:pageId/history/:revNo/content', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  const granted = getGrantedPageIds(req.user!.id);
+  if (!canViewPage(page, space, req.user!.id, granted, req.user!.role)) {
+    res.status(403).json({ error: '无权查看' });
+    return;
+  }
+  const revNo = Number(req.params.revNo);
+  if (!Number.isInteger(revNo) || revNo <= 0) {
+    res.status(400).json({ error: '无效的版本号' });
+    return;
+  }
+  try {
+    const content = loadRevisionText(page.id, revNo);
+    res.json({ revNo, content });
+  } catch (error) {
+    res.status(410).json({ error: error instanceof Error ? error.message : '版本内容已过期' });
+  }
+});
+
+/** 仅恢复普通文档正文；预期基线校验和追加版本在同一写事务内执行。 */
+router.post('/:pageId/rollback', authMiddleware, async (req, res) => {
+  const { revNo, expectedRevNo } = req.body ?? {};
+  if (!Number.isSafeInteger(revNo) || revNo <= 0 ||
+      !Number.isSafeInteger(expectedRevNo) || expectedRevNo <= 0) {
+    res.status(400).json({ error: '必须提供有效的目标版本和预期当前版本' });
+    return;
+  }
+  try {
+    const result = await enqueueWrite(() => db.transaction(() => {
+      const fail = (status: number, message: string): never => {
+        throw Object.assign(new Error(message), { status });
+      };
+      const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+        | Parameters<typeof mapPage>[0] | undefined;
+      if (!row || row.deleted_at) return fail(404, '页面不存在');
+      const page = mapPage(row);
+      const spaceRow = getSpaceRow(page.spaceId);
+      if (!spaceRow) return fail(404, '空间不存在');
+      if (!canEditPage(page, mapSpace(spaceRow), req.user!.id, req.user!.role)) {
+        return fail(403, '无权编辑该页面');
+      }
+      const unavailable = historyRollbackUnavailable(page);
+      if (unavailable) return fail(409, unavailable);
+      const lock = db.prepare('SELECT user_id FROM wiki_edit_lock WHERE page_id = ? AND expire_ts >= ?')
+        .get(page.id, Date.now()) as { user_id: string } | undefined;
+      if (lock && lock.user_id !== req.user!.id) return fail(409, '其他用户正在编辑，请稍后重试');
+      if (getLatestRevNo(page.id) !== expectedRevNo) return fail(409, '页面已有新版本，请刷新历史后重试');
+      let content: string;
+      try { content = loadRevisionText(page.id, revNo); }
+      catch (error) { return fail(410, error instanceof Error ? error.message : '版本内容已过期'); }
+      const { newRevNo } = appendRevision(page.id, req.user!.id, content);
+      const updated = mapPage(db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]);
+      return { newRevNo, page: updated };
+    }).immediate());
+    indexPageAsync(result.page.id, result.page.title, result.page.content);
+    broadcastCatalogChange(result.page.spaceId, result.page.parentId ?? null);
+    res.json({ ok: true, ...result });
+  } catch (error) {
+    const status = (error as { status?: number }).status ?? 500;
+    res.status(status).json({ error: error instanceof Error ? error.message : '回滚失败' });
+  }
+});
+
 router.get('/:pageId/meta', authMiddleware, (req, res) => {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
     | Parameters<typeof mapPage>[0]
@@ -604,7 +765,7 @@ router.get('/favorites', authMiddleware, (req, res) => {
     const pageRows = db
       .prepare(
         `SELECT id, space_id, parent_id, title, substr(content, 1, 800) AS content,
-                visibility, editor_id, view_count, updated_at, editor_mode, published
+                visibility, editor_id, view_count, updated_at, deleted_at, editor_mode, published
          FROM pages WHERE id IN (${placeholders})`
       )
       .all(...pageIds) as Parameters<typeof mapPageForList>[0][];
@@ -740,6 +901,10 @@ router.get('/:pageId/readers', authMiddleware, (req, res) => {
   const userId = req.user!.id;
   const granted = getGrantedPageIds(userId);
 
+  if (!canViewPage(page, space, userId, granted)) {
+    res.status(403).json({ error: '无权查看' });
+    return;
+  }
   // 权限：owner / admin / 平台管理员
   const isOwner = page.editorId === userId;
   const teamRole = getTeamMemberRole(space.teamId, userId);
@@ -791,12 +956,21 @@ router.post('/:pageId/view', authMiddleware, (req, res) => {
     return;
   }
   const now = new Date().toISOString();
-  db.prepare('UPDATE pages SET view_count = view_count + 1 WHERE id = ?').run(page.id);
+  // 阅读数去重：同一用户 24 小时内重复阅读同一篇不再累计，
+  // 但 page_views 仍刷新时间，保证「最近阅读」顺序正确。
+  const previousView = db
+    .prepare('SELECT viewed_at FROM page_views WHERE user_id = ? AND page_id = ?')
+    .get(req.user!.id, page.id) as { viewed_at: string } | undefined;
+  const shouldCount =
+    !previousView || Date.now() - new Date(previousView.viewed_at).getTime() > 24 * 3600 * 1000;
+  if (shouldCount) {
+    db.prepare('UPDATE pages SET view_count = view_count + 1 WHERE id = ?').run(page.id);
+  }
   db.prepare('DELETE FROM page_views WHERE user_id = ? AND page_id = ?').run(req.user!.id, page.id);
   db.prepare(
     'INSERT INTO page_views (user_id, page_id, space_id, viewed_at) VALUES (?, ?, ?, ?)'
   ).run(req.user!.id, page.id, page.spaceId, now);
-  res.json({ ok: true, viewCount: page.viewCount + 1 });
+  res.json({ ok: true, viewCount: page.viewCount + (shouldCount ? 1 : 0) });
 });
 
 router.post('/', authMiddleware, (req, res) => {
@@ -811,6 +985,8 @@ router.post('/', authMiddleware, (req, res) => {
     content = '',
     editorMode,
     collabMode,
+    pageType,
+    pageConfig,
   } = req.body as {
     spaceId?: string;
     title?: string;
@@ -822,6 +998,8 @@ router.post('/', authMiddleware, (req, res) => {
     content?: string;
     editorMode?: string;
     collabMode?: string;
+    pageType?: string;
+    pageConfig?: unknown;
   };
   if (!spaceId || !title?.trim()) {
     res.status(400).json({ error: '缺少 spaceId 或 title' });
@@ -838,6 +1016,13 @@ router.post('/', authMiddleware, (req, res) => {
     res.status(403).json({ error: '无权在该空间创建文档' });
     return;
   }
+  if (parentId) {
+    const parentRow = db.prepare('SELECT * FROM pages WHERE id = ?').get(parentId) as Parameters<typeof mapPage>[0] | undefined;
+    if (!parentRow || parentRow.space_id !== spaceId || !canViewPage(mapPage(parentRow), space, userId, getGrantedPageIds(userId))) {
+      res.status(400).json({ error: '父文档不存在或无权访问' });
+      return;
+    }
+  }
   const defaultVis: Visibility = space.isPersonal ? 'private' : 'public';
   const vis = visibility ?? defaultVis;
   const allowed =
@@ -845,6 +1030,8 @@ router.post('/', authMiddleware, (req, res) => {
   const rawContent = typeof content === 'string' ? content : '';
   const normalizedContent = normalizeMarkdownContent(rawContent);
   const mode = resolveCreateEditorMode(editorMode, normalizedContent);
+  const type = parsePageType(pageType ?? (mode === 'markdown' ? 'md' : 'doc'));
+  const config = normalizePageConfig(type, pageConfig);
   const collab = collabMode === 'normal' ? 'normal' : 'collab';
   // 空间配额：新增文档占用 1 篇 + 正文字节数（含祖先空间配额）
   if (
@@ -860,8 +1047,8 @@ router.post('/', authMiddleware, (req, res) => {
   // 新建即落库，但 published=0：这是创建者的「未发布草稿」，他人不可见；
   // 首次保存/发布时才置 published=1。带正文创建（模板/导入）同样按草稿处理。
   db.prepare(`
-    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published, collab_mode)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?)
+    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published, collab_mode, page_type, page_config)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?)
   `).run(
     id,
     spaceId,
@@ -872,7 +1059,9 @@ router.post('/', authMiddleware, (req, res) => {
     req.user!.id,
     now,
     mode,
-    collab
+    collab,
+    type,
+    JSON.stringify(config)
   );
   setAllowedUsers('page', id, allowed);
   setAllowedPageTeams(id, normalizeTeamGrants(allowedTeams));
@@ -999,12 +1188,8 @@ router.put('/:pageId', authMiddleware, (req, res) => {
 });
 
 router.delete('/:pageId', authMiddleware, (req, res) => {
-  const spaceRow = db
-    .prepare('SELECT space_id FROM pages WHERE id = ?')
-    .get(req.params.pageId) as { space_id: string } | undefined;
   try {
     const result = deleteOwnPage(req.params.pageId, req.user!.id);
-    if (spaceRow) broadcastCatalogChange(spaceRow.space_id, null);
     res.json(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : '删除失败';
@@ -1043,6 +1228,11 @@ router.patch('/:pageId/move', authMiddleware, (req, res) => {
       return;
     }
     const parent = mapPage(parentRow);
+    const parentSpaceRow = getSpaceRow(parent.spaceId);
+    if (!parentSpaceRow || !canViewPage(parent, mapSpace(parentSpaceRow), req.user!.id, getGrantedPageIds(req.user!.id)) || (targetSpaceId && targetSpaceId !== parent.spaceId)) {
+      res.status(400).json({ error: '目标父文档不可访问或不属于目标空间' });
+      return;
+    }
     // 防环：目标不能是自己或自己的后代
     const ancestorIds = new Set<string>();
     let cursor: string | null = parent.id;

@@ -8,15 +8,22 @@ import WikiHeader from '@/components/WikiHeader.vue';
 import WikiTreeSidebar from '@/components/WikiTreeSidebar.vue';
 import WikiInlineSearch from '@/components/WikiInlineSearch.vue';
 import AiChatPanel from '@/components/AiChatPanel.vue';
+import OnboardingGuide from '@/components/OnboardingGuide.vue';
+import { useOnboardingStore } from '@/stores/onboarding';
 
 const route = useRoute();
 const ui = useWikiUiStore();
+const onboarding = useOnboardingStore();
+const showOnboardingAi = computed(
+  () => onboarding.open && onboarding.step === 4 && !ui.aiFloating
+);
 
 watch(
   () => [route.name, route.params.pageId, route.params.spaceId] as const,
   ([name, pageId, spaceId]) => {
     ui.syncRoute(name, pageId as string | undefined, spaceId as string | undefined);
     ui.closeSidebarMobile();
+    void onboarding.load().then(() => onboarding.maybeAutoStart(String(name ?? '')));
   },
   { immediate: true }
 );
@@ -72,8 +79,9 @@ const showMobileTabBar = computed(
       </div>
     </div>
 
-    <AiChatPanel v-if="ui.aiFloating" placement="float" />
+    <AiChatPanel v-if="ui.aiFloating || showOnboardingAi" placement="float" />
     <MobileTabBar v-if="showMobileTabBar" />
+    <OnboardingGuide />
   </div>
 </template>
 

@@ -10,6 +10,7 @@ import { normalizeAppRoute } from '@/config/app-base';
 import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import SelectionCompanion from '@/components/SelectionCompanion.vue';
+import PageHistoryModal from '@/components/PageHistoryModal.vue';
 import { findPageByTitleToken, titleTokenFromHref } from '@/utils/wiki-link';
 import { useFavoriteStore } from '@/stores/wiki/useFavoriteStore';
 import PageComments from '@/components/PageComments.vue';
@@ -19,6 +20,10 @@ import AnnotationEditorModal from '@/components/AnnotationEditorModal.vue';
 import { useAnnotationSelection } from '@/composables/wiki/useAnnotationSelection';
 import { removeQuoteFromSource } from '@/utils/annotation-dom';
 import type { PageAnnotation, SelectionInfo } from '@/types/comment';
+import CanvasViewer from '@/components/CanvasViewer.vue';
+import DiagramViewer from '@/components/DiagramViewer.vue';
+import TableViewer from '@/components/TableViewer.vue';
+import PageTypeBadge from '@/components/PageTypeBadge.vue';
 
 const {
   wiki,
@@ -186,6 +191,28 @@ async function onToggleFavorite() {
   }
 }
 
+/** 分享：复制文档链接。编辑者可分享；剪贴板不可用时降级提示 */
+const shareCopied = ref(false);
+let shareCopiedTimer: ReturnType<typeof setTimeout> | null = null;
+async function onShare() {
+  const p = page.value;
+  if (!p) return;
+  const url = `${location.origin}/space/${p.spaceId}/page/${p.id}`;
+  try {
+    await navigator.clipboard.writeText(url);
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = url;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  shareCopied.value = true;
+  if (shareCopiedTimer) clearTimeout(shareCopiedTimer);
+  shareCopiedTimer = setTimeout(() => (shareCopied.value = false), 2000);
+}
+
 async function onTogglePinned() {
   const p = page.value;
   const s = space.value;
@@ -222,8 +249,11 @@ watch(
 
 const editorsModalOpen = ref(false);
 const readersModalOpen = ref(false);
+const historyModalOpen = ref(false);
 const pageReaders = ref<{ userId: string; name: string; avatarUrl?: string; readAt: string }[]>([]);
 const loadingReaders = ref(false);
+const pageHistory = ref<{ revNo: number; editorId: string; editor: string; createdAt: string; isSnapshot: boolean }[]>([]);
+const loadingHistory = ref(false);
 
 /**
  * 目录懒加载来的页面对象只有元数据（editor 为空、editors 为空），
@@ -345,6 +375,20 @@ function buildChildIndexMarkdown(
   return `## 子文档\n\n以下为本目录下的文档，点击即可打开：\n\n${links}\n`;
 }
 
+const tocItems = computed(() => {
+  const content = displayContent.value;
+  const seen = new Map<string, number>();
+  return content.split(/\r?\n/).flatMap((line) => {
+    const match = line.match(/^(#{1,3})\s+(.+?)\s*$/);
+    if (!match) return [];
+    const text = match[2].replace(/[`*_]/g, '').trim();
+    const base = text.toLowerCase().replace(/[^\p{L}\p{N}一-鿿]+/gu, '-').replace(/^-|-$/g, '') || 'section';
+    const count = (seen.get(base) ?? 0) + 1;
+    seen.set(base, count);
+    return [{ level: match[1].length, text, id: count === 1 ? base : `${base}-${count}` }];
+  });
+});
+
 const displayContent = computed(() => {
   const p = page.value;
   if (!p) return '';
@@ -366,22 +410,38 @@ watch(
 );
 
 function openEditorsModal() {
-  if (editorsSummary.value.expandable) {
-    editorsModalOpen.value = true;
-    void hydrateEditors();
-  }
+  editorsModalOpen.value = true;
+  void hydrateEditors();
+}
+
+/** 历史版本回滚成功：重新拉取正文，阅读页立即展示回滚后的内容 */
+async function onRolledBack(restoredPage: import('@/stores/wiki').WikiPage) {
+  // 使用事务返回的正文，避免二次请求失败后沿用旧缓存（包括恢复为空正文）。
+  wiki.upsertPage(restoredPage);
+  const { putCachedPageContent } = await import('@/services/page-content-cache');
+  await putCachedPageContent({ id: restoredPage.id, content: restoredPage.content, updatedAt: restoredPage.updatedAt });
+  if (page.value?.id !== restoredPage.id) return;
+  pageHistory.value = [];
+  await hydrateEditors();
 }
 
 /** 打开「文档编辑人」时补全编辑人列表（目录元数据里只有创建者，没有协作者） */
 async function hydrateEditors() {
   const p = page.value;
   if (!p) return;
-  if (p.editors?.length) return;
+  loadingHistory.value = true;
   try {
-    const { page: meta } = await api.getPageMeta(p.id);
-    if (meta.editors?.length) editorsDetail.value = meta.editors;
+    const [metaResult, historyResult] = await Promise.all([
+      p.editors?.length ? Promise.resolve(null) : api.getPageMeta(p.id),
+      api.getPageHistory(p.id),
+    ]);
+    if (page.value?.id !== p.id) return;
+    if (metaResult?.page.editors?.length) editorsDetail.value = metaResult.page.editors;
+    pageHistory.value = historyResult.revisions;
   } catch {
     /* 补全失败不阻塞弹窗，已有创建者兜底 */
+  } finally {
+    loadingHistory.value = false;
   }
 }
 
@@ -509,10 +569,11 @@ function formatReadTime(readAt: string): string {
           <div class="doc-article__header-main">
             <h1 class="doc-article__title">{{ page.title }}</h1>
             <div class="doc-article__meta">
+              <PageTypeBadge :type="page.pageType" />
               <button
                 type="button"
                 class="doc-article__editors"
-                :class="{ 'doc-article__editors--link': editorsSummary.expandable }"
+                :class="{ 'doc-article__editors--link': pageEditors.length > 0 }"
                 @click="openEditorsModal"
               >
                 编辑人：{{ editorsSummary.label }}
@@ -533,6 +594,15 @@ function formatReadTime(readAt: string): string {
             </div>
           </div>
           <div class="doc-article__fav">
+            <button
+              v-if="page && wiki.canEditPage(page)"
+              type="button"
+              class="doc-article__fav-btn"
+              :title="shareCopied ? '已复制链接' : '复制文档链接'"
+              @click="onShare"
+            >
+              {{ shareCopied ? '已复制' : '分享' }}
+            </button>
             <button
               type="button"
               class="doc-article__fav-btn"
@@ -555,14 +625,27 @@ function formatReadTime(readAt: string): string {
           </div>
         </header>
 
-        <div
-          ref="docBodyRef"
-          class="doc-article__body iwiki-prose anno-host"
-          @mouseup="annotationLayer.onMouseUp"
-          @click="onClickDocBody"
-        >
+        <div class="doc-article__body-wrap">
+          <nav v-if="tocItems.length && (!page.pageType || ['doc', 'md'].includes(page.pageType))" class="doc-article__toc" aria-label="文档大纲">
+            <p>大纲</p>
+            <a v-for="item in tocItems" :key="item.id" :class="`doc-article__toc-item--l${item.level}`" :href="`#${item.id}`">{{ item.text }}</a>
+          </nav>
+          <div
+            ref="docBodyRef"
+            class="doc-article__body iwiki-prose anno-host"
+            @mouseup="annotationLayer.onMouseUp"
+            @click="onClickDocBody"
+          >
           <p v-if="resolving && !page.content" class="doc-article__loading">正在加载文档…</p>
+          <CanvasViewer v-else-if="page.pageType === 'canvas'" :config="page.pageConfig" />
+          <DiagramViewer v-else-if="page.pageType === 'diagram'" :config="page.pageConfig" />
+          <TableViewer v-else-if="page.pageType === 'table'" :config="page.pageConfig" :content="page.content" />
+          <div v-else-if="page.pageType && !['doc', 'md'].includes(page.pageType)" class="doc-article__type-placeholder">
+            <strong>PPT 文档</strong>
+            <p>该文档使用独立结构化编辑器，阅读投影将在对应编辑器完成后启用。</p>
+          </div>
           <SlMarkdownView v-else :content="displayContent" @navigate="onMarkdownNavigate" />
+          </div>
         </div>
 
         <section v-if="pageLevelAnnotations.length" class="doc-annotations">
@@ -643,14 +726,38 @@ function formatReadTime(readAt: string): string {
     <!-- 选中文本伴写（仅阅读页，§6）：选区浮动工具条 + 流式结果小窗（组件内部 Teleport 到 body） -->
     <SelectionCompanion v-if="canView" :title="page.title" :page-id="page.id" />
 
-    <SlModal v-model="editorsModalOpen" title="文档编辑人" width="420px">
-      <ul class="doc-editors-list">
-        <li v-for="editor in pageEditors" :key="editor.id" class="doc-editors-list__item">
-          <span class="doc-editors-list__name">{{ editor.name }}</span>
-          <span v-if="editor.id === page?.editorId" class="doc-editors-list__tag">创建者</span>
-        </li>
-      </ul>
+    <SlModal v-model="editorsModalOpen" title="协作者与编辑历史" width="520px">
+      <div v-if="loadingHistory" class="doc-readers-loading">加载中…</div>
+      <template v-else>
+        <h3 class="doc-history__heading">协作者</h3>
+        <ul class="doc-editors-list">
+          <li v-for="editor in pageEditors" :key="editor.id" class="doc-editors-list__item">
+            <span class="doc-editors-list__name">{{ editor.name }}</span>
+            <span v-if="editor.id === page?.editorId" class="doc-editors-list__tag">创建者</span>
+          </li>
+        </ul>
+        <h3 class="doc-history__heading">
+          编辑历史
+          <button type="button" class="doc-history__more" @click="historyModalOpen = true">
+            查看完整历史 · 预览 / 对比 / 回滚
+          </button>
+        </h3>
+        <p v-if="!pageHistory.length" class="doc-readers-empty">暂无版本记录</p>
+        <ul v-else class="doc-history__list">
+          <li v-for="revision in pageHistory.slice(0, 5)" :key="revision.revNo" class="doc-history__item">
+            <span>版本 {{ revision.revNo }} · {{ revision.editor }}</span>
+            <time>{{ revision.createdAt }}</time>
+          </li>
+        </ul>
+      </template>
     </SlModal>
+
+    <PageHistoryModal
+      v-model="historyModalOpen"
+      :page-id="page?.id ?? ''"
+      :can-edit="page ? wiki.canEditPage(page) : false"
+      @rolled-back="onRolledBack"
+    />
 
     <SlModal v-model="readersModalOpen" title="文档读者" width="520px">
       <div v-if="loadingReaders" class="doc-readers-loading">加载中...</div>
@@ -834,9 +941,24 @@ function formatReadTime(readAt: string): string {
   background: currentColor;
   opacity: 0.4;
 }
-.doc-article__body {
-  padding: 0;
+.doc-article__type-placeholder {
+  display: grid;
+  place-content: center;
+  min-height: 20rem;
+  gap: .5rem;
+  text-align: center;
+  color: var(--iwiki-muted-fg);
 }
+.doc-article__type-placeholder strong { color: var(--iwiki-fg); }
+.doc-article__type-placeholder p { margin: 0; font-size: .8125rem; }
+.doc-article__body-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 12rem; gap: 2rem; align-items: start; }
+.doc-article__toc { position: sticky; top: 1rem; order: 2; padding: .6rem 0; border-left: 1px solid var(--iwiki-border-subtle); }
+.doc-article__toc p { margin: 0 0 .45rem .75rem; font-size: .72rem; font-weight: 600; color: var(--iwiki-fg-secondary); }
+.doc-article__toc a { display: block; padding: .2rem .65rem; color: var(--iwiki-muted-fg); font-size: .72rem; line-height: 1.45; text-decoration: none; }
+.doc-article__toc a:hover { color: var(--iwiki-primary); background: var(--iwiki-primary-soft); }
+.doc-article__toc-item--l2 { padding-left: 1.1rem !important; }
+.doc-article__toc-item--l3 { padding-left: 1.55rem !important; }
+.doc-article__body { min-width: 0; padding: 0; }
 .doc-article__loading {
   display: flex;
   align-items: center;
@@ -944,6 +1066,47 @@ function formatReadTime(readAt: string): string {
   border-color: var(--iwiki-border);
 }
 .doc-children__more:disabled { opacity: 0.6; cursor: default; }
+
+.doc-history__heading {
+  margin: 0.85rem 0 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--iwiki-fg-secondary);
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.doc-history__more {
+  border: none;
+  background: none;
+  padding: 0;
+  font: inherit;
+  font-size: 0.75rem;
+  color: var(--iwiki-primary);
+  cursor: pointer;
+}
+.doc-history__more:hover {
+  text-decoration: underline;
+}
+.doc-history__list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 220px;
+  overflow-y: auto;
+}
+.doc-history__item {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.75rem;
+  padding: 0.45rem 0;
+  border-bottom: 1px solid var(--iwiki-border-subtle);
+  font-size: 0.8125rem;
+}
+.doc-history__item time {
+  flex-shrink: 0;
+  color: var(--iwiki-muted-fg);
+}
 
 .doc-editors-list {
   list-style: none;
@@ -1072,6 +1235,9 @@ function formatReadTime(readAt: string): string {
   /* 不要把整篇正文变成横向滚动容器：否则手机上一横向滑动，
      整篇文档跟着位移（表格/代码块已在各自容器内横滚）。
      之前这里是 overflow-x: auto，是"滑动不了/滑错方向"的直接原因。 */
+  .doc-article__body-wrap { display: block; }
+  .doc-article__toc { position: static; margin: 0 0 1rem; border-left: 0; border-bottom: 1px solid var(--iwiki-border-subtle); }
+  .doc-article__toc a { display: inline-block; margin-right: .4rem; }
   .doc-article__body { overflow-x: visible; }
 }
 @media (max-width: 640px) {

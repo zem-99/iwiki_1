@@ -40,6 +40,13 @@ export function usePageEditor() {
   const content = ref('');
   const editorMode = ref<EditorMode>('rich');
   const collabMode = ref<CollabMode>('collab');
+  const pageType = ref<'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas'>('doc');
+  const pageConfig = ref<Record<string, unknown>>({});
+  const isStructured = computed(() => !['doc', 'md'].includes(pageType.value) || Object.keys(pageConfig.value).length > 0);
+  function recoverableDraft(draft: { content?: string; pageType?: string; pageConfig?: Record<string, unknown> }) {
+    return Boolean(draft.content?.trim()) || Boolean(draft.pageType && !['doc', 'md'].includes(draft.pageType))
+      || Object.keys(draft.pageConfig ?? {}).length > 0;
+  }
   const visibility = ref<PageVisibility>('public');
   const editorMembers = ref<{ id: string; name: string }[]>([]);
   const viewerMembers = ref<{ id: string; name: string }[]>([]);
@@ -164,7 +171,7 @@ export function usePageEditor() {
    * 富文本（doc）与 Markdown 的渲染并不兼容，二者不能混用；这里只认创建时写入的 editorMode。
    */
   function resolveEditorMode(p: { editorMode?: EditorMode }): EditorMode {
-    if (p.editorMode === 'markdown' || p.editorMode === 'rich') return p.editorMode;
+    if (p.editorMode === 'markdown' || p.editorMode === 'rich' || p.editorMode === 'block') return p.editorMode;
     return 'rich';
   }
 
@@ -177,17 +184,23 @@ export function usePageEditor() {
     // 新建未发布草稿：页面尚未入库，全部状态来自本地草稿 / 路由参数，不请求服务端
     if (isDraftNew.value) {
       const local = loadLocalDraft('new', wiki.currentUser.id);
-      const queryMode: EditorMode = route.query.mode === 'markdown' ? 'markdown' : 'rich';
+      const queryMode: EditorMode =
+        route.query.mode === 'markdown' ? 'markdown' : route.query.mode === 'block' ? 'block' : 'rich';
       const queryCollab: CollabMode = route.query.collab === 'normal' ? 'normal' : 'collab';
+      const queryType = ['doc', 'md', 'diagram', 'table', 'slides', 'canvas'].includes(String(route.query.type))
+        ? (String(route.query.type) as 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas')
+        : queryMode === 'markdown' ? 'md' : 'doc';
       const sp = wiki.getSpace(spaceId.value);
       const defaultVis: PageVisibility = sp?.isPersonal ? 'private' : 'public';
 
-      if (local && (local.content ?? '').trim()) {
+      if (local && recoverableDraft(local)) {
         title.value = local.title || '未命名文档';
         content.value = local.content;
         visibility.value = (local.visibility as PageVisibility) || defaultVis;
         editorMode.value = (local.editorMode as EditorMode) || queryMode;
         collabMode.value = (local.collabMode as CollabMode) || queryCollab;
+        pageType.value = (local.pageType as typeof pageType.value) || queryType;
+        pageConfig.value = local.pageConfig ?? {};
         viewerMembers.value = toMembers(local.allowedUserIds ?? []);
         pageTeams.value = (local.allowedTeams ?? []).map((t) => ({
           teamId: t.teamId,
@@ -203,6 +216,8 @@ export function usePageEditor() {
         visibility.value = defaultVis;
         editorMode.value = queryMode;
         collabMode.value = queryCollab;
+        pageType.value = queryType;
+        pageConfig.value = {};
         viewerMembers.value = [];
         pageTeams.value = [];
         hasLocalDraft.value = false;
@@ -224,11 +239,16 @@ export function usePageEditor() {
     const p = wiki.getPage(pageId.value);
     if (!p) return;
 
+    editorMode.value = resolveEditorMode({ editorMode: p.editorMode });
+    pageType.value = p.pageType ?? (editorMode.value === 'markdown' ? 'md' : 'doc');
+    pageConfig.value = JSON.parse(JSON.stringify(p.pageConfig ?? {}));
     try {
       const info = await wiki.loadWikiEditInfo(pageId.value);
       baseRevNo.value = info.baseRevNo;
       title.value = info.title || p.title;
       content.value = info.content;
+      pageType.value = info.pageType;
+      pageConfig.value = JSON.parse(JSON.stringify(info.pageConfig));
       visibility.value = p.visibility;
     } catch {
       title.value = p.title;
@@ -238,6 +258,7 @@ export function usePageEditor() {
     }
     editorMode.value = resolveEditorMode({ editorMode: p.editorMode });
     collabMode.value = p.collabMode ?? 'collab';
+
     viewerMembers.value = toMembers(p.allowedUserIds.filter((id) => id !== p.editorId));
     editorMembers.value = toMembers([p.editorId, ...(p.editorUserIds ?? [])]);
     pageTeams.value = (p.allowedTeams ?? []).map((t) => ({
@@ -255,11 +276,13 @@ export function usePageEditor() {
     } catch {
       draft = null;
     }
-    // 草稿可能来自历史脏数据（例如组件误挂载时写入的空草稿）：正文为空时直接忽略，
-    // 否则会把已经加载好的正式正文清空，表现为「重新进编辑页内容消失」。
-    if (draft && (draft.content ?? '').trim()) {
+    // 结构化草稿允许空 Markdown；普通空白历史草稿仍忽略。
+    if (draft && recoverableDraft(draft)) {
       title.value = draft.title;
       content.value = draft.content;
+      pageType.value = draft.pageType ?? pageType.value;
+      pageConfig.value = draft.pageConfig ?? pageConfig.value;
+      baseRevNo.value = draft.baseRevNo ?? (isStructured.value ? 0 : baseRevNo.value);
       visibility.value = draft.visibility;
       viewerMembers.value = toMembers(draft.allowedUserIds.filter((id) => id !== p.editorId));
       if (draft.allowedTeams?.length) applyDraftTeams(draft.allowedTeams);
@@ -272,11 +295,14 @@ export function usePageEditor() {
 
     // 2) 本地草稿（浏览器自动保存）：比云草稿更新时才覆盖（它是最近一次的输入状态）
     const local = loadLocalDraft(pageId.value, wiki.currentUser.id);
-    if (local && (local.content ?? '').trim()) {
-      const localNewer = !draft || (local.savedAt ?? '') > (draft.updatedAt ?? '');
+    if (local && recoverableDraft(local)) {
+      const localNewer = !hasDraft.value || (local.savedAt ?? '') > (draft?.updatedAt ?? '');
       if (localNewer) {
         title.value = local.title;
         content.value = local.content;
+        pageType.value = (local.pageType as typeof pageType.value) ?? pageType.value;
+        pageConfig.value = local.pageConfig ?? pageConfig.value;
+        baseRevNo.value = local.baseRevNo ?? (isStructured.value ? 0 : baseRevNo.value);
         visibility.value = (local.visibility as PageVisibility) || visibility.value;
         viewerMembers.value = toMembers(local.allowedUserIds.filter((id) => id !== p.editorId));
         if (local.allowedTeams?.length) applyDraftTeams(local.allowedTeams);
@@ -329,7 +355,7 @@ export function usePageEditor() {
 
   async function collabSave(): Promise<'ok' | 'conflict'> {
     // 双重保险：正文为空且页面本来有正文时拒绝提交，避免误清空
-    if (!content.value.trim() && (page.value?.content ?? '').trim()) return 'ok';
+    if (!isStructured.value && !content.value.trim() && (page.value?.content ?? '').trim()) return 'ok';
     const result = await wiki.saveWikiPageCollab(
       pageId.value,
       baseRevNo.value,
@@ -341,6 +367,8 @@ export function usePageEditor() {
         allowedTeams: parseAllowedTeams(),
         editorUserIds: editorMemberIds(),
         editorMode: editorMode.value,
+        pageType: pageType.value,
+        pageConfig: pageConfig.value,
       }
     );
 
@@ -385,8 +413,8 @@ export function usePageEditor() {
     if (suppressDraftSave) {
       return { updatedAt: localDraftSavedAt.value ?? new Date().toISOString() };
     }
-    // 正文为空时不落草稿：空草稿没有任何恢复价值，却会在下次打开时覆盖正式正文。
-    if (!content.value.trim()) return { updatedAt: localDraftSavedAt.value ?? new Date().toISOString() };
+    // 结构化页面的恢复价值在 pageConfig，不能只按 Markdown 是否为空判断。
+    if (!content.value.trim() && !isStructured.value) return { updatedAt: localDraftSavedAt.value ?? new Date().toISOString() };
     const entry = saveLocalDraft(pageId.value, wiki.currentUser.id, {
       title: title.value,
       content: content.value,
@@ -395,6 +423,9 @@ export function usePageEditor() {
       allowedTeams: parseAllowedTeams(),
       editorMode: editorMode.value,
       collabMode: collabMode.value,
+      pageType: pageType.value,
+      pageConfig: pageConfig.value,
+      baseRevNo: baseRevNo.value,
       spaceId: spaceId.value,
       parentId: parentId.value,
     });
@@ -439,7 +470,9 @@ export function usePageEditor() {
       '',
       editorMemberIds(),
       editorMode.value,
-      collabMode.value
+      collabMode.value,
+      pageType.value,
+      pageConfig.value
     );
 
     try {
@@ -452,6 +485,8 @@ export function usePageEditor() {
         allowedTeams: parseAllowedTeams(),
         editorUserIds: editorMemberIds(),
         editorMode: editorMode.value,
+        pageType: pageType.value,
+        pageConfig: pageConfig.value,
       });
       if (result.conflict) {
         saveConflictSession({
@@ -514,15 +549,21 @@ export function usePageEditor() {
   async function publish() {
     // 正文尚未加载完成时不允许发布，否则会把空正文写入正式版
     if (!ready.value) return;
-    if (!content.value.trim() && (page.value?.content ?? '').trim()) return;
+    if (!isStructured.value && !content.value.trim() && (page.value?.content ?? '').trim()) return;
 
     if (isDraftNew.value) {
       await publishNewDraft();
       return;
     }
 
-    const status = await collabSave();
-    if (status === 'conflict') return;
+    await persistDraft();
+    try {
+      const status = await collabSave();
+      if (status === 'conflict') return;
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '发布失败，本地草稿已保留');
+      return;
+    }
 
     published.value = true;
     // 发布成功：本地草稿清掉，阅读页不再提示恢复
@@ -554,7 +595,7 @@ export function usePageEditor() {
 
   watch(pageId, loadEditor, { immediate: true });
 watch(
-  [title, content, visibility, viewerMembers, editorMembers, pageTeams],
+  [title, content, pageType, pageConfig, visibility, viewerMembers, editorMembers, pageTeams],
   scheduleDraftSave,
   {
     deep: true,
@@ -567,7 +608,7 @@ watch(
       draftTimer = null;
     }
     // 卸载前兜底落一次本地草稿，避免防抖未触发导致内容丢失
-    if (editorReady && !suppressDraftSave && content.value.trim()) {
+    if (editorReady && !suppressDraftSave && (content.value.trim() || isStructured.value)) {
       void persistDraft();
     }
   });
@@ -587,6 +628,8 @@ watch(
     content,
     editorMode,
     collabMode,
+    pageType,
+    pageConfig,
     visibility,
     editorMembers,
     viewerMembers,

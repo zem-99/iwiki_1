@@ -36,7 +36,9 @@ export function initSchema() {
     CREATE TABLE IF NOT EXISTS users (
       id TEXT PRIMARY KEY,
       name TEXT NOT NULL,
-      role TEXT NOT NULL DEFAULT '编辑者'
+      role TEXT NOT NULL DEFAULT '编辑者',
+      onboarding_completed INTEGER NOT NULL DEFAULT 0,
+      onboarding_step INTEGER NOT NULL DEFAULT 0
     );
 
     CREATE TABLE IF NOT EXISTS teams (
@@ -240,6 +242,7 @@ export function initSchema() {
     );
   `);
   ensureUserOAuthColumns();
+  ensureUserOnboardingColumns();
   ensurePlatformAdminsTable();
   ensureCommentParentColumn();
   ensurePlatformSettingsTable();
@@ -251,6 +254,8 @@ export function initSchema() {
   backfillPersonalSubSpaces();
   ensurePageEditorsTable();
   ensurePageEditorModeColumn();
+  ensurePageTrashColumn();
+  ensurePageTypeColumns();
   ensurePageDraftTeamsColumn();
   ensurePageRagChunksTable();
   ensureWikiCollabTables();
@@ -374,6 +379,39 @@ function ensurePageEditorModeColumn() {
   // 旧数据全部视为已发布，避免存量文档突然消失。
   if (!cols.some((c) => c.name === 'published')) {
     db.exec(`ALTER TABLE pages ADD COLUMN published INTEGER NOT NULL DEFAULT 1`);
+  }
+}
+
+/** 软删除：回收站保留页面及其版本/权限数据，恢复前不出现在目录。 */
+function ensurePageTrashColumn() {
+  const cols = db.prepare('PRAGMA table_info(pages)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'deleted_at')) {
+    db.exec(`ALTER TABLE pages ADD COLUMN deleted_at TEXT DEFAULT NULL`);
+  }
+  if (!cols.some((c) => c.name === 'deletion_batch_id')) {
+    db.exec(`ALTER TABLE pages ADD COLUMN deletion_batch_id TEXT DEFAULT NULL`);
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_pages_deleted_at ON pages(deleted_at)');
+}
+
+/** 页面类型配置：旧页面统一视为富文档，结构化配置与正文分离。 */
+function ensurePageTypeColumns() {
+  const pageCols = db.prepare('PRAGMA table_info(pages)').all() as { name: string }[];
+  if (!pageCols.some((c) => c.name === 'page_type')) {
+    db.exec(`ALTER TABLE pages ADD COLUMN page_type TEXT NOT NULL DEFAULT 'doc'`);
+  }
+  if (!pageCols.some((c) => c.name === 'page_config')) {
+    db.exec(`ALTER TABLE pages ADD COLUMN page_config TEXT NOT NULL DEFAULT '{}'`);
+  }
+  const draftCols = db.prepare('PRAGMA table_info(page_drafts)').all() as { name: string }[];
+  if (!draftCols.some((c) => c.name === 'base_rev_no')) {
+    db.exec('ALTER TABLE page_drafts ADD COLUMN base_rev_no INTEGER DEFAULT NULL');
+  }
+  if (!draftCols.some((c) => c.name === 'page_type')) {
+    db.exec(`ALTER TABLE page_drafts ADD COLUMN page_type TEXT NOT NULL DEFAULT 'doc'`);
+  }
+  if (!draftCols.some((c) => c.name === 'page_config')) {
+    db.exec(`ALTER TABLE page_drafts ADD COLUMN page_config TEXT NOT NULL DEFAULT '{}'`);
   }
 }
 
@@ -746,6 +784,17 @@ function ensureUserOAuthColumns() {
     db.exec(`ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''`);
     db.exec(`ALTER TABLE users ADD COLUMN avatar_url TEXT NOT NULL DEFAULT ''`);
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_users_oauth_id ON users(oauth_id) WHERE oauth_id IS NOT NULL`);
+  }
+}
+
+function ensureUserOnboardingColumns() {
+  const cols = db.prepare('PRAGMA table_info(users)').all() as { name: string }[];
+  const names = new Set(cols.map((c) => c.name));
+  if (!names.has('onboarding_completed')) {
+    db.exec(`ALTER TABLE users ADD COLUMN onboarding_completed INTEGER NOT NULL DEFAULT 0`);
+  }
+  if (!names.has('onboarding_step')) {
+    db.exec(`ALTER TABLE users ADD COLUMN onboarding_step INTEGER NOT NULL DEFAULT 0`);
   }
 }
 

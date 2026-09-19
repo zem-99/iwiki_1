@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import type { WikiPage, WikiSpace } from '@/stores/wiki';
 import { buildSnippet, highlightSegments } from '@/utils/search-highlight';
+import PageTypeBadge from '@/components/PageTypeBadge.vue';
 
 const props = defineProps<{
   page: WikiPage;
@@ -41,6 +42,7 @@ const isAiGenerated = computed(() => (props.page.content ?? '').startsWith('> ðŸ
         >AI</span>
         <span v-for="(seg, i) in titleParts" :key="i" :class="{ 'doc-card__hit': seg.hit }">{{ seg.text }}</span>
       </h3>
+      <PageTypeBadge :type="page.pageType" />
       <p v-if="space" class="doc-card__space">{{ space.name }}</p>
       <p v-if="hasSnippet" class="doc-card__snippet">
         <span v-for="(seg, i) in snippet" :key="i" :class="{ 'doc-card__hit': seg.hit }">{{ seg.text }}</span>

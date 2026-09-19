@@ -55,6 +55,8 @@ import { getDefaultTeamId } from '../services/default-team.js';
 import { deletePageById, getPageAdminInfo } from '../services/page-admin.js';
 import { listAuditActions, listAuditLogs, listAuditUsers } from '../services/audit-log.js';
 import {
+  canViewPage,
+  getGrantedPageIds,
   getSpaceRow,
   mapSpace,
   setAllowedUsers,
@@ -481,12 +483,16 @@ router.get('/pages/:pageId', (req, res) => {
     res.status(404).json({ error: '文档不存在' });
     return;
   }
+  if (!canViewPage(info.page, info.space, req.user!.id, getGrantedPageIds(req.user!.id), req.user!.role)) {
+    res.status(403).json({ error: '无权查看该文档' });
+    return;
+  }
   res.json(info);
 });
 
 router.delete('/pages/:pageId', (req, res) => {
   try {
-    const result = deletePageById(req.params.pageId.trim());
+    const result = deletePageById(req.params.pageId.trim(), req.user!.id);
     res.json(result);
   } catch (e) {
     const message = e instanceof Error ? e.message : '删除失败';

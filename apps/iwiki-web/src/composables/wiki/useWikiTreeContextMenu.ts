@@ -378,7 +378,7 @@ export function useWikiTreeContextMenu(options: {
       if (!page || !wiki.canDeletePage(page)) return;
       const hasChildren = wiki.getPagesBySpace(page.spaceId).some((p) => p.parentId === page.id);
       const suffix = hasChildren ? '（含子文档）' : '';
-      if (!confirm(`确定删除「${page.title}」${suffix}？`)) return;
+      if (!confirm(`确定将「${page.title}」${suffix}移入回收站？可在个人主页的「回收站」中恢复。`)) return;
       const parentPageId = page.parentId ?? null;
       const pageSpaceId = page.spaceId;
       try {

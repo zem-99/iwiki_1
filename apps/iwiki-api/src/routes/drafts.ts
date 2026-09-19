@@ -3,20 +3,16 @@ import { db } from '../db/init.js';
 import { authMiddleware } from '../middleware/auth.js';
 import {
   canEditPage,
-  canViewPage,
-  getGrantedPageIds,
   getSpaceRow,
   mapPage,
   mapSpace,
   normalizeTeamGrants,
-  recordPageEditors,
-  setAllowedPageTeams,
-  setAllowedUsers,
   withCreatorAllowed,
 } from '../services/permission.js';
-import { setPublished } from '../services/page-state.js';
 import { ensureSpaceQuota } from '../services/space-quota.js';
-import type { Visibility } from '../types.js';
+import type { Visibility, PageType } from '../types.js';
+import { normalizePageConfig, parsePageConfig, PAGE_TYPES } from '../services/page-types.js';
+import { savePageWithMerge } from '../services/collab/collab-service.js';
 
 const router = Router({ mergeParams: true });
 
@@ -65,6 +61,9 @@ router.get('/:pageId/draft', authMiddleware, (req, res) => {
         visibility: Visibility;
         allowed_user_ids: string;
         allowed_teams?: string;
+        page_type: PageType;
+        page_config: string;
+        base_rev_no: number | null;
         updated_at: string;
       }
     | undefined;
@@ -82,6 +81,9 @@ router.get('/:pageId/draft', authMiddleware, (req, res) => {
       allowedUserIds: JSON.parse(draft.allowed_user_ids) as string[],
       allowedTeams: safeParseTeams(draft.allowed_teams),
       updatedAt: draft.updated_at,
+      pageType: draft.page_type,
+      pageConfig: parsePageConfig(draft.page_config),
+      baseRevNo: draft.base_rev_no ?? undefined,
     },
   });
 });
@@ -92,24 +94,38 @@ router.put('/:pageId/draft', authMiddleware, (req, res) => {
     res.status(check.status).json({ error: check.error });
     return;
   }
-  const { title, content, visibility, allowedUserIds = [], allowedTeams = [] } = req.body as {
+  const { title, content, visibility, allowedUserIds = [], allowedTeams = [], pageType, pageConfig, baseRevNo } = req.body as {
     title: string;
     content: string;
     visibility: Visibility;
+    pageType?: PageType;
+    pageConfig?: Record<string, unknown>;
+    baseRevNo?: number;
     allowedUserIds?: string[];
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
   };
+  if ((pageType !== undefined && !PAGE_TYPES.includes(pageType)) ||
+      (pageConfig !== undefined && (!pageConfig || typeof pageConfig !== 'object' || Array.isArray(pageConfig))) ||
+      (baseRevNo !== undefined && (!Number.isSafeInteger(baseRevNo) || baseRevNo < 1))) {
+    res.status(400).json({ error: '无效的页面类型、配置或基线版本' });
+    return;
+  }
+  const type = pageType ?? check.page!.pageType ?? 'doc';
+  const config = pageConfig === undefined ? check.page!.pageConfig ?? {} : normalizePageConfig(type, pageConfig);
   const now = new Date().toISOString();
   db.prepare(`
-    INSERT INTO page_drafts (page_id, user_id, title, content, visibility, allowed_user_ids, allowed_teams, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    INSERT INTO page_drafts (page_id, user_id, title, content, visibility, allowed_user_ids, allowed_teams, updated_at, page_type, page_config, base_rev_no)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(page_id, user_id) DO UPDATE SET
       title = excluded.title,
       content = excluded.content,
       visibility = excluded.visibility,
       allowed_user_ids = excluded.allowed_user_ids,
       allowed_teams = excluded.allowed_teams,
-      updated_at = excluded.updated_at
+      updated_at = excluded.updated_at,
+      page_type = excluded.page_type,
+      page_config = excluded.page_config,
+      base_rev_no = excluded.base_rev_no
   `).run(
     req.params.pageId,
     req.user!.id,
@@ -118,12 +134,15 @@ router.put('/:pageId/draft', authMiddleware, (req, res) => {
     visibility,
     JSON.stringify(allowedUserIds),
     JSON.stringify(normalizeTeamGrants(allowedTeams)),
-    now
+    now,
+    type,
+    JSON.stringify(config),
+    baseRevNo ?? null
   );
   res.json({ ok: true, updatedAt: now });
 });
 
-router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
+router.post('/:pageId/draft/publish', authMiddleware, async (req, res) => {
   const check = getPageOr403(req.params.pageId, req.user!.id, req.user!.role);
   if ('error' in check && check.error) {
     res.status(check.status).json({ error: check.error });
@@ -138,12 +157,18 @@ router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
         visibility: Visibility;
         allowed_user_ids: string;
         allowed_teams?: string;
+        page_type: PageType;
+        page_config: string;
+        base_rev_no: number | null;
       }
     | undefined;
 
   const body = req.body as {
     title?: string;
     content?: string;
+    pageType?: PageType;
+    pageConfig?: Record<string, unknown>;
+    baseRevNo?: number;
     visibility?: Visibility;
     allowedUserIds?: string[];
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
@@ -164,33 +189,33 @@ router.post('/:pageId/draft/publish', authMiddleware, (req, res) => {
     body.allowedTeams ?? safeParseTeams(draft?.allowed_teams)
   );
 
-  const now = new Date().toISOString().slice(0, 10);
-  // 发布即写入正式正文：只校验增量字节（含祖先空间配额）
-  const sizeDelta = Math.max(
-    0,
-    Buffer.byteLength(content, 'utf8') - Buffer.byteLength(check.page!.content, 'utf8')
-  );
+  const sizeDelta = Math.max(0, Buffer.byteLength(content, 'utf8') - Buffer.byteLength(check.page!.content, 'utf8'));
   if (!ensureSpaceQuota(res, check.page!.spaceId, { bytes: sizeDelta })) return;
-  db.prepare(`
-    UPDATE pages SET title = ?, content = ?, visibility = ?, updated_at = ?
-    WHERE id = ?
-  `).run(title, content, vis, now, req.params.pageId);
-  setAllowedUsers('page', req.params.pageId, allowed);
-  setAllowedPageTeams(req.params.pageId, teams);
-  recordPageEditors(req.params.pageId, check.page!.editorId, req.user!.id);
-  // 云草稿发布 = 正式发布：转为已发布并对允许的用户可见
-  setPublished(req.params.pageId, true);
-  db.prepare('DELETE FROM page_drafts WHERE page_id = ? AND user_id = ?').run(
-    req.params.pageId,
-    req.user!.id
-  );
-  db.prepare('UPDATE spaces SET updated_at = ? WHERE id = ?').run(now, check.page!.spaceId);
-  const page = mapPage(
-    db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as Parameters<
-      typeof mapPage
-    >[0]
-  );
-  res.json({ page });
+  // Publishing drafts uses the same revision/config contract as the editor.
+  // Missing historic baselines must not turn an old draft into a current edit.
+  try {
+    const result = await savePageWithMerge({
+      pageId: req.params.pageId,
+      userId: req.user!.id,
+      userRole: req.user!.role,
+      baseRevNo: body.baseRevNo ?? draft?.base_rev_no ?? 0,
+      draftContent: content,
+      title,
+      visibility: vis,
+      allowedUserIds: allowed,
+      allowedTeams: teams,
+      pageType: body.pageType ?? draft?.page_type ?? check.page!.pageType,
+      pageConfig: body.pageConfig ?? (draft ? parsePageConfig(draft.page_config) : check.page!.pageConfig),
+    });
+    if (result.code === 409) {
+      res.status(409).json(result);
+      return;
+    }
+    res.json({ page: result.page });
+  } catch (e) {
+    const err = e as Error & { status?: number };
+    res.status(err.status ?? 500).json({ error: err.message });
+  }
 });
 
 router.delete('/:pageId/draft', authMiddleware, (req, res) => {

@@ -15,7 +15,7 @@ function listValidRevisions(pageId: string): WikiRevisionRow[] {
 
 /** 还原 pageId 在 targetRevNo 的完整文本 */
 export function loadRevisionText(pageId: string, targetRevNo: number): string {
-  if (targetRevNo <= 0) {
+  if (!Number.isSafeInteger(targetRevNo) || targetRevNo <= 0) {
     throw new Error('基线版本已过期，请刷新页面获取最新文档');
   }
 
@@ -25,7 +25,7 @@ export function loadRevisionText(pageId: string, targetRevNo: number): string {
   }
 
   const target = revs.find((r) => r.rev_no === targetRevNo);
-  if (!target && targetRevNo > revs[revs.length - 1]!.rev_no) {
+  if (!target) {
     throw new Error('基线版本已过期，请刷新页面获取最新文档');
   }
 
@@ -37,7 +37,12 @@ export function loadRevisionText(pageId: string, targetRevNo: number): string {
   let text = gunzipText(snapshot.full_content);
   const between = revs.filter((r) => r.rev_no > snapshot.rev_no && r.rev_no <= targetRevNo);
 
+  let previousRevNo = snapshot.rev_no;
   for (const rev of between) {
+    if (rev.rev_no !== previousRevNo + 1) {
+      throw new Error('版本链不完整，请选择其他版本');
+    }
+    previousRevNo = rev.rev_no;
     if (rev.is_snapshot === 1 && rev.full_content) {
       text = gunzipText(rev.full_content);
       continue;
@@ -56,6 +61,34 @@ export function getLatestRevNo(pageId: string): number {
     .prepare(`SELECT MAX(rev_no) AS revNo FROM wiki_revision WHERE page_id = ? AND expire_mark = 0`)
     .get(pageId) as { revNo: number | null } | undefined;
   return row?.revNo ?? 0;
+}
+
+export type RevisionSummary = {
+  revNo: number;
+  editorId: string;
+  createdAt: string;
+  isSnapshot: boolean;
+};
+
+/** 只读版本列表，正文仍按需通过 loadRevisionText 读取。 */
+export function listRevisionSummaries(pageId: string, limit = 50): RevisionSummary[] {
+  const safeLimit = Math.min(100, Math.max(1, Math.floor(limit)));
+  const rows = db.prepare(
+    `SELECT rev_no, editor_uid, create_ts, is_snapshot
+     FROM wiki_revision WHERE page_id = ? AND expire_mark = 0
+     ORDER BY rev_no DESC LIMIT ?`
+  ).all(pageId, safeLimit) as {
+    rev_no: number;
+    editor_uid: string;
+    create_ts: number;
+    is_snapshot: number;
+  }[];
+  return rows.map((row) => ({
+    revNo: row.rev_no,
+    editorId: row.editor_uid,
+    createdAt: new Date(row.create_ts).toISOString(),
+    isSnapshot: Boolean(row.is_snapshot),
+  }));
 }
 
 export function getLatestPageText(pageId: string): string {

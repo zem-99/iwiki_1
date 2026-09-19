@@ -7,6 +7,12 @@ import { normalizeMarkdownContent } from '../markdown-normalize.js';
 
 /** 若页面尚无版本，从 pages.content 初始化 rev 1 快照 */
 export function ensureInitialRevision(pageId: string, editorUid: string): number {
+  const existing = db.prepare('SELECT deleted_at FROM pages WHERE id = ?').get(pageId) as
+    | { deleted_at: string | null }
+    | undefined;
+  if (!existing || existing.deleted_at) {
+    throw Object.assign(new Error('页面不存在或已删除'), { status: 404 });
+  }
   const latest = getLatestRevNo(pageId);
   if (latest > 0) return latest;
 
