@@ -159,6 +159,41 @@ watch(
   }
 );
 
+/** 当前段落的样式（供下拉回显） */
+const headingValue = computed(() => {
+  const instance = editor.value;
+  if (!instance) return '0';
+  for (const level of [1, 2, 3, 4, 5, 6] as const) {
+    if (instance.isActive('heading', { level })) return String(level);
+  }
+  return '0';
+});
+
+function isActive(name: string): boolean {
+  return Boolean(editor.value?.isActive(name));
+}
+
+function toggleBlock(name: 'bulletList' | 'orderedList' | 'blockquote') {
+  const instance = editor.value;
+  if (!instance) return;
+  if (name === 'bulletList') run(() => instance.chain().focus().toggleBulletList().run() ?? false);
+  else if (name === 'orderedList') run(() => instance.chain().focus().toggleOrderedList().run() ?? false);
+  else run(() => instance.chain().focus().toggleBlockquote().run() ?? false);
+}
+
+/** 代码块与表格是块结构，切换后同步回 markdown */
+function toggleCodeBlock() {
+  const instance = editor.value;
+  if (!instance) return;
+  run(() => instance.chain().focus().toggleCodeBlock().run() ?? false);
+}
+
+function applyLanguage() {
+  const instance = editor.value;
+  if (!instance) return;
+  run(() => instance.chain().focus().updateAttributes('codeBlock', { language: language.value }).run() ?? false);
+}
+
 function run(command: () => boolean) {
   editor.value?.chain().focus();
   command();
@@ -189,12 +224,13 @@ function insertTable() {
   if (!htmlToMarkdown().includes(defaultTableMarkdown())) emitCommitted();
 }
 
-function toggleMark(mark: 'bold' | 'italic' | 'code') {
+function toggleMark(mark: 'bold' | 'italic' | 'strike' | 'code') {
   run(() => {
     const chain = editor.value?.chain().focus();
     if (!chain) return false;
     if (mark === 'bold') return chain.toggleBold().run();
     if (mark === 'italic') return chain.toggleItalic().run();
+    if (mark === 'strike') return chain.toggleStrike().run();
     return chain.toggleCode().run();
   });
 }
@@ -282,15 +318,34 @@ const headingLabel = computed(() => {
 <template>
   <div ref="root" class="sl-block" :class="{ 'sl-block--fullscreen': fullscreen }" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd">
     <div class="sl-block__chrome" @mousedown.prevent="editor?.commands.focus()">
-      <select class="sl-block__select" :value="headingLabel === '正文' ? '0' : headingLabel.slice(-1)" aria-label="段落样式" @change="setHeading(Number(($event.target as HTMLSelectElement).value) as 0|1|2|3|4|5|6)">
+      <!-- 段落样式：当前行是标题就显示对应级别，否则是正文 -->
+      <select
+        class="sl-block__select"
+        :value="headingValue"
+        aria-label="段落样式"
+        title="段落样式：正文或 1–6 级标题"
+        @change="setHeading(Number(($event.target as HTMLSelectElement).value) as 0|1|2|3|4|5|6)"
+      >
         <option value="0">正文</option>
         <option v-for="level in 6" :key="level" :value="level">标题 {{ level }}</option>
       </select>
-      <button type="button" @click="toggleMark('bold')">粗体</button>
-      <button type="button" @click="toggleMark('italic')">斜体</button>
-      <button type="button" @click="toggleMark('code')">行内码</button>
-      <button type="button" @click="toggleLink">链接</button>
-      <select v-model="language" aria-label="代码语言">
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" class="sl-block__mark" :class="{ 'sl-block__on': isActive('bold') }" title="粗体 Ctrl+B" @click="toggleMark('bold')">B</button>
+      <button type="button" class="sl-block__mark sl-block__mark--italic" :class="{ 'sl-block__on': isActive('italic') }" title="斜体 Ctrl+I" @click="toggleMark('italic')">I</button>
+      <button type="button" class="sl-block__mark sl-block__mark--strike" :class="{ 'sl-block__on': isActive('strike') }" title="删除线" @click="toggleMark('strike')">S</button>
+      <button type="button" class="sl-block__mark" :class="{ 'sl-block__on': isActive('code') }" title="行内代码 Ctrl+E" @click="toggleMark('code')">‹›</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('link') }" title="插入链接" @click="toggleLink">链接</button>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" :class="{ 'sl-block__on': isActive('bulletList') }" title="无序列表" @click="toggleBlock('bulletList')">列表</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('orderedList') }" title="有序列表" @click="toggleBlock('orderedList')">编号</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('blockquote') }" title="引用" @click="toggleBlock('blockquote')">引用</button>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" :class="{ 'sl-block__on': isActive('codeBlock') }" title="代码块" @click="toggleCodeBlock">代码块</button>
+      <!-- 代码语言只在光标位于代码块内时出现，平时不占位 -->
+      <select v-if="isActive('codeBlock')" v-model="language" class="sl-block__select" aria-label="代码语言" @change="applyLanguage">
         <option value="plaintext">纯文本</option>
         <option value="javascript">JavaScript</option>
         <option value="typescript">TypeScript</option>
@@ -299,10 +354,8 @@ const headingLabel = computed(() => {
         <option value="bash">Bash</option>
         <option value="sql">SQL</option>
       </select>
-      <button type="button" @click="insertCode">代码块</button>
-      <button type="button" @click="insertTable">表格</button>
-      <button type="button" @click="run(() => editor?.chain().focus().toggleBulletList().run() ?? false)">列表</button>
-      <button type="button" @click="run(() => editor?.chain().focus().toggleBlockquote().run() ?? false)">引用</button>
+      <button type="button" title="插入表格" @click="insertTable">表格</button>
+
       <button type="button" class="sl-block__fullscreen" @click="setFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</button>
     </div>
     <div v-if="bubbleVisible" ref="toolbar" class="sl-block__bubble" :style="bubbleStyle">
@@ -332,6 +385,11 @@ const headingLabel = computed(() => {
 .sl-block__chrome { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding: .45rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #fff; }
 .sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .28rem .45rem; font: inherit; font-size: .72rem; cursor: pointer; }
 .sl-block__chrome button:hover, .sl-block__chrome select:hover { background: #f8fafc; border-color: #94a3b8; }
+.sl-block__chrome .sl-block__on { background: #eef4ff; border-color: #93b4ff; color: #1d4ed8; }
+.sl-block__sep { width: 1px; height: 1rem; margin: 0 .1rem; background: #e2e8f0; }
+.sl-block__mark { min-width: 1.7rem; padding: .28rem .35rem !important; font-weight: 600; }
+.sl-block__mark--italic { font-style: italic; }
+.sl-block__mark--strike { text-decoration: line-through; }
 .sl-block__fullscreen { margin-left: auto; }
 .sl-block__canvas { flex: 1; min-height: 0; overflow: auto; padding: 1.5rem clamp(1rem, 7vw, 6rem) 5rem; }
 .sl-block__content { max-width: 860px; min-height: 100%; margin: 0 auto; outline: none; color: #1f2937; line-height: 1.75; }
