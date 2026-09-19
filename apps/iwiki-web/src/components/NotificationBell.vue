@@ -78,14 +78,16 @@
           <p>暂无通知</p>
         </div>
 
-        <div 
-          v-else 
-          class="notification-item"
-          :class="{ 'unread': !notification.is_read }"
-          v-for="notification in notifications"
-          :key="notification.id"
-          @click="markAsRead(notification.id)"
-        >
+        <template v-else>
+        <div v-for="group in groupedNotifications" :key="group.label" class="notification-group">
+          <p class="notification-group-label">{{ group.label }}</p>
+          <div
+            class="notification-item"
+            :class="{ 'unread': !notification.is_read }"
+            v-for="notification in group.items"
+            :key="notification.id"
+            @click="markAsRead(notification.id)"
+          >
           <div class="notification-content">
             <div class="notification-title">{{ decodeHtmlEntities(notification.title) }}</div>
             <div class="notification-text">{{ decodeHtmlEntities(notification.content) }}</div>
@@ -112,6 +114,8 @@
             </button>
           </div>
         </div>
+        </div>
+      </template>
       </div>
 
       <div v-if="hasMoreNotifications" class="dropdown-footer">
@@ -161,6 +165,30 @@ const actingId = ref('');
 
 // 计算属性
 const hasUnreadNotifications = computed(() => unreadCount.value > 0);
+
+/** 通知按时间段分组：今天 / 昨天 / 本周 / 更早，便于扫读 */
+const groupedNotifications = computed(() => {
+  const now = new Date();
+  const startOfToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startOfYesterday = startOfToday - 86400000;
+  const weekStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  weekStart.setDate(weekStart.getDate() - (now.getDay() + 6) % 7);
+  const startOfWeek = weekStart.getTime();
+  const buckets: { label: string; items: Notification[] }[] = [
+    { label: '今天', items: [] },
+    { label: '昨天', items: [] },
+    { label: '本周', items: [] },
+    { label: '更早', items: [] },
+  ];
+  for (const n of notifications.value) {
+    const t = new Date(n.created_at).getTime();
+    if (t >= startOfToday) buckets[0].items.push(n);
+    else if (t >= startOfYesterday) buckets[1].items.push(n);
+    else if (t >= startOfWeek) buckets[2].items.push(n);
+    else buckets[3].items.push(n);
+  }
+  return buckets.filter((b) => b.items.length > 0);
+});
 
 /** 是否为「待审批的访问申请」通知（metadata 里带 access_request_id） */
 const isPendingAccessRequest = (notification: Notification): boolean =>
@@ -250,23 +278,25 @@ const toggleDropdown = () => {
   }
 };
 
-const loadNotifications = async () => {
+const loadNotifications = async (append = false) => {
   if (loading.value) return;
-  
+  const offset = append ? pagination.value.offset + pagination.value.limit : 0;
   loading.value = true;
   try {
     const response = await NotificationAPI.getNotifications({
       limit: pagination.value.limit,
-      offset: pagination.value.offset
+      offset
     });
-    
+
     if (response.code === 0) {
-      notifications.value = response.data;
+      const items = append ? [...notifications.value, ...response.data] : response.data;
+      notifications.value = [...new Map(items.map((item) => [item.id, item])).values()];
       pagination.value = {
         ...pagination.value,
+        offset,
         total: response.pagination?.total || 0
       };
-      hasMoreNotifications.value = pagination.value.offset + pagination.value.limit < pagination.value.total;
+      hasMoreNotifications.value = offset + pagination.value.limit < pagination.value.total;
       await enrichAccessRequestIds();
     }
   } catch (error) {
@@ -279,8 +309,7 @@ const loadNotifications = async () => {
 const loadMore = async () => {
   if (loading.value || !hasMoreNotifications.value) return;
   
-  pagination.value.offset += pagination.value.limit;
-  await loadNotifications();
+  await loadNotifications(true);
 };
 
 const markAsRead = async (notificationId: string) => {
@@ -540,6 +569,18 @@ const showNotificationToast = (notification: Notification) => {
 .empty-icon {
   margin-bottom: 16px;
   opacity: 0.3;
+}
+
+.notification-group-label {
+  margin: 0;
+  padding: 8px 16px 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #94a3b8;
+  position: sticky;
+  top: 0;
+  background: #fff;
+  z-index: 1;
 }
 
 .notification-item {

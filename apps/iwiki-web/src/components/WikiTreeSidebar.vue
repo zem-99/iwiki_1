@@ -49,6 +49,7 @@ const {
   publishVisibility,
   sharedSpaces,
   submitPublish,
+  startNewDocument,
 } = useWikiTreeContextMenu({
   onPageCreated: (spaceId, _pageId, parentId) => {
     const next = new Set(expanded.value);
@@ -274,6 +275,7 @@ function toPageNode(
     locked?: boolean;
     hasChildren?: boolean;
     collabMode?: 'collab' | 'normal';
+    pageType?: 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume';
   }
 ): BranchNode {
   const loadedChildren = wiki.getChildPages(spaceId, p.id);
@@ -289,6 +291,7 @@ function toPageNode(
     isPersonal,
     hasChildren,
     collabMode: p.collabMode,
+    pageType: p.pageType,
     children: hasChildren ? buildPageNodes(spaceId, isPersonal, p.id) : undefined,
   };
 }
@@ -589,7 +592,18 @@ const showHeadAdd = computed(() => {
   return wiki.canCreateSubSpace(space) || wiki.canCreatePageInSpace(space);
 });
 
-function onHeadAdd(e: MouseEvent) {
+/**
+ * 侧栏头部「+」：
+ * - 首页：弹菜单（新建知识库等）
+ * - 空间内：直接开「选择文档类型」，创建文档只有这一层；
+ *   新建子空间 / 共享空间仍在空间名称的右键菜单里，功能不丢。
+ */
+async function onHeadAdd(e: MouseEvent) {
+  const space = scopedRoot.value;
+  if (!isHome.value && space && wiki.canCreatePageInSpace(space)) {
+    await startNewDocument(space.id, null, 'rich');
+    return;
+  }
   openMenu(e, rootContextTarget());
 }
 </script>
@@ -597,6 +611,7 @@ function onHeadAdd(e: MouseEvent) {
 <template>
   <aside
     class="wiki-tree"
+    data-onboarding-target="space-list"
     :class="{
       'wiki-tree--resizing': resizing,
       'wiki-tree--mobile-open': ui.sidebarMobileOpen,

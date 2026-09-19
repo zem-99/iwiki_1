@@ -36,7 +36,7 @@ const router = Router();
 const REMIND_INTERVAL_MS = 5 * 60 * 1000;
 
 function getPageRow(pageId: string) {
-  return db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
+  return db.prepare('SELECT * FROM pages WHERE id = ? AND deleted_at IS NULL').get(pageId) as
     | Parameters<typeof mapPage>[0]
     | undefined;
 }
@@ -255,7 +255,9 @@ router.post('/access-requests/:requestId/remind', authMiddleware, (req, res) => 
 router.get('/me/access-requests', authMiddleware, (req, res) => {
   const rows = db
     .prepare(
-      'SELECT * FROM access_requests WHERE user_id = ? ORDER BY created_at DESC'
+      `SELECT ar.* FROM access_requests ar
+       JOIN pages p ON p.id = ar.page_id AND p.deleted_at IS NULL
+       WHERE ar.user_id = ? ORDER BY ar.created_at DESC`
     )
     .all(req.user!.id) as AccessRequestRow[];
   res.json({ requests: rows.map(mapAccessRequestDetail) });
@@ -268,7 +270,7 @@ router.get('/me/pending-approvals', authMiddleware, (req, res) => {
     .prepare(
       `SELECT ar.* FROM access_requests ar
        INNER JOIN pages p ON p.id = ar.page_id
-       WHERE ar.status = 'pending' AND (p.editor_id = ? OR ? = 1)
+       WHERE p.deleted_at IS NULL AND ar.status = 'pending' AND (p.editor_id = ? OR ? = 1)
        ORDER BY ar.created_at DESC`
     )
     .all(userId, isAdmin ? 1 : 0) as AccessRequestRow[];

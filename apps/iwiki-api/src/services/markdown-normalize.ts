@@ -29,10 +29,10 @@ export function normalizeMarkdownContent(raw: string): string {
   return s;
 }
 
-export type EditorMode = 'rich' | 'markdown';
+export type EditorMode = 'rich' | 'markdown' | 'block';
 
 export function parseEditorMode(v: unknown): EditorMode | null {
-  if (v === 'rich' || v === 'markdown') return v;
+  if (v === 'rich' || v === 'markdown' || v === 'block') return v;
   return null;
 }
 

@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import AddDocButton from '@/components/AddDocButton.vue';
+import RecycleBin from '@/components/RecycleBin.vue';
 import CodeWikiRegisterModal from '@/components/CodeWikiRegisterModal.vue';
 import CodeWikiQuotaRequestModal from '@/components/CodeWikiQuotaRequestModal.vue';
 import { useProfilePage, type ProfileTab } from '@/composables/wiki/useProfilePage';
@@ -68,10 +69,11 @@ const avatarUrl = useUserAvatar();
 const showCodeWikiModal = ref(false);
 const showQuotaRequestModal = ref(false);
 
-/** 个人主页 6 个 tab */
+/** 个人主页 tab */
 type ProfileTabDef = { key: ProfileTab; label: string; badge?: number; warn?: boolean };
 const profileTabs = computed<ProfileTabDef[]>(() => [
   { key: 'documents', label: '我的文档' },
+  { key: 'trash', label: '回收站' },
   { key: 'requests', label: '我的申请', badge: pendingRequestCount.value },
   { key: 'approvals', label: '待我审批', badge: pendingApprovalCount.value, warn: true },
   { key: 'codewiki', label: 'CodeWiki' },
@@ -283,6 +285,7 @@ onBeforeUnmount(() => {
         role="tab"
         class="profile-tab"
         :class="{ 'profile-tab--active': activeTab === t.key }"
+        :aria-selected="activeTab === t.key"
         @click="switchTab(t.key)"
       >
         {{ t.label }}
@@ -333,6 +336,8 @@ onBeforeUnmount(() => {
         </div>
       </section>
     </div>
+
+    <RecycleBin v-else-if="activeTab === 'trash'" />
 
     <!-- 我的申请 -->
     <div v-else-if="activeTab === 'requests'">

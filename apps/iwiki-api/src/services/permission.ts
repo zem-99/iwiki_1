@@ -1,6 +1,8 @@
 import { db } from '../db/init.js';
 import type { Page, Space, SpaceAccessRole, TeamMemberRole, User, Visibility } from '../types.js';
 import { isPlatformAdmin } from './platform-admin.js';
+import { parseEditorMode } from './markdown-normalize.js';
+import { parsePageConfig, parsePageType } from './page-types.js';
 
 /**
  * 姓名清洗。
@@ -96,7 +98,9 @@ function getExtraTeamAccess(space: Space, userId: string): SpaceAccessRole | und
 }
 
 export function getUserById(id: string): User | undefined {
-  const row = db.prepare('SELECT id, name, role, email, avatar_url, oauth_id FROM users WHERE id = ?').get(id) as
+  const row = db.prepare(
+    'SELECT id, name, role, email, avatar_url, oauth_id, onboarding_completed, onboarding_step FROM users WHERE id = ?'
+  ).get(id) as
     | {
         id: string;
         name: string;
@@ -104,6 +108,8 @@ export function getUserById(id: string): User | undefined {
         email?: string;
         avatar_url?: string;
         oauth_id?: string;
+        onboarding_completed?: number;
+        onboarding_step?: number;
       }
     | undefined;
   if (!row) return undefined;
@@ -114,6 +120,8 @@ export function getUserById(id: string): User | undefined {
     email: row.email,
     avatarUrl: row.avatar_url?.trim() || undefined,
     oauthId: row.oauth_id,
+    onboardingCompleted: Boolean(row.onboarding_completed),
+    onboardingStep: Math.max(0, Math.min(6, Math.trunc(row.onboarding_step ?? 0))),
   };
 }
 
@@ -163,6 +171,10 @@ export function mapSpace(row: NonNullable<ReturnType<typeof getSpaceRow>>): Spac
   };
 }
 
+function getPageDeletedAt(pageId: string): string | null {
+  return (db.prepare('SELECT deleted_at FROM pages WHERE id = ?').get(pageId) as { deleted_at: string | null } | undefined)?.deleted_at ?? null;
+}
+
 export function mapPage(row: {
   id: string;
   space_id: string;
@@ -176,13 +188,17 @@ export function mapPage(row: {
   editor_mode?: string | null;
   published?: number | null;
   collab_mode?: string | null;
+  page_type?: string | null;
+  page_config?: string | null;
+  deleted_at?: string | null;
 }): Page {
   const editor = getUserById(row.editor_id);
   const editorUserIds = getPageEditorIds(row.id);
-  const editorMode = row.editor_mode === 'markdown' ? 'markdown' : 'rich';
+  const editorMode = parseEditorMode(row.editor_mode) ?? 'rich';
   const collabMode = row.collab_mode === 'normal' ? 'normal' : 'collab';
   return {
     id: row.id,
+    deletedAt: row.deleted_at === undefined ? getPageDeletedAt(row.id) : row.deleted_at,
     spaceId: row.space_id,
     parentId: row.parent_id,
     title: row.title,
@@ -198,6 +214,8 @@ export function mapPage(row: {
     editors: getPageEditorsForDisplay(row.editor_id, row.id),
     editorMode,
     collabMode,
+    pageType: parsePageType(row.page_type),
+    pageConfig: parsePageConfig(row.page_config),
     published: row.published === undefined || row.published === null ? true : Boolean(row.published),
   };
 }
@@ -215,6 +233,9 @@ export function mapPageTreeMeta(
     editor_mode?: string | null;
     published?: number | null;
     collab_mode?: string | null;
+    page_type?: string | null;
+    page_config?: string | null;
+    deleted_at?: string | null;
   },
   allowedUserIds: string[],
   allowedTeams: { teamId: string; role: SpaceAccessRole }[] = [],
@@ -226,6 +247,7 @@ export function mapPageTreeMeta(
 ): Page {
   return {
     id: row.id,
+    deletedAt: row.deleted_at === undefined ? getPageDeletedAt(row.id) : row.deleted_at,
     spaceId: row.space_id,
     parentId: row.parent_id,
     title: row.title,
@@ -239,8 +261,10 @@ export function mapPageTreeMeta(
     editorUserIds: [],
     editors: [],
     viewCount: 0,
-    editorMode: row.editor_mode === 'markdown' ? 'markdown' : 'rich',
+    editorMode: parseEditorMode(row.editor_mode) ?? 'rich',
     collabMode: row.collab_mode === 'normal' ? 'normal' : 'collab',
+    pageType: parsePageType(row.page_type),
+    pageConfig: parsePageConfig(row.page_config),
     published:
       row.published === undefined || row.published === null ? true : Boolean(row.published),
   };
@@ -252,7 +276,7 @@ export function getParentIdsWithChildren(pageIds: string[]): Set<string> {
   const placeholders = pageIds.map(() => '?').join(',');
   const rows = db
     .prepare(
-      `SELECT DISTINCT parent_id AS id FROM pages WHERE parent_id IN (${placeholders})`
+      `SELECT DISTINCT parent_id AS id FROM pages WHERE deleted_at IS NULL AND parent_id IN (${placeholders})`
     )
     .all(...pageIds) as { id: string }[];
   return new Set(rows.map((r) => r.id));
@@ -385,6 +409,7 @@ export function getPageTeamAccessByUser(userId: string): Map<string, SpaceAccess
 /** 批量权限上下文：一次加载鉴权所需的全部映射，避免列表/搜索逐页 N+1 */
 export type AccessContext = {
   userId: string;
+  deletedPageIds: Set<string>;
   isAdmin: boolean;
   granted: Set<string>;
   spaceMap: Map<string, Space>;
@@ -404,6 +429,7 @@ export function buildAccessContext(user: { id: string }): AccessContext {
   }
   return {
     userId: user.id,
+    deletedPageIds: new Set((db.prepare('SELECT id FROM pages WHERE deleted_at IS NOT NULL').all() as { id: string }[]).map((row) => row.id)),
     isAdmin: isPlatformAdmin(user.id),
     granted: new Set(getGrantedPageIds(user.id)),
     spaceMap,
@@ -430,6 +456,9 @@ export function mapPageForList(
     updated_at: string;
     editor_mode?: string | null;
     published?: number | null;
+    page_type?: string | null;
+    page_config?: string | null;
+    deleted_at?: string | null;
   },
   ctx: AccessContext
 ): Page {
@@ -437,6 +466,7 @@ export function mapPageForList(
   const editorIds = [...new Set([row.editor_id, ...editorUserIds])].filter(Boolean);
   return {
     id: row.id,
+    deletedAt: row.deleted_at ?? (ctx.deletedPageIds.has(row.id) ? 'deleted' : null),
     spaceId: row.space_id,
     parentId: row.parent_id,
     title: row.title,
@@ -450,7 +480,9 @@ export function mapPageForList(
     allowedTeams: ctx.allowedTeamsByPage.get(row.id) ?? [],
     editorUserIds,
     editors: editorIds.map((id) => ({ id, name: sanitizeUserName(ctx.userNames.get(id)) })),
-    editorMode: row.editor_mode === 'markdown' ? 'markdown' : 'rich',
+    editorMode: parseEditorMode(row.editor_mode) ?? 'rich',
+    pageType: parsePageType(row.page_type),
+    pageConfig: parsePageConfig(row.page_config),
     published:
       row.published === undefined || row.published === null ? true : Boolean(row.published),
   };
@@ -553,6 +585,7 @@ function canViewPageCore(
   spaceVisible: boolean,
   isAdmin: boolean
 ): boolean {
+  if (page.deletedAt) return false;
   // 未发布草稿：仅创建者 / 协同编辑者可见（平台管理员也看不到别人的草稿，除非被加为编辑者）
   if (page.published === false) {
     const isDraftOwner =
@@ -599,6 +632,7 @@ export function canViewPage(
 }
 
 export function canEditPage(page: Page, space: Space, userId: string, _userRole?: string): boolean {
+  if (page.deletedAt) return false;
   if (!canViewSpace(space, userId)) return false;
   if (page.editorId === userId) return true;
   if (page.editorUserIds?.includes(userId)) return true;
@@ -611,6 +645,7 @@ export function canEditPage(page: Page, space: Space, userId: string, _userRole?
 }
 
 export function canDeletePage(page: Page, space: Space, userId: string): boolean {
+  if (page.deletedAt) return false;
   if (space.isPersonal && space.ownerId !== userId) return false;
   if (isPlatformAdmin(userId)) return true;
   if (!canViewSpace(space, userId)) return false;

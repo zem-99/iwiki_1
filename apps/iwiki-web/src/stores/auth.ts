@@ -4,6 +4,7 @@ import { getToken, clearToken, api } from '@/services/api';
 import { persistAuth, clearPersistedAuth, loadPersistedUser } from '@/composables/auth/oauth-session';
 import { useWikiStore } from '@/stores/wiki';
 import { useAiHomeChatStore } from '@/stores/ai-home-chat';
+import { useOnboardingStore } from '@/stores/onboarding';
 
 export const useAuthStore = defineStore('auth', () => {
   const user = ref<import('@/composables/auth/oauth-session').SessionUser | null>(null);
@@ -65,6 +66,7 @@ export const useAuthStore = defineStore('auth', () => {
   }
 
   function logout() {
+    useOnboardingStore().resetForLogout();
     clearPersistedAuth();
     user.value = null;
     useWikiStore().reset();

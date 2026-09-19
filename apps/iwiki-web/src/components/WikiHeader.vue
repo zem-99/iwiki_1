@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import { useWikiUiStore } from '@/stores/wiki-ui';
 import { useAuthStore } from '@/stores/auth';
+import { useOnboardingStore } from '@/stores/onboarding';
 import NotificationBell from '@/components/NotificationBell.vue';
 import EditRequestButton from '@/components/EditRequestButton.vue';
 import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
@@ -16,6 +17,7 @@ const router = useRouter();
 const wiki = useWikiStore();
 const ui = useWikiUiStore();
 const auth = useAuthStore();
+const onboarding = useOnboardingStore();
 const { startNewDocument } = useStartNewDocument();
 const avatarUrl = useUserAvatar();
 
@@ -29,6 +31,11 @@ const page = computed(() => {
   const id = route.params.pageId as string | undefined;
   return id ? wiki.getPage(id) : undefined;
 });
+
+/** 私人空间/私密文档不显示无效的协作身份分组 */
+const showCollaborationRole = computed(
+  () => Boolean(space.value) && !space.value?.isPersonal && page.value?.visibility !== 'private'
+);
 
 /** 当前 wiki 的根空间（面包屑第一段用根目录名标识） */
 const rootSpace = computed(() => {
@@ -135,6 +142,12 @@ function goEdit() {
 function goProfile() {
   userMenuOpen.value = false;
   router.push({ name: 'profile' });
+}
+
+async function restartOnboarding() {
+  userMenuOpen.value = false;
+  if (route.name !== 'spaces') await router.push({ name: 'spaces' });
+  await onboarding.startManual();
 }
 
 /**
@@ -297,6 +310,7 @@ function logout() {
           class="wiki-header__search"
           :class="{ 'wiki-header__search--open': ui.searchOpen }"
           aria-label="搜索文档"
+          data-onboarding-target="search"
           @click="ui.openSearch()"
         >
           <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round">
@@ -339,6 +353,7 @@ function logout() {
             class="wiki-header__user"
             :class="{ 'wiki-header__user--open': userMenuOpen }"
             aria-label="账号"
+            data-onboarding-target="avatar"
             :aria-expanded="userMenuOpen"
             @click="userMenuOpen = !userMenuOpen"
           >
@@ -350,7 +365,7 @@ function logout() {
                 <SlAvatar :name="wiki.currentUser.name" :src="avatarUrl" size="md" />
                 <div class="wiki-header__user-info">
                   <span class="wiki-header__user-name">{{ wiki.currentUser.name }}</span>
-                  <span class="wiki-header__user-role">文档成员</span>
+                  <span v-if="showCollaborationRole" class="wiki-header__user-role">文档成员</span>
                 </div>
               </div>
               <button type="button" class="wiki-header__menu-item" @click="goProfile">
@@ -364,6 +379,12 @@ function logout() {
                   <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" /><path d="M14 2v6h6" />
                 </svg>
                 我的文档
+              </button>
+              <button type="button" class="wiki-header__menu-item" @click="restartOnboarding">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+                  <path d="M3 12a9 9 0 1 0 3-6.7" /><path d="M3 4v5h5" />
+                </svg>
+                重新查看新手引导
               </button>
               <div class="wiki-header__menu-divider" />
               <button type="button" class="wiki-header__menu-item wiki-header__menu-item--danger" @click="logout">

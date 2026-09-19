@@ -89,7 +89,10 @@ export function deletePageRagChunks(pageId: string) {
 export async function indexPage(pageId: string, title: string, content: string): Promise<number> {
   deletePageRagChunks(pageId);
 
-  if (!isRagVectorConfigured()) return 0;
+  const isActive = () => Boolean(
+    db.prepare('SELECT 1 FROM pages WHERE id = ? AND deleted_at IS NULL').get(pageId)
+  );
+  if (!isActive() || !isRagVectorConfigured()) return 0;
 
   const chunks = buildPageChunks(title, content);
   if (!chunks.length) return 0;
@@ -105,6 +108,11 @@ export async function indexPage(pageId: string, title: string, content: string):
   for (let start = 0; start < chunks.length; start += EMBED_BATCH) {
     const batch = chunks.slice(start, start + EMBED_BATCH);
     const vectors = await createEmbeddings(batch.map((c) => c.embedText));
+    // Deletion can happen while the embedding request is in flight.
+    if (!isActive()) {
+      deletePageRagChunks(pageId);
+      return 0;
+    }
     const firstVec = vectors.find((v) => v.length > 0);
     if (firstVec && isVec0Available()) ensureRagVec0(firstVec.length);
     const insertVec =
@@ -219,7 +227,7 @@ export async function reindexAllPages(): Promise<{ pages: number; chunks: number
     throw new Error('SiliconFlow API Key 未配置，无法重建索引');
   }
 
-  const rows = db.prepare('SELECT id, title, content FROM pages').all() as {
+  const rows = db.prepare('SELECT id, title, content FROM pages WHERE deleted_at IS NULL').all() as {
     id: string;
     title: string;
     content: string;
@@ -246,7 +254,9 @@ export function loadChunksForPages(pageIds: string[]): StoredRagChunk[] {
 
   const placeholders = pageIds.map(() => '?').join(',');
   const rows = db
-    .prepare(`SELECT * FROM page_rag_chunks WHERE page_id IN (${placeholders})`)
+    .prepare(`SELECT c.* FROM page_rag_chunks c
+      JOIN pages p ON p.id = c.page_id AND p.deleted_at IS NULL
+      WHERE c.page_id IN (${placeholders})`)
     .all(...pageIds) as RagChunkRow[];
 
   return rows
@@ -278,7 +288,9 @@ export function searchChunksKnn(
       `SELECT rowid, distance
        FROM rag_chunks_vec0
        WHERE embedding MATCH ?
-         AND rowid IN (SELECT rowid FROM page_rag_chunks WHERE page_id IN (${pagePlaceholders}))
+         AND rowid IN (SELECT c.rowid FROM page_rag_chunks c
+           JOIN pages p ON p.id = c.page_id AND p.deleted_at IS NULL
+           WHERE c.page_id IN (${pagePlaceholders}))
        ORDER BY distance
        LIMIT ?`
     )
@@ -316,7 +328,7 @@ export function getPageMapForIds(pageIds: string[]) {
 
   const placeholders = pageIds.map(() => '?').join(',');
   const rows = db
-    .prepare(`SELECT * FROM pages WHERE id IN (${placeholders})`)
+    .prepare(`SELECT * FROM pages WHERE deleted_at IS NULL AND id IN (${placeholders})`)
     .all(...pageIds) as Parameters<typeof mapPage>[0][];
 
   return new Map(rows.map((row) => [row.id, mapPage(row)]));

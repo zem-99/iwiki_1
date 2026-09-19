@@ -15,10 +15,18 @@ export function useCreateSpace() {
   }
 
   async function submit() {
-    if (!name.value.trim()) return;
+    const trimmed = name.value.trim();
+    if (!trimmed) {
+      window.alert('请输入知识库名称');
+      return;
+    }
+    if (/^(知识库|未命名知识库|新建知识库)$/u.test(trimmed)) {
+      window.alert('请使用一个能区分内容的知识库名称');
+      return;
+    }
     // 多根空间：普通用户创建的是「私密个人知识库」；管理员创建共享知识库
     const visibility = wiki.isPlatformAdmin ? 'public' : 'private';
-    await wiki.createSpace(name.value.trim(), '', null, { visibility, isRoot: true });
+    await wiki.createSpace(trimmed, '', null, { visibility, isRoot: true });
     closeModal();
     name.value = '';
   }

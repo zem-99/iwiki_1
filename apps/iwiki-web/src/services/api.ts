@@ -97,7 +97,22 @@ export type WikiConflictItem = {
   theirsContent: string[];
 };
 
+export type TrashedPage = {
+  id: string;
+  title: string;
+  spaceId: string;
+  spaceName: string;
+  deletedAt: string;
+  parentId: string | null;
+  canRestore: boolean;
+};
+
 export type TeamRole = 'owner' | 'admin' | 'member';
+
+export type OnboardingSettings = {
+  onboardingCompleted: boolean;
+  onboardingStep: number;
+};
 /** open=免审批直接加入；approval=需管理员审批；closed=仅管理员添加 */
 export type TeamJoinMode = 'open' | 'approval' | 'closed';
 export type WikiTeam = {
@@ -219,8 +234,21 @@ export const api = {
         avatarUrl?: string;
         oauthId?: string;
         isPlatformAdmin?: boolean;
+        onboardingCompleted?: boolean;
+        onboardingStep?: number;
       };
     }>('/auth/me');
+  },
+
+  getMeSettings() {
+    return request<{ settings: OnboardingSettings }>('/auth/me/settings');
+  },
+
+  updateMeSettings(patch: Partial<OnboardingSettings>) {
+    return request<{ settings: OnboardingSettings }>('/auth/me/settings', {
+      method: 'PUT',
+      body: JSON.stringify(patch),
+    });
   },
 
   listUsers() {
@@ -279,6 +307,40 @@ export const api = {
     }>(`/pages/${encodeURIComponent(pageId)}/path`);
   },
 
+  getPageHistory(pageId: string, limit = 50) {
+    return request<{
+      currentRevNo: number;
+      currentContent: string;
+      /** content-and-config：该页版本同时快照了结构化配置，回滚会一起还原 */
+      scope: 'markdown-content' | 'content-and-config';
+      rollbackUnavailableReason: string | null;
+      revisions: {
+        revNo: number;
+        editorId: string;
+        editor: string;
+        createdAt: string;
+        isSnapshot: boolean;
+        /** 该版本是否带结构化配置快照 */
+        hasConfig?: boolean;
+      }[];
+    }>(`/pages/${encodeURIComponent(pageId)}/history?limit=${encodeURIComponent(String(limit))}`);
+  },
+
+  /** 读取历史版本完整正文（预览 / diff 用） */
+  getRevisionContent(pageId: string, revNo: number) {
+    return request<{ revNo: number; content: string }>(
+      `/pages/${encodeURIComponent(pageId)}/history/${encodeURIComponent(String(revNo))}/content`
+    );
+  },
+
+  /** 回滚到指定版本（服务端以追加新版本方式落库，历史不丢失） */
+  rollbackPage(pageId: string, revNo: number, expectedRevNo: number) {
+    return request<{ ok: boolean; newRevNo: number; page: import('@/stores/wiki').WikiPage }>(`/pages/${encodeURIComponent(pageId)}/rollback`, {
+      method: 'POST',
+      body: JSON.stringify({ revNo, expectedRevNo }),
+    });
+  },
+
   getPageMeta(pageId: string) {
     return request<{
       page: {
@@ -309,7 +371,7 @@ export const api = {
 
   searchPages(
     q: string,
-    filters?: { spaceId?: string; authorId?: string; from?: string; to?: string }
+    filters?: { spaceId?: string; authorId?: string; from?: string; to?: string; pageType?: string }
   ) {
     const params = new URLSearchParams();
     if (q) params.set('q', q);
@@ -317,11 +379,17 @@ export const api = {
     if (filters?.authorId) params.set('authorId', filters.authorId);
     if (filters?.from) params.set('from', filters.from);
     if (filters?.to) params.set('to', filters.to);
+    if (filters?.pageType) params.set('pageType', filters.pageType);
     const qs = params.toString();
     return request<{
       pages: import('@/stores/wiki').WikiPage[];
       authors: { id: string; name: string }[];
     }>(`/pages/search${qs ? `?${qs}` : ''}`);
+  },
+
+  /** 当前用户创建的全部可见文档，不依赖目录懒加载 */
+  getMyDocuments() {
+    return request<{ pages: import('@/stores/wiki').WikiPage[] }>('/pages/mine');
   },
 
   getHotPages() {
@@ -678,7 +746,7 @@ export const api = {
 
   createTeamTemplate(
     teamId: string,
-    body: { name: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' }
+    body: { name: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' | 'block' }
   ) {
     return request<{ template: import('@/stores/wiki').DocumentTemplate }>(
       `/teams/${encodeURIComponent(teamId)}/templates`,
@@ -689,7 +757,7 @@ export const api = {
   updateTeamTemplate(
     teamId: string,
     templateId: string,
-    body: { name?: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' }
+    body: { name?: string; description?: string; content?: string; editorMode?: 'rich' | 'markdown' | 'block' }
   ) {
     return request<{ template: import('@/stores/wiki').DocumentTemplate }>(
       `/teams/${encodeURIComponent(teamId)}/templates/${encodeURIComponent(templateId)}`,
@@ -793,13 +861,26 @@ export const api = {
     allowedUserIds?: string[];
     editorUserIds?: string[];
     content?: string;
-    editorMode?: 'rich' | 'markdown';
+    editorMode?: 'rich' | 'markdown' | 'block';
     collabMode?: 'collab' | 'normal';
+    pageType?: import('@/stores/wiki').PageType;
+    pageConfig?: Record<string, unknown>;
   }) {
     return request<{ page: import('@/stores/wiki').WikiPage }>('/pages', {
       method: 'POST',
       body: JSON.stringify(body),
     });
+  },
+
+  /**
+   * 只切换可见性/可见成员：不触发发布、不写修订、不清云草稿。
+   * 阅读页「分享」下拉用它；需要连正文一起改时仍用 updatePage。
+   */
+  updatePageVisibility(pageId: string, visibility: 'public' | 'private' | 'restricted') {
+    return request<{ page: import('@/stores/wiki').WikiPage }>(
+      `/pages/${encodeURIComponent(pageId)}/visibility`,
+      { method: 'PUT', body: JSON.stringify({ visibility }) }
+    );
   },
 
   updatePage(
@@ -809,7 +890,7 @@ export const api = {
       content?: string;
       visibility?: string;
       allowedUserIds?: string[];
-      editorMode?: 'rich' | 'markdown';
+      editorMode?: 'rich' | 'markdown' | 'block';
     }
   ) {
     return request<{ page: import('@/stores/wiki').WikiPage }>(`/pages/${pageId}`, {
@@ -844,6 +925,17 @@ export const api = {
     }>(`/pages/${pageId}`, { method: 'DELETE' });
   },
 
+  getTrashedPages() {
+    return request<{ pages: TrashedPage[] }>('/pages/trash');
+  },
+
+  restorePage(pageId: string) {
+    return request<{ page: import('@/stores/wiki').WikiPage; restoredIds: string[] }>(
+      `/pages/${encodeURIComponent(pageId)}/restore`,
+      { method: 'POST' }
+    );
+  },
+
   publishPageToSpace(
     pageId: string,
     body: {
@@ -870,6 +962,9 @@ export const api = {
       visibility: string;
       allowedUserIds: string[];
       allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
+      pageType?: import('@/stores/wiki').PageType;
+      pageConfig?: Record<string, unknown>;
+      baseRevNo?: number;
     }
   ) {
     return request<{ ok: boolean; updatedAt: string }>(`/pages/${pageId}/draft`, {
@@ -885,6 +980,9 @@ export const api = {
   publishDraft(
     pageId: string,
     body: {
+      pageType?: import('@/stores/wiki').PageType;
+      pageConfig?: Record<string, unknown>;
+      baseRevNo?: number;
       title: string;
       content: string;
       visibility: string;
@@ -907,6 +1005,8 @@ export const api = {
         latestRevNo: number;
         baseRevNo: number;
         content: string;
+        pageType: import('@/stores/wiki').PageType;
+        pageConfig: Record<string, unknown>;
         lock: { locked: boolean; lockedByMe: boolean; lockedByUserId?: string };
       };
     }>(`/wiki/page/${pageId}`);
@@ -921,7 +1021,9 @@ export const api = {
     allowedUserIds?: string[];
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     editorUserIds?: string[];
-    editorMode?: 'rich' | 'markdown';
+    editorMode?: 'rich' | 'markdown' | 'block';
+    pageType?: import('@/stores/wiki').PageType;
+    pageConfig?: Record<string, unknown>;
   }) {
     const { ok, status, body: data } = await wikiCollabFetch<{
       code: number;
@@ -931,7 +1033,7 @@ export const api = {
       data?: { mergedDraft: string; conflictList: WikiConflictItem[] };
     }>(`/wiki/page/${pageId}/save`, { method: 'POST', body: JSON.stringify(body) });
 
-    if (status === 409) {
+    if (status === 409 && data.data) {
       return { conflict: true as const, ...data };
     }
     if (!ok) {
@@ -1170,6 +1272,7 @@ export const api = {
       models: { id: string; label: string; provider: string; available: boolean }[];
       default: string | null;
       configured: boolean;
+      agentEnabled?: boolean;
     }>('/ai/models');
   },
 
@@ -1301,10 +1404,28 @@ export const api = {
     });
   },
 
+  saveAdminAiModelSettings(data: { defaultModel?: string | null; modelsDisabled?: Record<string, boolean> }) {
+    return request<AiSettingsStatus>('/admin/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  },
+
   saveAdminAiModelUserAccess(modelUserAccess: Record<string, boolean>) {
     return request<AiSettingsStatus>('/admin/settings/ai', {
       method: 'PUT',
       body: JSON.stringify({ modelUserAccess }),
+    });
+  },
+
+  /** Wiki Agent 开关 + search_web 配置（apiKey 需前端 SM2 加密；''=保留，'__clear__'=清除） */
+  saveAdminAgentSettings(data: {
+    agentEnabled?: boolean;
+    searchWeb?: { enabled?: boolean; baseUrl?: string; apiKey?: string };
+  }) {
+    return request<AiSettingsStatus>('/admin/settings/ai', {
+      method: 'PUT',
+      body: JSON.stringify({ agent: data }),
     });
   },
 
@@ -1580,10 +1701,41 @@ export const api = {
       deletedWithChildren: boolean;
     }>(`/admin/pages/${encodeURIComponent(pageId)}`, { method: 'DELETE' });
   },
+
+  /* ---- 公共词库（读：所有登录用户；增删改：平台管理员） ---- */
+
+  listGlossaryTerms(q?: string) {
+    const qs = q?.trim() ? `?q=${encodeURIComponent(q.trim())}` : '';
+    return request<{ terms: GlossaryTerm[] }>(`/glossary${qs}`);
+  },
+
+  createGlossaryTerm(input: GlossaryTermInput) {
+    return request<{ term: GlossaryTerm }>('/glossary', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+  },
+
+  updateGlossaryTerm(id: string, input: GlossaryTermInput) {
+    return request<{ term: GlossaryTerm }>(`/glossary/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+  },
+
+  deleteGlossaryTerm(id: string) {
+    return request<{ ok: boolean }>(`/glossary/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  },
 };
 
 export interface AskAiStreamHandlers {
   onCitations?: (citations: import('./ai-rag').RagCitation[]) => void;
+  /** 开始生成前的检索说明：搜了什么、命中/读取了哪些文档 */
+  onRetrieval?: (info: {
+    query: string;
+    scope?: string;
+    documents: { pageId: string; spaceId: string; title: string }[];
+  }) => void;
   onDelta?: (content: string) => void;
   onThinking?: (content: string) => void;
   onError?: (message: string) => void;
@@ -1654,6 +1806,12 @@ export async function askAiStream(
     try {
       const event = JSON.parse(payload) as
         | { type: 'meta'; citations: import('./ai-rag').RagCitation[] }
+        | {
+            type: 'retrieval';
+            query: string;
+            scope?: string;
+            documents: { pageId: string; spaceId: string; title: string }[];
+          }
         | { type: 'delta'; content: string }
         | { type: 'thinking'; content: string }
         | { type: 'done' }
@@ -1662,6 +1820,8 @@ export async function askAiStream(
       eventCount += 1;
       if (event.type === 'meta') {
         handlers.onCitations?.(event.citations);
+      } else if (event.type === 'retrieval') {
+        handlers.onRetrieval?.({ query: event.query, scope: event.scope, documents: event.documents ?? [] });
       } else if (event.type === 'delta') {
         handlers.onDelta?.(event.content);
       } else if (event.type === 'thinking') {
@@ -1730,6 +1890,8 @@ export type AiCustomEndpointInput = {
 
 export type AiSettingsStatus = {
   configured: boolean;
+  defaultModel: string | null;
+  effectiveDefaultModel: string | null;
   providers: Record<AiProviderId, AiProviderSettings>;
   customEndpoints?: AiCustomEndpointStatus[];
   models?: {
@@ -1739,8 +1901,19 @@ export type AiSettingsStatus = {
     format?: AiApiFormat;
     apiModel?: string;
     configured: boolean;
+    enabled: boolean;
     enabledForUsers: boolean;
   }[];
+  /** Wiki Agent 工具模式 + search_web 配置（platform-settings getAgentAdminSettings） */
+  agent?: {
+    agentEnabled: boolean;
+    searchWeb: {
+      enabled: boolean;
+      baseUrl: string;
+      configured: boolean;
+      maskedKey: string | null;
+    };
+  };
 };
 
 export type RagSettingsStatus = {
@@ -1871,4 +2044,27 @@ export type PlatformAdmin = {
   name?: string;
   avatarUrl?: string;
   addedAt: string;
+};
+
+/** 公共词库词条 */
+export type GlossaryTerm = {
+  id: string;
+  term: string;
+  aliases: string[];
+  definition: string;
+  docId: string | null;
+  /** 关联文档标题：仅当前用户可读（且文档未删除）时返回，否则为 null */
+  docTitle: string | null;
+  docSpaceId: string | null;
+  docReadable: boolean;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string | null;
+};
+
+export type GlossaryTermInput = {
+  term: string;
+  aliases?: string[];
+  definition?: string;
+  docId?: string | null;
 };

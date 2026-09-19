@@ -350,12 +350,13 @@ html, body {
 /* ----------------------------------------------------------------- prose */
 .iwiki-prose {
   max-width: var(--iwiki-prose-width);
-  line-height: 1.75;
+  /* 行距 1.6 / 段距 0.6rem：中文长文可读又不松散，编辑器使用同一组值 */
+  line-height: 1.6;
   font-size: 0.9375rem;
   color: var(--iwiki-fg);
 }
 
-.iwiki-prose :deep(h1) {
+.iwiki-prose h1 {
   font-family: var(--iwiki-font-display);
   font-size: 1.625rem;
   font-weight: 700;
@@ -366,7 +367,7 @@ html, body {
   line-height: 1.35;
 }
 
-.iwiki-prose :deep(h2) {
+.iwiki-prose h2 {
   font-family: var(--iwiki-font-display);
   font-style: italic;
   font-synthesis: style;
@@ -377,40 +378,40 @@ html, body {
   line-height: 1.4;
 }
 
-.iwiki-prose :deep(h3) {
+.iwiki-prose h3 {
   font-size: 1.0625rem;
   font-weight: 600;
   margin: 1.5rem 0 0.5rem;
   color: var(--iwiki-fg);
 }
 
-.iwiki-prose :deep(h4) {
+.iwiki-prose h4 {
   font-size: 0.9375rem;
   font-weight: 600;
   margin: 1.25rem 0 0.4rem;
   color: var(--iwiki-fg);
 }
 
-.iwiki-prose :deep(h5) {
+.iwiki-prose h5 {
   font-size: 0.875rem;
   font-weight: 600;
   margin: 1.1rem 0 0.35rem;
   color: var(--iwiki-fg-secondary);
 }
 
-.iwiki-prose :deep(h6) {
+.iwiki-prose h6 {
   font-size: 0.8125rem;
   font-weight: 600;
   margin: 1rem 0 0.3rem;
   color: var(--iwiki-muted-fg);
 }
 
-.iwiki-prose :deep(p) { margin: 0 0 1rem; }
-.iwiki-prose :deep(ul) { padding-left: 1.5rem; margin: 0 0 1rem; }
-.iwiki-prose :deep(ol) { padding-left: 1.5rem; margin: 0 0 1rem; }
-.iwiki-prose :deep(li) { margin-bottom: 0.25rem; }
+.iwiki-prose p { margin: 0 0 0.6rem; }
+.iwiki-prose ul { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.iwiki-prose ol { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.iwiki-prose li { margin-bottom: 0.2rem; }
 
-.iwiki-prose :deep(code) {
+.iwiki-prose code {
   font-family: var(--iwiki-mono);
   font-size: 0.85em;
   background: var(--iwiki-muted);
@@ -420,14 +421,14 @@ html, body {
 }
 
 /* 交给 SlMarkdownView 的代码块 / 图表样式，避免浅色 pre 盖住 */
-.iwiki-prose :deep(.sl-md-codeblock pre),
-.iwiki-prose :deep(.sl-markdown pre) {
+.iwiki-prose .sl-md-codeblock pre,
+.iwiki-prose .sl-markdown pre {
   background: #1f2329;
   color: #d5d8dc;
   border: 0;
 }
 
-.iwiki-prose :deep(pre) {
+.iwiki-prose pre {
   background: #f7f8fa;
   color: var(--iwiki-fg);
   padding: 0.875rem 1rem;
@@ -440,53 +441,56 @@ html, body {
   line-height: 1.65;
 }
 
-.iwiki-prose :deep(pre code) { background: none; padding: 0; }
+.iwiki-prose pre code { background: none; padding: 0; }
 
-.iwiki-prose :deep(a) {
+.iwiki-prose a {
   color: var(--iwiki-primary);
   text-decoration: none;
   font-weight: 500;
 }
 
-.iwiki-prose :deep(a:hover) { text-decoration: underline; }
+.iwiki-prose a:hover { text-decoration: underline; }
 
-.iwiki-prose :deep(a.sl-md-wiki-link) {
+.iwiki-prose a.sl-md-wiki-link {
   border-bottom: 1px solid var(--iwiki-primary-border);
   font-weight: 500;
 }
-.iwiki-prose :deep(a.sl-md-wiki-link:hover) {
+.iwiki-prose a.sl-md-wiki-link:hover {
   text-decoration: none;
   border-bottom-color: var(--iwiki-primary);
 }
 
-.iwiki-prose :deep(blockquote) {
+.iwiki-prose blockquote {
   border-left: 3px solid var(--iwiki-border-strong);
   padding: 0.25rem 0 0.25rem 1rem;
   margin: 0 0 1rem;
   color: var(--iwiki-fg-secondary);
 }
 
-.iwiki-prose :deep(table) {
+.iwiki-prose table {
   border-collapse: collapse;
   margin: 0 0 1.125rem;
   font-size: 0.875rem;
 }
-.iwiki-prose :deep(th),
-.iwiki-prose :deep(td) {
+.iwiki-prose th,
+.iwiki-prose td {
   border: 1px solid var(--iwiki-border-subtle);
+  /* 与编辑器一致：空单元格也保持单行内容的高度，不塌陷 */
+  height: 2.5rem;
   padding: 0.5rem 0.75rem;
   text-align: left;
+  vertical-align: top;
 }
-.iwiki-prose :deep(th) {
+.iwiki-prose th {
   background: var(--iwiki-muted);
   font-weight: 600;
 }
-.iwiki-prose :deep(hr) {
+.iwiki-prose hr {
   border: none;
   border-top: 1px solid var(--iwiki-border-subtle);
   margin: 1.75rem 0;
 }
-.iwiki-prose :deep(img) {
+.iwiki-prose img {
   max-width: 100%;
   border-radius: var(--iwiki-radius);
 }
@@ -541,4 +545,49 @@ html, body {
 }
 .anno-mark--own:hover {
   background: rgba(250, 204, 21, 0.45);
+}
+
+/* ---- 打印 / 导出 PDF：只保留正文，隐藏应用外壳 ---- */
+@media print {
+  html, body, #app { min-height: 0 !important; background: #fff !important; }
+  .app-rail,
+  .wiki-header,
+  .wiki-tree-sidebar,
+  .iwiki-sidebar-backdrop,
+  .mobile-tab-bar,
+  .ai-panel,
+  .ai-pin,
+  .ai-float-trigger,
+  .iwiki-search-overlay,
+  .doc-article__toolbar,
+  .doc-article__aside,
+  .doc-article__toc,
+  .doc-article__fav-btn,
+  .doc-comments,
+  .doc-annotations,
+  .doc-children,
+  .page-export,
+  .toast-container { display: none !important; }
+  .iwiki-main, .iwiki-main__view, .iwiki-column, .iwiki-shell, .iwiki-app {
+    display: block !important; overflow: visible !important; height: auto !important; min-height: 0 !important;
+  }
+  .doc-article {
+    max-width: none !important; margin: 0 !important; padding: 0 !important;
+    box-shadow: none !important; border: 0 !important;
+  }
+  .doc-article__body-wrap { display: block !important; }
+  .doc-article__body, .iwiki-prose {
+    width: auto !important; max-width: none !important; padding: 0 !important; margin: 0 !important;
+    font-size: 11.5pt; line-height: 1.7; color: #111;
+  }
+  /* 长表格/长代码跨页时重复表头并避免从中间断开 */
+  .iwiki-prose table { page-break-inside: auto; width: 100% !important; }
+  .iwiki-prose thead { display: table-header-group; }
+  .iwiki-prose tr, .iwiki-prose img, .iwiki-prose pre, .iwiki-prose blockquote { page-break-inside: avoid; }
+  .iwiki-prose h1, .iwiki-prose h2, .iwiki-prose h3 { page-break-after: avoid; }
+  .iwiki-prose pre { white-space: pre-wrap; word-break: break-word; }
+  /* 打印不需要交互控件 */
+  .sl-md-copy, .sl-md-codeblock__gutter, .hljs-ln-numbers { display: none !important; }
+  .anno-mark, .anno-mark--own { background: none !important; border-bottom: 0 !important; }
+  a[href]::after { content: ""; }
 }

@@ -68,6 +68,9 @@ const RULES: AuditRule[] = [
   { methods: ['POST'], pattern: /^\/api\/tokens$/, action: '创建 API Token', targetType: 'token' },
   { methods: ['DELETE'], pattern: /^\/api\/tokens\/[^/]+$/, action: '吊销 API Token', targetType: 'token' },
   { methods: ['POST'], pattern: /^\/api\/posts$/, action: '发布个人动态', targetType: 'post' },
+  { methods: ['POST'], pattern: /^\/api\/glossary$/, action: '新增公共词条', targetType: 'glossary' },
+  { methods: ['PUT'], pattern: /^\/api\/glossary\/[^/]+$/, action: '修改公共词条', targetType: 'glossary' },
+  { methods: ['DELETE'], pattern: /^\/api\/glossary\/[^/]+$/, action: '删除公共词条', targetType: 'glossary' },
   { methods: ['DELETE'], pattern: /^\/api\/posts\/[^/]+$/, action: '删除个人动态', targetType: 'post' },
 
   { methods: ['POST', 'DELETE'], pattern: /^\/api\/code-wiki/, action: 'CodeWiki 操作', targetType: 'code-wiki' },
@@ -107,7 +110,8 @@ function extractTargetId(path: string) {
     path.match(/^\/api\/(?:pages|wiki\/page)\/([^/]+)/) ??
     path.match(/^\/api\/(?:spaces|teams)\/([^/]+)/) ??
     path.match(/^\/api\/admin\/(?:pages|spaces)\/([^/]+)/) ??
-    path.match(/^\/api\/tokens\/([^/]+)/);
+    path.match(/^\/api\/tokens\/([^/]+)/) ??
+    path.match(/^\/api\/glossary\/([^/]+)/);
   return m?.[1] ?? '';
 }
 

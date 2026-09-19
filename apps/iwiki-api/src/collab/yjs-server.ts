@@ -58,9 +58,33 @@ interface CollabRoom {
   conns: Map<WebSocket, Set<number>>;
   lastEditorUid: string;
   saveTimer: ReturnType<typeof setTimeout> | null;
+  discarded: boolean;
 }
 
 const rooms = new Map<string, CollabRoom>();
+
+export function hasActiveCollabRoom(pageId: string): boolean {
+  return rooms.has(pageId);
+}
+
+/** Drop deleted documents without flushing stale editor state. */
+export function discardCollabRoom(pageId: string): void {
+  const room = rooms.get(pageId);
+  if (!room) return;
+  rooms.delete(pageId);
+  room.discarded = true;
+  if (room.saveTimer) clearTimeout(room.saveTimer);
+  room.saveTimer = null;
+  const connections = [...room.conns.keys()];
+  room.conns.clear();
+  for (const conn of connections) conn.close(1008, 'Document unavailable');
+  room.awareness.destroy();
+  room.doc.destroy();
+}
+
+function isPageActive(pageId: string): boolean {
+  return Boolean(db.prepare('SELECT 1 FROM pages WHERE id = ? AND deleted_at IS NULL').get(pageId));
+}
 
 function loadState(pageId: string): Uint8Array | null {
   const row = db.prepare('SELECT ydoc_state FROM yjs_docs WHERE page_id = ?').get(pageId) as
@@ -72,6 +96,7 @@ function loadState(pageId: string): Uint8Array | null {
 
 /** Y.Doc 二进制状态 + 正文快照落盘（版本历史与阅读页保持一致） */
 function persistRoom(room: CollabRoom): void {
+  if (!isPageActive(room.pageId)) return;
   const update = Y.encodeStateAsUpdate(room.doc);
   const now = Date.now();
   db.prepare(
@@ -92,6 +117,7 @@ function persistRoom(room: CollabRoom): void {
 
   const editorUid = room.lastEditorUid || 'system';
   void enqueueWrite(() => {
+    if (room.discarded || !isPageActive(room.pageId)) return;
     try {
       appendRevision(room.pageId, editorUid, text);
     } catch (e) {
@@ -147,6 +173,7 @@ function createRoom(pageId: string, user: CollabUser): CollabRoom {
     conns: new Map(),
     lastEditorUid: user.id || 'system',
     saveTimer: null,
+    discarded: false,
   };
 
   // 文档更新 → 广播给所有连接 + 去抖落盘
@@ -286,6 +313,15 @@ function setupConnection(conn: WebSocket, pageId: string, user: CollabUser): voi
   }
 
   conn.on('message', (data: WebSocket.RawData) => {
+    if (room.discarded) return;
+    if (!isPageActive(pageId)) {
+      discardCollabRoom(pageId);
+      return;
+    }
+    if (!canUserEditPage(pageId, user)) {
+      conn.close(1008, 'Document unavailable');
+      return;
+    }
     try {
       const raw = Array.isArray(data)
         ? Buffer.concat(data as Buffer[])

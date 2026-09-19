@@ -9,6 +9,8 @@ export type SessionUser = {
   avatarUrl?: string;
   oauthId?: string;
   isPlatformAdmin?: boolean;
+  onboardingCompleted?: boolean;
+  onboardingStep?: number;
 };
 
 export function persistAuth(token: string, user: SessionUser) {

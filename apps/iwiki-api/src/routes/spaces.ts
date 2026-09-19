@@ -106,14 +106,14 @@ router.get('/:spaceId/catalog', authMiddleware, (req, res) => {
     parentPageId
       ? db
           .prepare(
-            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
-             FROM pages WHERE space_id = ? AND parent_id = ? ORDER BY title COLLATE NOCASE ASC`
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode, page_type, page_config
+             FROM pages WHERE deleted_at IS NULL AND space_id = ? AND parent_id = ? ORDER BY title COLLATE NOCASE ASC`
           )
           .all(space.id, parentPageId)
       : db
           .prepare(
-            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode
-             FROM pages WHERE space_id = ? AND parent_id IS NULL ORDER BY title COLLATE NOCASE ASC`
+            `SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode, page_type, page_config
+             FROM pages WHERE deleted_at IS NULL AND space_id = ? AND parent_id IS NULL ORDER BY title COLLATE NOCASE ASC`
           )
           .all(space.id)
   ) as Parameters<typeof mapPageTreeMeta>[0][];
@@ -217,6 +217,7 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
 
   type DocRow = Parameters<typeof mapPageTreeMeta>[0] & {
     size_bytes: number | null;
+    ai_note?: number | null;
     last_viewed_at: string | null;
     pinned: number | null;
   };
@@ -229,14 +230,15 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
     const chunkRows = db
       .prepare(
         `SELECT p.id, p.space_id, p.parent_id, p.title, p.editor_id, p.visibility, p.updated_at,
-                p.editor_mode, p.published, p.collab_mode,
+                p.editor_mode, p.published, p.collab_mode, p.page_type, p.page_config,
                 length(CAST(p.content AS BLOB)) AS size_bytes,
+                CASE WHEN p.content LIKE '> 🤖%' THEN 1 ELSE 0 END AS ai_note,
                 pv.viewed_at AS last_viewed_at,
                 pf.pinned AS pinned
          FROM pages p
          LEFT JOIN page_views pv ON pv.page_id = p.id AND pv.user_id = ?
          LEFT JOIN page_favorites pf ON pf.page_id = p.id AND pf.user_id = ?
-         WHERE p.space_id IN (${ids.map(() => '?').join(',')})
+         WHERE p.deleted_at IS NULL AND p.space_id IN (${ids.map(() => '?').join(',')})
          LIMIT ?`
       )
       .all(userId, userId, ...ids, remaining) as DocRow[];
@@ -264,6 +266,8 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
       ),
       spaceName: spaceById.get(row.space_id)?.name ?? '',
       sizeBytes: Number(row.size_bytes ?? 0),
+      // AI note 徽标：正文以 AI 标记头部开头（与 agent write_note 约定一致），不读全文
+      aiGenerated: row.ai_note === 1,
       lastViewedAt: row.last_viewed_at ?? '',
       // pf 未命中时 pinned 为 null：据此区分「未收藏」与「收藏但未置顶」
       favorited: row.pinned !== null,
@@ -327,6 +331,7 @@ router.get('/:spaceId/documents', authMiddleware, (req, res) => {
       published: d.page.published !== false,
       collabMode: d.page.collabMode,
       sizeBytes: d.sizeBytes,
+      aiGenerated: d.aiGenerated,
       lastViewedAt: d.lastViewedAt,
       favorited: d.favorited,
       pinned: d.pinned,
@@ -434,7 +439,7 @@ router.get('/:spaceId/tree', authMiddleware, (req, res) => {
   // 可见成员一次性批量读出，避免逐页 N+1 查询导致目录加载卡顿
   const pageRows = db
     .prepare(
-      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode FROM pages'
+      'SELECT id, space_id, parent_id, title, editor_id, visibility, updated_at, editor_mode, published, collab_mode, page_type, page_config FROM pages WHERE deleted_at IS NULL'
     )
     .all() as Parameters<typeof mapPageTreeMeta>[0][];
   const allowedByPage = getAllowedUserIdsByPage();
@@ -482,8 +487,13 @@ router.post('/', authMiddleware, (req, res) => {
     memberAccess?: SpaceMemberAccess;
   };
 
-  if (!name?.trim()) {
+  const trimmedName = name?.trim() ?? '';
+  if (!trimmedName) {
     res.status(400).json({ error: '缺少空间名称' });
+    return;
+  }
+  if (/^(知识库|未命名知识库|新建知识库)$/u.test(trimmedName)) {
+    res.status(400).json({ error: '请使用一个能区分内容的知识库名称' });
     return;
   }
 
@@ -557,7 +567,7 @@ router.post('/', authMiddleware, (req, res) => {
   ).run(
     id,
     teamId,
-    name.trim(),
+    trimmedName,
     description?.trim() ?? '',
     effectiveVisibility,
     now,

@@ -25,6 +25,15 @@ function mapUser(user: NonNullable<ReturnType<typeof getUserById>>) {
     avatarUrl: user.avatarUrl,
     oauthId: user.oauthId,
     isPlatformAdmin: isPlatformAdmin(user.id),
+    onboardingCompleted: user.onboardingCompleted,
+    onboardingStep: user.onboardingStep,
+  };
+}
+
+function mapOnboardingSettings(user: NonNullable<ReturnType<typeof getUserById>>) {
+  return {
+    onboardingCompleted: user.onboardingCompleted,
+    onboardingStep: user.onboardingStep,
   };
 }
 
@@ -172,6 +181,52 @@ router.get('/users/search', authMiddleware, (req, res) => {
     .slice(0, 20)
     .map((u) => ({ id: u.id, name: u.name, avatarUrl: u.avatar_url?.trim() || undefined }));
   res.json({ users });
+});
+
+router.get('/me/settings', authMiddleware, (req, res) => {
+  res.json({ settings: mapOnboardingSettings(req.user!) });
+});
+
+router.put('/me/settings', authMiddleware, (req, res) => {
+  const body = (req.body && typeof req.body === 'object' ? req.body : {}) as {
+    onboardingCompleted?: unknown;
+    onboardingStep?: unknown;
+  };
+  const hasCompleted = Object.prototype.hasOwnProperty.call(body, 'onboardingCompleted');
+  const hasStep = Object.prototype.hasOwnProperty.call(body, 'onboardingStep');
+  if (!hasCompleted && !hasStep) {
+    res.status(400).json({ error: '至少提供一个设置字段' });
+    return;
+  }
+  if (hasCompleted && typeof body.onboardingCompleted !== 'boolean') {
+    res.status(400).json({ error: 'onboardingCompleted 必须是布尔值' });
+    return;
+  }
+  if (
+    hasStep &&
+    (typeof body.onboardingStep !== 'number' ||
+      !Number.isInteger(body.onboardingStep) ||
+      body.onboardingStep < 0 ||
+      body.onboardingStep > 6)
+  ) {
+    res.status(400).json({ error: 'onboardingStep 必须是 0 到 6 的整数' });
+    return;
+  }
+
+  const updates: string[] = [];
+  const values: (number | string)[] = [];
+  if (hasCompleted) {
+    updates.push('onboarding_completed = ?');
+    values.push(body.onboardingCompleted ? 1 : 0);
+  }
+  if (hasStep) {
+    updates.push('onboarding_step = ?');
+    values.push(body.onboardingStep as number);
+  }
+  values.push(req.user!.id);
+  db.prepare(`UPDATE users SET ${updates.join(', ')} WHERE id = ?`).run(...values);
+  const user = getUserById(req.user!.id);
+  res.json({ settings: mapOnboardingSettings(user!) });
 });
 
 router.get('/me', (req, res) => {

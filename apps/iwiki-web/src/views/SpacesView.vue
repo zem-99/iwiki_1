@@ -28,12 +28,7 @@ const tabs: { key: TabKey; label: string }[] = [
 ];
 
 /** 归我所有：我是创建者的可见文档 */
-const ownedDocs = computed(() =>
-  wiki
-    .getAccessiblePages()
-    .filter((p) => p.editorId === wiki.currentUser.id)
-    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-);
+const ownedDocs = computed(() => wiki.getMyDocuments());
 
 /** 与我共享：非我创建、但当前可见的文档 */
 const sharedDocs = computed(() =>
@@ -141,7 +136,7 @@ const greetingHint = computed(() => {
           <SlButton variant="secondary" size="sm" @click="openModal">
             {{ wiki.isPlatformAdmin ? '新建知识库' : '新建我的知识库' }}
           </SlButton>
-          <SlButton size="sm" :disabled="starting" @click="newDocument">新建文档</SlButton>
+          <SlButton size="sm" :disabled="starting" data-onboarding-target="new-doc" @click="newDocument">新建文档</SlButton>
         </div>
       </header>
 

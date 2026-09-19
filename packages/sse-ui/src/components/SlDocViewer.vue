@@ -1,0 +1,57 @@
+<script setup lang="ts">
+/**
+ * 只读渲染结构化正文（编辑器文档 JSON）。
+ * 与编辑器共用同一套 schema，因此「编辑时看到的」和「发布后渲染的」完全一致，
+ * 不再经过 Markdown 往返。
+ */
+import { onBeforeUnmount, ref, watch } from 'vue';
+import { Editor, type JSONContent } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import Link from '@tiptap/extension-link';
+import { Table } from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableCell from '@tiptap/extension-table-cell';
+import TableHeader from '@tiptap/extension-table-header';
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
+import { common, createLowlight } from 'lowlight';
+
+const props = defineProps<{ doc: Record<string, unknown> }>();
+
+const lowlight = createLowlight(common);
+const root = ref<HTMLElement | null>(null);
+let editor: Editor | null = null;
+
+function mount() {
+  const element = root.value;
+  if (!element) return;
+  editor?.destroy();
+  editor = new Editor({
+    element,
+    editable: false,
+    content: props.doc as JSONContent,
+    extensions: [
+      StarterKit.configure({ codeBlock: false }),
+      Link.configure({ openOnClick: false, autolink: true }),
+      Table,
+      TableRow,
+      TableHeader,
+      TableCell,
+      CodeBlockLowlight.configure({ lowlight, defaultLanguage: 'plaintext' }),
+    ],
+  });
+}
+
+watch([() => props.doc, root], mount, { immediate: true });
+onBeforeUnmount(() => {
+  editor?.destroy();
+  editor = null;
+});
+</script>
+
+<template>
+  <div ref="root" class="sl-doc-viewer" />
+</template>
+
+<style scoped>
+.sl-doc-viewer { display: block; }
+</style>

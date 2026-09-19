@@ -34,9 +34,16 @@ interface AnnotationRow {
   updated_at: string;
 }
 
-/** 文档是否允许评论：已发布 + 可见性为公开 */
-export function commentsEnabledForPage(page: Page): boolean {
-  return page.published !== false && page.visibility === 'public';
+/**
+ * 文档是否允许评论。
+ * 讨论区仍只对「已发布 + 公开」的正式文档开放；但作者/编辑者对自己的文档
+ * 应当能在阅读页写行内评论，否则未发布的私密文档永远无法使用批注/评论。
+ */
+export function commentsEnabledForPage(page: Page, viewer?: { id: string; canEdit?: boolean }): boolean {
+  if (page.published !== false && page.visibility === 'public') return true;
+  if (!viewer) return false;
+  if (viewer.id === page.editorId) return true;
+  return Boolean(viewer.canEdit);
 }
 
 /** 默认与可调范围：作者可在评论区调整自己文档的上限 */

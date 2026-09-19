@@ -244,6 +244,8 @@ onBeforeUnmount(() => {
 .sl-markdown :deep(.sl-md-table th),
 .sl-markdown :deep(.sl-md-table td) {
   border-bottom: 1px solid var(--sl-border-subtle, #eef2f7);
+  /* 空单元格也要保持单行内容的高度，和编辑态一致 */
+  height: 2.5rem;
   padding: 0.6rem 0.85rem;
   text-align: left;
   vertical-align: top;

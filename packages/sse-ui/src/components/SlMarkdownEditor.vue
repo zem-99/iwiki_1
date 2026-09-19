@@ -59,6 +59,9 @@ let emitTimer: ReturnType<typeof setTimeout> | null = null;
 let suppressEmptyOverwriteUntil = 0;
 /** 是否曾把非空正文渲染进 DOM —— 用于区分「正文尚未到达的空 DOM」与「用户主动清空的 DOM」 */
 let renderedNonEmptyOnce = false;
+const composing = ref(false);
+const dirtyDuringComposition = ref(false);
+let queuedExternal: string | null = null;
 
 type HeadingLevel = 1 | 2 | 3 | 4 | 5 | 6;
 
@@ -324,8 +327,31 @@ function placeCaretAtEnd(root: HTMLElement) {
   sel.addRange(range);
 }
 
+function onCompositionStart() {
+  composing.value = true;
+  dirtyDuringComposition.value = false;
+  queuedExternal = null;
+}
+
+function onCompositionEnd() {
+  composing.value = false;
+  void nextTick(() => {
+    if (dirtyDuringComposition.value) {
+      tryConvertInlineMarkers();
+      emitFromDom(true);
+    }
+    const queued = queuedExternal;
+    queuedExternal = null;
+    if (queued !== null && queued !== currentMarkdown()) setDomFromMarkdown(queued);
+  });
+}
+
 function onInput() {
   if (syncingDom) return;
+  if (composing.value) {
+    dirtyDuringComposition.value = true;
+    return;
+  }
   tryConvertInlineMarkers();
   emitFromDom(false);
 }
@@ -468,7 +494,7 @@ function replaceEditorWithMarkdown(text: string) {
   emitFromDom(true);
 }
 
-function wrapInline(tag: 'strong' | 'em' | 'code') {
+function wrapInline(tag: 'strong' | 'em' | 'del' | 'code') {
   focusEditor();
   const sel = window.getSelection();
   if (!sel || sel.rangeCount === 0) return;
@@ -476,7 +502,7 @@ function wrapInline(tag: 'strong' | 'em' | 'code') {
   if (!editorEl.value?.contains(range.commonAncestorContainer)) return;
   if (isInsideCode(range.commonAncestorContainer) && tag !== 'code') return;
 
-  const text = range.toString() || (tag === 'code' ? 'code' : '文本');
+  const text = range.toString() || (tag === 'code' ? 'code' : tag === 'del' ? '删除线' : '文本');
   const node = document.createElement(tag);
   node.textContent = text;
   range.deleteContents();
@@ -488,6 +514,19 @@ function wrapInline(tag: 'strong' | 'em' | 'code') {
   after.collapse(false);
   sel.addRange(after);
   emitFromDom();
+}
+
+/** 光标所在行的样式（供下拉回显）：按行首的 # 个数判断 */
+const currentHeading = ref<'0' | '1' | '2' | '3' | '4' | '5' | '6'>('0');
+function refreshCurrentHeading() {
+  const host = editorEl.value;
+  const selection = window.getSelection();
+  if (!host || !selection?.anchorNode || !host.contains(selection.anchorNode)) return;
+  let node: Node | null = selection.anchorNode;
+  while (node && node.nodeType !== Node.ELEMENT_NODE) node = node.parentNode;
+  const block = (node as HTMLElement | null)?.closest?.('h1,h2,h3,h4,h5,h6,p,div,li,blockquote');
+  const tag = block?.tagName?.toLowerCase() ?? '';
+  currentHeading.value = /^h[1-6]$/.test(tag) ? (tag.slice(1) as '1') : '0';
 }
 
 function formatHeading(level: HeadingLevel | 0) {
@@ -900,8 +939,173 @@ function onEditorClick(e: MouseEvent) {
   if (a && editorEl.value?.contains(a)) e.preventDefault();
 }
 
+/* ---------- 表格：回车换到下一行（不是拆表格），右键插入行/列 ---------- */
+const tableMenu = ref<{ x: number; y: number; row: number; column: number } | null>(null);
+
+/** 光标所在的表格单元格（不在表格里返回 null） */
+function caretCell(): HTMLTableCellElement | null {
+  const sel = window.getSelection();
+  if (!sel?.anchorNode) return null;
+  let node: Node | null = sel.anchorNode;
+  while (node && node.nodeType !== Node.ELEMENT_NODE) node = node.parentNode;
+  const cell = (node as HTMLElement | null)?.closest?.('td,th') as HTMLTableCellElement | null;
+  if (!cell || !editorEl.value?.contains(cell)) return null;
+  return cell;
+}
+
+/** 把光标放进某个单元格 */
+function focusCell(cell: HTMLElement, atEnd = false) {
+  placeCaretInside(cell, atEnd);
+}
+
+/**
+ * 表格内方向键：上下切到上/下一行的同一列，左右切到相邻单元格。
+ * 左右只在文字首尾时才接管，避免影响单元格内的正常光标移动。
+ */
+function onTableArrow(e: KeyboardEvent): boolean {
+  const key = e.key;
+  if (key !== 'ArrowUp' && key !== 'ArrowDown' && key !== 'ArrowLeft' && key !== 'ArrowRight') return false;
+  const cell = caretCell();
+  const table = cell?.closest('table') as HTMLTableElement | null;
+  const row = cell?.closest('tr') as HTMLTableRowElement | null;
+  if (!cell || !table || !row) return false;
+
+  const rows = tableRows(table);
+  const rowIndex = rows.indexOf(row);
+  const columnIndex = [...row.children].indexOf(cell);
+
+  if (key === 'ArrowUp' || key === 'ArrowDown') {
+    const target = rows[rowIndex + (key === 'ArrowDown' ? 1 : -1)]?.children[columnIndex] as HTMLElement | undefined;
+    if (!target) return false;
+    e.preventDefault();
+    focusCell(target, key === 'ArrowUp');
+    return true;
+  }
+
+  // 左右：只有光标已经在文字首/尾时才跨格
+  const sel = window.getSelection();
+  if (!sel?.rangeCount) return false;
+  const range = sel.getRangeAt(0);
+  if (!range.collapsed) return false;
+  const atStart = range.startOffset === 0;
+  const atEnd = range.endOffset >= (range.endContainer.textContent?.length ?? 0);
+  if (key === 'ArrowLeft' && !atStart) return false;
+  if (key === 'ArrowRight' && !atEnd) return false;
+  const next = row.children[columnIndex + (key === 'ArrowRight' ? 1 : -1)] as HTMLElement | undefined;
+  if (!next) return false;
+  e.preventDefault();
+  focusCell(next, key === 'ArrowLeft');
+  return true;
+}
+
+/**
+ * 表格内按回车：
+ * - 下面还有行 → 光标进入下一行同一列（像表格软件那样纵向录入）
+ * - 已经是最后一行 → 在表格之后另起一段普通正文
+ */
+function leaveTableToParagraph(): boolean {
+  const cell = caretCell();
+  const table = cell?.closest('table') as HTMLTableElement | null;
+  const row = cell?.closest('tr') as HTMLTableRowElement | null;
+  if (!cell || !table || !row) return false;
+
+  // 下面还有行：进入下一行同一列
+  const rows = tableRows(table);
+  const rowIndex = rows.indexOf(row);
+  const nextRow = rows[rowIndex + 1];
+  if (nextRow) {
+    const columnIndex = [...row.children].indexOf(cell);
+    const target = nextRow.children[columnIndex] as HTMLElement | undefined;
+    if (target) {
+      focusCell(target, false);
+      return true;
+    }
+  }
+
+  // 最后一行：另起普通正文，方便继续写文档
+  const block = (table.closest('.sl-md-table-wrap') ?? table) as HTMLElement;
+  const paragraph = document.createElement('p');
+  paragraph.innerHTML = '<br>';
+  block.insertAdjacentElement('afterend', paragraph);
+  placeCaretInside(paragraph, false);
+  emitFromDom();
+  return true;
+}
+
+function tableRows(table: HTMLTableElement): HTMLTableRowElement[] {
+  return [...table.querySelectorAll('tr')] as HTMLTableRowElement[];
+}
+
+function closeTableMenu() {
+  if (tableMenu.value) tableMenu.value = null;
+}
+
+function insertRowAt(offset: number) {
+  const menu = tableMenu.value;
+  const table = caretCell()?.closest('table') as HTMLTableElement | null;
+  const rows = table ? tableRows(table) : [];
+  const target = rows[menu?.row ?? -1];
+  tableMenu.value = null;
+  if (!table || !target) return;
+  const columns = target.children.length;
+  const row = document.createElement('tr');
+  for (let i = 0; i < columns; i += 1) {
+    const td = document.createElement('td');
+    td.innerHTML = '<br>';
+    row.appendChild(td);
+  }
+  target.insertAdjacentElement(offset < 0 ? 'beforebegin' : 'afterend', row);
+  placeCaretInside(row.firstElementChild as HTMLElement, false);
+  emitFromDom();
+}
+
+function deleteRowAt() {
+  const menu = tableMenu.value;
+  const table = caretCell()?.closest('table') as HTMLTableElement | null;
+  const rows = table ? tableRows(table) : [];
+  const target = rows[menu?.row ?? -1];
+  tableMenu.value = null;
+  if (!table || !target || rows.length <= 1) return;
+  target.remove();
+  emitFromDom();
+}
+
+function onTableContextMenu(e: MouseEvent) {
+  const cell = caretCell();
+  const table = cell?.closest('table') as HTMLTableElement | null;
+  if (!cell || !table) return;
+  e.preventDefault();
+  const rows = tableRows(table);
+  tableMenu.value = {
+    x: e.clientX,
+    y: e.clientY,
+    row: rows.indexOf(cell.closest('tr') as HTMLTableRowElement),
+    column: [...(cell.closest('tr')?.children ?? [])].indexOf(cell),
+  };
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.isComposing) return;
+
+  // 表格内 Ctrl+Enter＝单元格内换行
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && caretCell()) {
+    e.preventDefault();
+    document.execCommand('insertLineBreak');
+    emitFromDom();
+    return;
+  }
+  // 表格内方向键：按单元格移动
+  if (onTableArrow(e)) return;
+
+  // 表格内按回车＝在表格后面另起一段普通文本继续写文档；
+  // 表格加行只通过右键菜单，Ctrl+Enter 才是单元格内换行
+  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (leaveTableToParagraph()) {
+      e.preventDefault();
+      return;
+    }
+  }
+  if (e.key === 'Escape') tableMenu.value = null;
 
   const mod = e.ctrlKey || e.metaKey;
 
@@ -996,6 +1200,10 @@ watch(
     if (!el) return;
 
     if (normalizeMd(next) === normalizeMd(currentMarkdown())) return;
+    if (composing.value) {
+      queuedExternal = next;
+      return;
+    }
 
     // 外部空串不要冲掉编辑器里已有正文（无标题/异步加载时常见）
     if (
@@ -1030,44 +1238,48 @@ onBeforeUnmount(() => {
   emitFromDom(true);
 });
 
-onMounted(() => window.addEventListener('keydown', onWindowKeydown));
-onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
+onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown);
+  window.addEventListener('pointerdown', closeTableMenu);
+  document.addEventListener('selectionchange', refreshCurrentHeading);
+});
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onWindowKeydown);
+  window.removeEventListener('pointerdown', closeTableMenu);
+  document.removeEventListener('selectionchange', refreshCurrentHeading);
+});
 </script>
 
 <template>
   <div class="sl-live" :class="{ 'sl-live--fullscreen': fullscreen }" @dragover.prevent @drop.prevent="onDrop">
     <div class="sl-live__chrome" @mousedown="keepFocus">
       <div class="sl-live__bar" role="toolbar" aria-label="格式工具">
-        <button type="button" class="sl-live__tool" title="H1 · Ctrl+Alt+1" @click="formatHeading(1)">
-          H1
+        <!-- 段落样式：与 WPS 一样用一个下拉，不再排 7 个按钮 -->
+        <select
+          class="sl-live__select"
+          :value="currentHeading"
+          aria-label="段落样式"
+          title="段落样式：正文或 1–6 级标题"
+          @change="formatHeading(Number(($event.target as HTMLSelectElement).value) as HeadingLevel | 0)"
+        >
+          <option value="0">正文</option>
+          <option v-for="level in 6" :key="level" :value="level">标题 {{ level }}</option>
+        </select>
+
+        <span class="sl-live__sep" aria-hidden="true" />
+        <button type="button" class="sl-live__tool sl-live__tool--mark" title="粗体 Ctrl+B" @click="wrapInline('strong')">
+          B
         </button>
-        <button type="button" class="sl-live__tool" title="H2 · Ctrl+Alt+2" @click="formatHeading(2)">
-          H2
+        <button type="button" class="sl-live__tool sl-live__tool--mark sl-live__tool--italic" title="斜体 Ctrl+I" @click="wrapInline('em')">
+          I
         </button>
-        <button type="button" class="sl-live__tool" title="H3 · Ctrl+Alt+3" @click="formatHeading(3)">
-          H3
+        <button type="button" class="sl-live__tool sl-live__tool--mark sl-live__tool--strike" title="删除线" @click="wrapInline('del')">
+          S
         </button>
-        <button type="button" class="sl-live__tool" title="H4 · Ctrl+Alt+4" @click="formatHeading(4)">
-          H4
+        <button type="button" class="sl-live__tool sl-live__tool--mark" title="行内代码 Ctrl+E" @click="wrapInline('code')">
+          ‹›
         </button>
-        <button type="button" class="sl-live__tool" title="H5 · Ctrl+Alt+5" @click="formatHeading(5)">
-          H5
-        </button>
-        <button type="button" class="sl-live__tool" title="H6 · Ctrl+Alt+6" @click="formatHeading(6)">
-          H6
-        </button>
-        <button type="button" class="sl-live__tool" title="正文 · Ctrl+Alt+0" @click="formatHeading(0)">
-          正文
-        </button>
-        <button type="button" class="sl-live__tool" title="粗体 Ctrl+B" @click="wrapInline('strong')">
-          粗体
-        </button>
-        <button type="button" class="sl-live__tool" title="斜体 Ctrl+I" @click="wrapInline('em')">
-          斜体
-        </button>
-        <button type="button" class="sl-live__tool" title="行内代码 Ctrl+E" @click="wrapInline('code')">
-          行内码
-        </button>
+        <span class="sl-live__sep" aria-hidden="true" />
         <button
           type="button"
           class="sl-live__tool sl-live__tool--accent"
@@ -1147,12 +1359,30 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
         :data-placeholder="placeholder || '开始输入…'"
         spellcheck="false"
         @input="onInput"
+        @compositionstart="onCompositionStart"
+        @compositionend="onCompositionEnd"
         @paste="onPaste"
         @click="onEditorClick"
         @keydown="onKeydown"
+        @contextmenu="onTableContextMenu"
       />
     </div>
   </div>
+  <Teleport to="body">
+    <!-- 表格右键菜单：传送到 body，且固定在鼠标位置 -->
+    <div
+      v-if="tableMenu"
+      class="sl-live__table-menu"
+      :style="{ top: `${tableMenu.y}px`, left: `${tableMenu.x}px` }"
+      role="menu"
+      @pointerdown.stop
+      @contextmenu.prevent
+    >
+      <button type="button" role="menuitem" @click="insertRowAt(-1)">在上方插入行</button>
+      <button type="button" role="menuitem" @click="insertRowAt(1)">在下方插入行</button>
+      <button type="button" role="menuitem" @click="deleteRowAt">删除本行</button>
+    </div>
+  </Teleport>
 </template>
 
 <style scoped>
@@ -1183,6 +1413,39 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
   padding: 0.45rem 1.5rem;
 }
 
+/* 表格右键菜单：固定定位，点选后自行关闭 */
+.sl-live__table-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 9.5rem;
+  padding: .25rem;
+  border: 1px solid #dbe2ea;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+}
+.sl-live__table-menu button {
+  padding: .4rem .55rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: .78rem;
+  text-align: left;
+  cursor: pointer;
+}
+.sl-live__table-menu button:hover { background: var(--iwiki-primary-soft, #eef4ff); color: var(--iwiki-primary, #3370ff); }
+.sl-live__select {
+  padding: .2rem .35rem; border: 1px solid #dbe2ea; border-radius: 5px;
+  background: #fff; color: #334155; font: inherit; font-size: .75rem; cursor: pointer;
+}
+.sl-live__sep { width: 1px; height: 1rem; margin: 0 .15rem; background: #e2e8f0; }
+.sl-live__tool--mark { min-width: 1.7rem; padding: .2rem .35rem; font-weight: 600; }
+.sl-live__tool--italic { font-style: italic; }
+.sl-live__tool--strike { text-decoration: line-through; }
 .sl-live__tool {
   border: 1px solid #e2e8f0;
   background: #fff;
@@ -1555,10 +1818,16 @@ onBeforeUnmount(() => window.removeEventListener('keydown', onWindowKeydown));
 .sl-live__editor :deep(.sl-md-table th),
 .sl-live__editor :deep(.sl-md-table td) {
   border: 1px solid #e2e8f0;
+  /* 固定最小行高：空单元格也要有和 Excel 一样的行高，不能塌成一条线 */
+  height: 2.5rem;
   padding: 0.45rem 0.7rem;
   text-align: left;
   vertical-align: top;
   min-width: 4rem;
+  /* 长文本自动换行，行高随内容增长 */
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .sl-live__editor :deep(.sl-md-table th) {

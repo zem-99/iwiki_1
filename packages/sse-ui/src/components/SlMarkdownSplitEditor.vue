@@ -26,6 +26,9 @@ const uploadPercent = ref(0);
 /** 最近一次失败的上传任务，供「重试」按钮使用 */
 let failedUploadTask: { file: File; kind: 'image' | 'file' } | null = null;
 let applying = false;
+const composing = ref(false);
+const dirtyDuringComposition = ref(false);
+let queuedExternal: string | null = null;
 
 /**
  * 窄屏（≤860px）时改为上下堆叠。
@@ -123,6 +126,10 @@ watch(
     if (applying) return;
     if ((v ?? '') === source.value) return;
     const next = v ?? '';
+    if (composing.value) {
+      queuedExternal = next;
+      return;
+    }
     const el = textareaRef.value;
     const focused = Boolean(el) && document.activeElement === el;
     const selStart = el?.selectionStart ?? 0;
@@ -140,12 +147,39 @@ watch(
   }
 );
 
-function onInput() {
+function emitCommitted() {
   applying = true;
+  dirtyDuringComposition.value = false;
   emit('update:modelValue', source.value);
   void nextTick(() => {
     applying = false;
   });
+}
+
+function onCompositionStart() {
+  composing.value = true;
+  dirtyDuringComposition.value = false;
+  queuedExternal = null;
+}
+
+function onCompositionEnd() {
+  composing.value = false;
+  void nextTick(() => {
+    if (dirtyDuringComposition.value) emitCommitted();
+    const queued = queuedExternal;
+    queuedExternal = null;
+    if (queued !== null && queued !== source.value) {
+      source.value = queued;
+    }
+  });
+}
+
+function onInput() {
+  if (composing.value) {
+    dirtyDuringComposition.value = true;
+    return;
+  }
+  emitCommitted();
 }
 
 const preview = computed(() => source.value);
@@ -464,6 +498,8 @@ defineExpose({
           :placeholder="placeholder || '输入 Markdown…'"
           spellcheck="false"
           @input="onInput"
+          @compositionstart="onCompositionStart"
+          @compositionend="onCompositionEnd"
           @keydown="onKeydown"
           @paste="onPaste"
         />

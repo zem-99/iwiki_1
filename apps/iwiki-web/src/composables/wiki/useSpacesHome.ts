@@ -21,7 +21,7 @@ export function useSpacesHome() {
   }
 
   onMounted(async () => {
-    await wiki.loadMyAccessRequests();
+    await Promise.allSettled([wiki.loadMyDocuments(), wiki.loadMyAccessRequests()]);
   });
 
   return {

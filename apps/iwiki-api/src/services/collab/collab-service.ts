@@ -16,12 +16,13 @@ import type { SpaceAccessRole, Visibility } from '../../types.js';
 import { deleteConflictDraft, getConflictDraft, saveConflictDraft } from './conflict-draft.js';
 import { acquireEditLock, refreshEditLock, type LockInfo } from './edit-lock.js';
 import { hasConflictMarkers, threeWayMerge } from './merge-service.js';
-import { normalizeMarkdownContent } from '../markdown-normalize.js';
+import { normalizeMarkdownContent, parseEditorMode } from '../markdown-normalize.js';
 import { ensureInitialRevision, appendRevision } from './revision-writer.js';
 import { getLatestRevNo, getLatestPageText, loadRevisionText } from './revision-loader.js';
 import { enqueueWrite } from './write-queue.js';
 import { setPublished } from '../page-state.js';
 import { MAX_LINES } from './types.js';
+import { normalizePageConfig, PAGE_TYPES, type PageType } from '../page-types.js';
 
 function assertEditable(pageId: string, userId: string, userRole?: string) {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
@@ -57,6 +58,8 @@ export function getPageEditInfo(pageId: string, userId: string, userRole?: strin
     latestRevNo,
     baseRevNo: latestRevNo,
     content,
+    pageType: page.pageType ?? 'doc',
+    pageConfig: page.pageConfig ?? {},
     lock,
   };
 }
@@ -72,7 +75,9 @@ export type SavePageInput = {
   allowedUserIds?: string[];
   allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
   editorUserIds?: string[];
-  editorMode?: 'rich' | 'markdown';
+  editorMode?: 'rich' | 'markdown' | 'block';
+  pageType?: PageType;
+  pageConfig?: Record<string, unknown>;
 };
 
 export type SavePageResult =
@@ -94,6 +99,24 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
     refreshEditLock(input.pageId, input.userId);
 
     const latestRevNo = getLatestRevNo(input.pageId);
+    if (!Number.isSafeInteger(input.baseRevNo) || input.baseRevNo < 1) {
+      throw Object.assign(new Error('缺少有效的基线版本，请重新打开编辑页'), { status: 409 });
+    }
+    if (input.pageType !== undefined && !PAGE_TYPES.includes(input.pageType)) {
+      throw Object.assign(new Error('无效的页面类型'), { status: 400 });
+    }
+    if (input.pageConfig !== undefined && (!input.pageConfig || typeof input.pageConfig !== 'object' || Array.isArray(input.pageConfig))) {
+      throw Object.assign(new Error('pageConfig 必须是对象'), { status: 400 });
+    }
+    const type = input.pageType ?? page.pageType ?? 'doc';
+    const config = input.pageConfig === undefined ? (page.pageConfig ?? {}) : normalizePageConfig(type, input.pageConfig);
+    // Structured state cannot be reconciled by the Markdown merge or Yjs.
+    const structured = !['doc', 'md'].includes(type) || !['doc', 'md'].includes(page.pageType ?? 'doc')
+      || Object.keys(config).length > 0 || Object.keys(page.pageConfig ?? {}).length > 0
+      || (input.pageType !== undefined && input.pageType !== page.pageType);
+    if (structured && input.baseRevNo !== latestRevNo) {
+      throw Object.assign(new Error('页面已有新版本，结构化配置无法自动合并；本地草稿已保留，请刷新后核对再发布'), { status: 409 });
+    }
 
     if (input.baseRevNo > latestRevNo) {
       throw Object.assign(new Error('基线版本已过期，请刷新页面获取最新文档'), { status: 409 });
@@ -118,7 +141,7 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
         saveConflictDraft(
           input.pageId,
           input.userId,
-          input.baseRevNo,
+          latestRevNo,
           merge.mergedText,
           merge.conflictList
         );
@@ -134,11 +157,20 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       finalText = merge.mergedText;
     }
 
-    const { newRevNo } = appendRevision(
-      input.pageId,
-      input.userId,
-      normalizeMarkdownContent(finalText)
-    );
+    const { newRevNo } = db.transaction(() => {
+      // 结构化页面的配置与正文同版本落库，历史面板才能按版本还原配置
+      const revision = appendRevision(
+        input.pageId,
+        input.userId,
+        normalizeMarkdownContent(finalText),
+        type === 'doc' || type === 'md' ? undefined : config
+      );
+      if (input.pageType !== undefined || input.pageConfig !== undefined) {
+        db.prepare('UPDATE pages SET page_type = ?, page_config = ? WHERE id = ?')
+          .run(type, JSON.stringify(config), input.pageId);
+      }
+      return revision;
+    })();
 
     if (input.title !== undefined || input.visibility !== undefined || input.allowedUserIds) {
       const title = input.title ?? page.title;
@@ -160,7 +192,7 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
       setAllowedPageTeams(input.pageId, normalizeTeamGrants(input.allowedTeams));
     }
 
-    if (input.editorMode === 'rich' || input.editorMode === 'markdown') {
+    if (parseEditorMode(input.editorMode)) {
       db.prepare('UPDATE pages SET editor_mode = ? WHERE id = ?').run(
         input.editorMode,
         input.pageId
@@ -210,6 +242,10 @@ export function resolveConflictSave(
     }
 
     const page = assertEditable(pageId, userId, userRole);
+    const draft = getConflictDraft(pageId, userId);
+    if (!draft || draft.baseRevNo !== getLatestRevNo(pageId)) {
+      throw Object.assign(new Error('冲突处理期间页面已有新版本，请重新保存并合并'), { status: 409 });
+    }
     const { newRevNo } = appendRevision(pageId, userId, normalizeMarkdownContent(finalContent));
     deleteConflictDraft(pageId, userId);
 

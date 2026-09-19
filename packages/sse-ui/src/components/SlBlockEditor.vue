@@ -1,0 +1,737 @@
+<script setup lang="ts">
+import { computed, nextTick, ref, watch } from 'vue';
+import { EditorContent, useEditor } from '@tiptap/vue-3';
+import type { EditorEvents } from '@tiptap/core';
+import StarterKit from '@tiptap/starter-kit';
+import Link from '@tiptap/extension-link';
+import Placeholder from '@tiptap/extension-placeholder';
+import { Table } from '@tiptap/extension-table';
+import TableRow from '@tiptap/extension-table-row';
+import TableCell from '@tiptap/extension-table-cell';
+import TableHeader from '@tiptap/extension-table-header';
+import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
+import { common, createLowlight } from 'lowlight';
+import {
+  defaultTableMarkdown,
+  editableHtmlToMarkdown,
+  markdownToEditableHtml,
+} from '../markdown/md-html';
+
+const props = withDefaults(
+  defineProps<{
+    modelValue?: string;
+    /**
+     * 结构化正文（编辑器文档 JSON）。有它就以此为准，Markdown 只作为检索/导出的投影，
+     * 从而避免 Markdown 往返造成「编辑时和发布后不一致」。
+     */
+    docJson?: Record<string, unknown> | null;
+    placeholder?: string;
+    uploadImage?: (file: File, onProgress?: (percent: number) => void) => Promise<{ url: string; alt?: string }>;
+  }>(),
+  { modelValue: '', docJson: null, placeholder: '开始输入，或粘贴 Markdown…' }
+);
+
+const emit = defineEmits<{
+  'update:modelValue': [value: string];
+  'update:docJson': [value: Record<string, unknown>];
+}>();
+const lowlight = createLowlight(common);
+const root = ref<HTMLElement | null>(null);
+const composing = ref(false);
+const dirtyDuringComposition = ref(false);
+const pendingExternal = ref<string | null>(null);
+const applyingExternal = ref(false);
+const toolbar = ref<HTMLElement | null>(null);
+const canvasRef = ref<HTMLElement | null>(null);
+const bubbleVisible = ref(false);
+const bubbleStyle = ref<Record<string, string>>({});
+const inTable = ref(false);
+const fullscreen = ref(false);
+const language = ref('plaintext');
+
+function markdownToHtml(value: string) {
+  return markdownToEditableHtml(value || '');
+}
+
+/** 结构化正文 → 编辑器初始文档；没有结构化正文时退回 Markdown */
+function initialContent(): string | Record<string, unknown> {
+  const doc = props.docJson;
+  if (doc && typeof doc === 'object' && Array.isArray((doc as { content?: unknown }).content)) {
+    // 深拷贝，避免直接持有父级响应式对象
+    return JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
+  }
+  return markdownToHtml(props.modelValue);
+}
+
+function htmlToMarkdown() {
+  const host = document.createElement('div');
+  host.innerHTML = editor.value?.getHTML() ?? '';
+  return editableHtmlToMarkdown(host);
+}
+
+const editor = useEditor({
+  content: initialContent(),
+  extensions: [
+    StarterKit.configure({ codeBlock: false }),
+    Link.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
+    Placeholder.configure({ placeholder: props.placeholder }),
+    Table.configure({ resizable: true }),
+    TableRow,
+    TableHeader,
+    TableCell,
+    CodeBlockLowlight.configure({ lowlight, defaultLanguage: 'plaintext' }),
+  ],
+  editorProps: {
+    attributes: {
+      class: 'sl-block__content',
+      spellcheck: 'false',
+      role: 'textbox',
+      'aria-multiline': 'true',
+    },
+    handleKeyDown(view, event) {
+      const instance = editor.value;
+      if (!instance?.isActive('table')) return false;
+      // Ctrl+Enter＝单元格内换行
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
+        event.preventDefault();
+        instance.chain().focus().setHardBreak().run();
+        return true;
+      }
+      // 回车：下面还有行就进下一行同一列；已经是最后一行才另起正文
+      if (event.key === 'Enter' && !event.shiftKey && !event.altKey) {
+        event.preventDefault();
+        enterNextRowOrParagraph();
+        return true;
+      }
+      return false;
+    },
+    handlePaste(view, event) {
+      const text = event.clipboardData?.getData('text/plain') ?? '';
+      if (!text || (!text.includes('\n') && !/^\s*#{1,6}\s/.test(text))) return false;
+      event.preventDefault();
+      view.dispatch(view.state.tr.insertText(text));
+      return true;
+    },
+  },
+  onUpdate({ editor: instance }: EditorEvents['update']) {
+    refreshTableAdd();
+    if (applyingExternal.value) return;
+    if (composing.value) {
+      dirtyDuringComposition.value = true;
+      return;
+    }
+    emit('update:modelValue', htmlToMarkdown());
+    updateBubble();
+  },
+  onSelectionUpdate: () => {
+    updateBubble();
+    refreshTableAdd();
+  },
+});
+
+function updateBubble() {
+  const instance = editor.value;
+  inTable.value = Boolean(instance?.isActive('table'));
+  if (!instance || instance.isDestroyed || !root.value?.querySelector('.ProseMirror') || instance.state.selection.empty || composing.value) {
+    bubbleVisible.value = false;
+    return;
+  }
+  const { from, to } = instance.state.selection;
+  if (to <= from || !root.value) {
+    bubbleVisible.value = false;
+    return;
+  }
+  const start = instance.view.coordsAtPos(from);
+  const end = instance.view.coordsAtPos(to);
+  const host = root.value.getBoundingClientRect();
+  bubbleStyle.value = {
+    left: `${Math.max(8, (start.left + end.right) / 2 - host.left - 120)}px`,
+    top: `${Math.max(4, start.top - host.top - 42)}px`,
+  };
+  bubbleVisible.value = true;
+}
+
+function emitCommitted() {
+  if (!editor.value) return;
+  dirtyDuringComposition.value = false;
+  // 结构化正文是权威存储；Markdown 是同一份内容的检索/导出投影
+  emit('update:docJson', editor.value.getJSON() as Record<string, unknown>);
+  emit('update:modelValue', htmlToMarkdown());
+  updateBubble();
+}
+
+function onCompositionStart() {
+  composing.value = true;
+  dirtyDuringComposition.value = false;
+  pendingExternal.value = null;
+  bubbleVisible.value = false;
+}
+
+function onCompositionEnd() {
+  composing.value = false;
+  void nextTick(() => {
+    if (dirtyDuringComposition.value) emitCommitted();
+    const queued = pendingExternal.value;
+    pendingExternal.value = null;
+    if (queued !== null && queued !== htmlToMarkdown()) applyExternal(queued);
+  });
+}
+
+function applyExternal(value: string) {
+  const instance = editor.value;
+  if (!instance || value === htmlToMarkdown()) return;
+  if (composing.value) {
+    pendingExternal.value = value;
+    return;
+  }
+  applyingExternal.value = true;
+  try {
+    instance.commands.setContent(markdownToHtml(value), { emitUpdate: false });
+  } finally {
+    applyingExternal.value = false;
+  }
+}
+
+watch(
+  () => props.modelValue,
+  (value) => {
+    // 有结构化正文时，Markdown 只是投影：外部 Markdown 变化不回灌编辑器
+    if (props.docJson) return;
+    const nextValue = value ?? '';
+    if (nextValue === htmlToMarkdown()) return;
+    applyExternal(nextValue);
+  }
+);
+
+/** 当前段落的样式（供下拉回显） */
+const headingValue = computed(() => {
+  const instance = editor.value;
+  if (!instance) return '0';
+  for (const level of [1, 2, 3, 4, 5, 6] as const) {
+    if (instance.isActive('heading', { level })) return String(level);
+  }
+  return '0';
+});
+
+function isActive(name: string): boolean {
+  return Boolean(editor.value?.isActive(name));
+}
+
+function toggleBlock(name: 'bulletList' | 'orderedList' | 'blockquote') {
+  const instance = editor.value;
+  if (!instance) return;
+  if (name === 'bulletList') run(() => instance.chain().focus().toggleBulletList().run() ?? false);
+  else if (name === 'orderedList') run(() => instance.chain().focus().toggleOrderedList().run() ?? false);
+  else run(() => instance.chain().focus().toggleBlockquote().run() ?? false);
+}
+
+/** 代码块与表格是块结构，切换后同步回 markdown */
+function toggleCodeBlock() {
+  const instance = editor.value;
+  if (!instance) return;
+  run(() => instance.chain().focus().toggleCodeBlock().run() ?? false);
+}
+
+function applyLanguage() {
+  const instance = editor.value;
+  if (!instance) return;
+  run(() => instance.chain().focus().updateAttributes('codeBlock', { language: language.value }).run() ?? false);
+}
+
+function run(command: () => boolean) {
+  editor.value?.chain().focus();
+  command();
+  emitCommitted();
+}
+
+function setHeading(level: 0 | 1 | 2 | 3 | 4 | 5 | 6) {
+  if (level === 0) run(() => editor.value?.chain().focus().setParagraph().run() ?? false);
+  else run(() => editor.value?.chain().focus().toggleHeading({ level: level as 1 | 2 | 3 | 4 | 5 | 6 }).run() ?? false);
+}
+
+function insertCode() {
+  const instance = editor.value;
+  if (!instance) return;
+  const lang = language.value === 'plaintext' ? '' : language.value;
+  run(() => {
+    const chain = instance.chain().focus();
+    // 空段落直接转换为代码块；非空段落在光标处插入独立代码块，避免吞掉当前段落内容
+    const { $from } = instance.state.selection;
+    const currentParaEmpty = $from.parent.type.name === 'paragraph' && $from.parent.textContent.trim() === '';
+    if (currentParaEmpty) return chain.setCodeBlock({ language: lang }).run();
+    return chain.insertContent({ type: 'codeBlock', attrs: { language: lang || null }, content: [] }).run();
+  });
+}
+
+function insertTable() {
+  run(() => editor.value?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() ?? false);
+  if (!htmlToMarkdown().includes(defaultTableMarkdown())) emitCommitted();
+}
+
+function toggleMark(mark: 'bold' | 'italic' | 'strike' | 'code') {
+  run(() => {
+    const chain = editor.value?.chain().focus();
+    if (!chain) return false;
+    if (mark === 'bold') return chain.toggleBold().run();
+    if (mark === 'italic') return chain.toggleItalic().run();
+    if (mark === 'strike') return chain.toggleStrike().run();
+    return chain.toggleCode().run();
+  });
+}
+
+function toggleLink() {
+  const instance = editor.value;
+  if (!instance) return;
+  const previous = instance.getAttributes('link').href as string | undefined;
+  const href = window.prompt('链接地址', previous ?? 'https://');
+  if (href === null) return;
+  run(() => instance.chain().focus().extendMarkRange('link').setLink({ href }).run());
+}
+
+type TableOp =
+  | 'addRowBefore' | 'addRowAfter' | 'deleteRow'
+  | 'addColumnBefore' | 'addColumnAfter' | 'deleteColumn'
+  | 'toggleHeaderRow' | 'deleteTable';
+
+function tableOp(op: TableOp) {
+  run(() => {
+    const chain = editor.value?.chain().focus();
+    if (!chain) return false;
+    switch (op) {
+      case 'addRowBefore': return chain.addRowBefore().run();
+      case 'addRowAfter': return chain.addRowAfter().run();
+      case 'deleteRow': return chain.deleteRow().run();
+      case 'addColumnBefore': return chain.addColumnBefore().run();
+      case 'addColumnAfter': return chain.addColumnAfter().run();
+      case 'deleteColumn': return chain.deleteColumn().run();
+      case 'toggleHeaderRow': return chain.toggleHeaderRow().run();
+      case 'deleteTable': return chain.deleteTable().run();
+      default: return false;
+    }
+  });
+}
+
+/**
+ * 点击工具栏按钮时不要抢走编辑器的焦点；
+ * 但 <select> 必须保留原生 mousedown，否则下拉根本展不开。
+ */
+function onChromeMouseDown(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest('button')) return;
+  event.preventDefault();
+  editor.value?.commands.focus();
+}
+
+function onKeydown(event: KeyboardEvent) {
+  if (event.isComposing) return;
+  if (event.key === '/' && editor.value?.isActive('paragraph')) {
+    // 斜杠命令先提供无侵入的键盘入口：输入 /code、/table、/todo 后按空格。
+    return;
+  }
+  if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === 'k') {
+    event.preventDefault();
+    insertCode();
+  }
+}
+
+/* ---------- 表格：底部「＋」加行、右侧「＋」加列 ---------- */
+/** 两个加号用 fixed 定位贴着表格边缘，避免换算滚动偏移 */
+const tableAdd = ref<{ rowTop: number; rowLeft: number; colTop: number; colLeft: number } | null>(null);
+
+function refreshTableAdd() {
+  const instance = editor.value;
+  const table = instance?.view?.dom?.querySelector('table') as HTMLElement | null;
+  if (!instance || !table || !instance.isActive('table')) {
+    tableAdd.value = null;
+    return;
+  }
+  const rect = table.getBoundingClientRect();
+  tableAdd.value = {
+    rowTop: rect.bottom + 6,
+    rowLeft: rect.left + rect.width / 2 - 11,
+    colTop: rect.top + rect.height / 2 - 11,
+    colLeft: rect.right + 6,
+  };
+}
+
+/**
+ * 回车：下面还有行 → 进下一行同一列；已是最后一行 → 在表格后另起一段正文。
+ * 与表格软件一致，键盘就能纵向录入。
+ */
+function enterNextRowOrParagraph() {
+  const instance = editor.value;
+  if (!instance) return;
+  const { state } = instance;
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name !== 'table') continue;
+    const rowIndex = $from.index(depth);
+    const cellIndex = $from.index(depth - 1);
+    const table = $from.node(depth);
+    const nextRow = table.child(rowIndex + 1);
+    if (nextRow && cellIndex < nextRow.childCount) {
+      // 下一行同一列：把光标放进那个单元格
+      let pos = $from.start(depth) + 1;
+      for (let r = 0; r < rowIndex + 1; r += 1) {
+        pos += table.child(r).nodeSize;
+      }
+      const target = table.child(rowIndex + 1);
+      let cellPos = pos + 1;
+      for (let c = 0; c < cellIndex; c += 1) {
+        cellPos += target.child(c).nodeSize;
+      }
+      instance.chain().focus().setTextSelection(Math.min(cellPos + 1, state.doc.content.size)).run();
+      void nextTick(refreshTableAdd);
+      return;
+    }
+    insertParagraphAfterTable();
+    return;
+  }
+}
+
+/** 在光标所在表格之后插入一个空段落并落位，便于继续写文档 */
+function insertParagraphAfterTable() {
+  const instance = editor.value;
+  if (!instance) return;
+  const { state } = instance;
+  const { $from } = state.selection;
+  for (let depth = $from.depth; depth > 0; depth -= 1) {
+    if ($from.node(depth).type.name !== 'table') continue;
+    const after = $from.after(depth);
+    instance.chain().focus().insertContentAt(after, { type: 'paragraph' }).run();
+    void nextTick(refreshTableAdd);
+    return;
+  }
+}
+
+/** 表格右键：只在这里加行/删行 */
+const tableMenu = ref<{ x: number; y: number; row: number } | null>(null);
+
+/**
+ * 表格右键菜单：按「点到的那个单元格」定位，而不是要求光标已经在表格里。
+ * 用户右键某一行时意图很明确，没必要先点进去。
+ */
+function onTableContextMenu(event: MouseEvent) {
+  const instance = editor.value;
+  const cell = (event.target as HTMLElement | null)?.closest?.('td,th') as HTMLElement | null;
+  if (!instance || !cell) return;
+  event.preventDefault();
+  try {
+    // 把点击位置换算成文档位置，再回溯到所在表格与行号
+    const pos = instance.view.posAtDOM(cell, 0);
+    const $pos = instance.state.doc.resolve(pos);
+    for (let depth = $pos.depth; depth > 0; depth -= 1) {
+      if ($pos.node(depth).type.name !== 'table') continue;
+      // 先把光标放到该单元格，后续 addRowBefore/After 才有正确的参照
+      instance.chain().focus().setTextSelection(pos).run();
+      tableMenu.value = { x: event.clientX, y: event.clientY, row: $pos.index(depth) };
+      window.addEventListener('pointerdown', closeTableMenu, { once: true });
+      return;
+    }
+  } catch {
+    /* 位置换算失败就不弹菜单，不影响编辑 */
+  }
+}
+
+function closeTableMenu() {
+  tableMenu.value = null;
+}
+
+function tableRowOp(op: 'addRowBefore' | 'addRowAfter' | 'deleteRow') {
+  tableMenu.value = null;
+  const chain = editor.value?.chain().focus();
+  if (!chain) return;
+  if (op === 'addRowBefore') chain.addRowBefore().run();
+  else if (op === 'addRowAfter') chain.addRowAfter().run();
+  else chain.deleteRow().run();
+  void nextTick(refreshTableAdd);
+}
+
+function addTableRow() {
+  editor.value?.chain().focus().addRowAfter().run();
+  void nextTick(refreshTableAdd);
+}
+function addTableColumn() {
+  editor.value?.chain().focus().addColumnAfter().run();
+  void nextTick(refreshTableAdd);
+}
+
+function setFullscreen() {
+  fullscreen.value = !fullscreen.value;
+}
+
+function getSelectionMarkdownOffsets() {
+  const instance = editor.value;
+  if (!instance) return null;
+  const { from, to } = instance.state.selection;
+  const before = instance.state.doc.textBetween(0, from, '\n');
+  const selected = instance.state.doc.textBetween(from, to, '\n');
+  return { anchor: before.length, head: before.length + selected.length };
+}
+
+defineExpose({
+  getEditorElement: () => root.value?.querySelector<HTMLElement>('.ProseMirror') ?? null,
+  isFocused: () => Boolean(editor.value?.isFocused),
+  getSelectionMarkdownOffsets,
+  getMarkdownCaretRect: (offset: number) => {
+    const instance = editor.value;
+    if (!instance || instance.isDestroyed || !root.value?.querySelector('.ProseMirror')) return null;
+    const pos = Math.min(instance.state.doc.content.size, Math.max(1, offset + 1));
+    return instance.view.coordsAtPos(pos) as unknown as DOMRect;
+  },
+});
+
+// Composition events bubble from the editor; bind on the stable wrapper because
+// useEditor mounts its view asynchronously and manages destruction itself.
+
+const headingLabel = computed(() => {
+  for (let level = 1; level <= 6; level += 1) {
+    if (editor.value?.isActive('heading', { level })) return `标题 ${level}`;
+  }
+  return '正文';
+});
+</script>
+
+<template>
+  <div ref="root" class="sl-block" :class="{ 'sl-block--fullscreen': fullscreen }" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd">
+    <div class="sl-block__chrome" @mousedown="onChromeMouseDown">
+      <!-- 段落样式：当前行是标题就显示对应级别，否则是正文 -->
+      <select
+        class="sl-block__select"
+        :value="headingValue"
+        aria-label="段落样式"
+        title="段落样式：正文或 1–6 级标题"
+        @change="setHeading(Number(($event.target as HTMLSelectElement).value) as 0|1|2|3|4|5|6)"
+      >
+        <option value="0">正文</option>
+        <option v-for="level in 6" :key="level" :value="level">标题 {{ level }}</option>
+      </select>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" class="sl-block__mark" :class="{ 'sl-block__on': isActive('bold') }" title="粗体 Ctrl+B" @click="toggleMark('bold')">B</button>
+      <button type="button" class="sl-block__mark sl-block__mark--italic" :class="{ 'sl-block__on': isActive('italic') }" title="斜体 Ctrl+I" @click="toggleMark('italic')">I</button>
+      <button type="button" class="sl-block__mark sl-block__mark--strike" :class="{ 'sl-block__on': isActive('strike') }" title="删除线" @click="toggleMark('strike')">S</button>
+      <button type="button" class="sl-block__mark" :class="{ 'sl-block__on': isActive('code') }" title="行内代码 Ctrl+E" @click="toggleMark('code')">‹›</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('link') }" title="插入链接" @click="toggleLink">链接</button>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" :class="{ 'sl-block__on': isActive('bulletList') }" title="无序列表" @click="toggleBlock('bulletList')">列表</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('orderedList') }" title="有序列表" @click="toggleBlock('orderedList')">编号</button>
+      <button type="button" :class="{ 'sl-block__on': isActive('blockquote') }" title="引用" @click="toggleBlock('blockquote')">引用</button>
+
+      <span class="sl-block__sep" aria-hidden="true" />
+      <button type="button" :class="{ 'sl-block__on': isActive('codeBlock') }" title="代码块" @click="toggleCodeBlock">代码块</button>
+      <!-- 代码语言只在光标位于代码块内时出现，平时不占位 -->
+      <select v-if="isActive('codeBlock')" v-model="language" class="sl-block__select" aria-label="代码语言" @change="applyLanguage">
+        <option value="plaintext">纯文本</option>
+        <option value="javascript">JavaScript</option>
+        <option value="typescript">TypeScript</option>
+        <option value="json">JSON</option>
+        <option value="python">Python</option>
+        <option value="bash">Bash</option>
+        <option value="sql">SQL</option>
+      </select>
+      <button type="button" title="插入表格" @click="insertTable">表格</button>
+
+      <button type="button" class="sl-block__fullscreen" @click="setFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</button>
+    </div>
+    <div v-if="bubbleVisible" ref="toolbar" class="sl-block__bubble" :style="bubbleStyle">
+      <button type="button" @click="toggleMark('bold')">粗体</button>
+      <button type="button" @click="toggleMark('italic')">斜体</button>
+      <button type="button" @click="toggleMark('code')">行内码</button>
+      <button type="button" @click="toggleLink">链接</button>
+    </div>
+    <div v-if="inTable" class="sl-block__tablebar">
+      <span class="sl-block__tablebar-label">表格</span>
+      <button type="button" @click="tableOp('addRowBefore')">上方插行</button>
+      <button type="button" @click="tableOp('addRowAfter')">下方插行</button>
+      <button type="button" @click="tableOp('deleteRow')">删除行</button>
+      <button type="button" @click="tableOp('addColumnBefore')">左侧插列</button>
+      <button type="button" @click="tableOp('addColumnAfter')">右侧插列</button>
+      <button type="button" @click="tableOp('deleteColumn')">删除列</button>
+      <button type="button" @click="tableOp('toggleHeaderRow')">表头行</button>
+      <button type="button" class="sl-block__tablebar-danger" @click="tableOp('deleteTable')">删除表格</button>
+    </div>
+    <div ref="canvasRef" class="sl-block__canvas" @keydown="onKeydown" @contextmenu="onTableContextMenu" @scroll.passive="refreshTableAdd">
+      <div class="sl-block__paper">
+        <EditorContent :editor="editor" class="sl-block__editor" />
+      </div>
+    </div>
+
+    <Teleport to="body">
+      <div
+        v-if="tableMenu"
+        class="sl-block__table-menu"
+        :style="{ top: `${tableMenu.y}px`, left: `${tableMenu.x}px` }"
+        role="menu"
+        @pointerdown.stop
+        @contextmenu.prevent
+      >
+        <button type="button" role="menuitem" @click="tableRowOp('addRowBefore')">在上方插入行</button>
+        <button type="button" role="menuitem" @click="tableRowOp('addRowAfter')">在下方插入行</button>
+        <button type="button" role="menuitem" @click="tableRowOp('deleteRow')">删除本行</button>
+      </div>
+    </Teleport>
+
+    <!-- 表格边缘的两个加号：底部加行、右侧加列 -->
+    <template v-if="tableAdd">
+      <button
+        type="button"
+        class="sl-block__table-add sl-block__table-add--row"
+        :style="{ top: `${tableAdd.rowTop}px`, left: `${tableAdd.rowLeft}px` }"
+        title="在下方添加一行"
+        aria-label="添加行"
+        @click="addTableRow"
+      >＋</button>
+      <button
+        type="button"
+        class="sl-block__table-add sl-block__table-add--col"
+        :style="{ top: `${tableAdd.colTop}px`, left: `${tableAdd.colLeft}px` }"
+        title="在右侧添加一列"
+        aria-label="添加列"
+        @click="addTableColumn"
+      >＋</button>
+    </template>
+  </div>
+</template>
+
+<style scoped>
+.sl-block { position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%; background: transparent; }
+.sl-block--fullscreen { position: fixed; inset: 0; z-index: 100; background: #fff; }
+.sl-block__chrome { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding: .45rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #fff; }
+.sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .3rem .5rem; font: inherit; font-size: .8125rem; cursor: pointer; }
+.sl-block__chrome .sl-block__select { min-width: 6.5rem; padding: .3rem .45rem; }
+.sl-block__chrome button:hover, .sl-block__chrome select:hover { background: #f8fafc; border-color: #94a3b8; }
+.sl-block__chrome .sl-block__on { background: #eef4ff; border-color: #93b4ff; color: #1d4ed8; }
+.sl-block__sep { width: 1px; height: 1rem; margin: 0 .1rem; background: #e2e8f0; }
+.sl-block__mark { min-width: 1.7rem; padding: .28rem .35rem !important; font-weight: 600; }
+.sl-block__mark--italic { font-style: italic; }
+.sl-block__mark--strike { text-decoration: line-through; }
+.sl-block__fullscreen { margin-left: auto; }
+.sl-block__canvas {
+  flex: 1; min-height: 0; overflow: auto;
+  /* 与协同编辑的富文本（SlMarkdownEditor）保持同一套边距：白底、整幅、不留居中窄栏 */
+  padding: 0.85rem 1.5rem 8rem;
+  background: #fff;
+}
+.sl-block__canvas :deep(.sl-block__paper),
+.sl-block__paper { box-sizing: border-box; width: 100%; }
+/* ProseMirror 节点由 Tiptap 在运行时创建，拿不到 scoped 属性，
+   必须用 :deep 才能盖掉全局 :focus-visible 的焦点描边（否则整个编辑区会被套一圈蓝框） */
+/* 表格加号：贴在表格右缘与下缘的小圆钮，悬停高亮 */
+.sl-block__table-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 9.5rem;
+  padding: .25rem;
+  border: 1px solid #dbe2ea;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+}
+.sl-block__table-menu button {
+  padding: .4rem .55rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: .78rem;
+  text-align: left;
+  cursor: pointer;
+}
+.sl-block__table-menu button:hover { background: var(--iwiki-primary-soft, #eef4ff); color: var(--iwiki-primary, #3370ff); }
+.sl-block__table-add {
+  position: fixed;
+  z-index: 20;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--iwiki-border, #d7dbe2);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--iwiki-muted-fg, #64748b);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 12%);
+}
+.sl-block__table-add:hover {
+  border-color: var(--iwiki-primary, #3370ff);
+  color: var(--iwiki-primary, #3370ff);
+}
+.sl-block__canvas :deep(.ProseMirror) { outline: none; }
+.sl-block__canvas :deep(.ProseMirror-focused) { outline: none; }
+/*
+ * 正文排版。ProseMirror 节点由 Tiptap 运行时创建，拿不到 scoped 的 data-v 属性，
+ * 因此必须从模板里的 .sl-block__canvas 用 :deep() 往下选——直接写
+ * .sl-block__content :deep(x) 是匹配不上的（这也是表格没边框、字号不对的原因）。
+ * 这里与阅读端 .iwiki-prose 使用同一组值，保证「编辑所见 = 发布所见」。
+ */
+.sl-block__canvas :deep(.sl-block__content) {
+  min-height: 60vh;
+  outline: none;
+  color: #1f2937;
+  font-size: 0.9375rem;
+  line-height: 1.6;
+}
+.sl-block__canvas :deep(.sl-block__content):empty::before,
+.sl-block__canvas :deep(.is-empty)::before {
+  content: v-bind('props.placeholder');
+  color: #94a3b8;
+  pointer-events: none;
+}
+
+/* 块级：段落与标题 */
+.sl-block__canvas :deep(p) { margin: 0 0 0.6rem; }
+.sl-block__canvas :deep(h1) { font-size: 1.625rem; font-weight: 700; font-style: italic; margin: 0 0 1rem; line-height: 1.35; letter-spacing: -0.02em; }
+.sl-block__canvas :deep(h2) { font-size: 1.25rem; font-weight: 600; font-style: italic; margin: 2rem 0 .75rem; line-height: 1.4; }
+.sl-block__canvas :deep(h3) { font-size: 1.0625rem; font-weight: 600; margin: 1.5rem 0 .5rem; }
+.sl-block__canvas :deep(h4) { font-size: .9375rem; font-weight: 600; margin: 1.25rem 0 .4rem; }
+.sl-block__canvas :deep(h5) { font-size: .875rem; font-weight: 600; margin: 1.1rem 0 .35rem; color: #4b5563; }
+.sl-block__canvas :deep(h6) { font-size: .8125rem; font-weight: 600; margin: 1rem 0 .3rem; color: #6b7280; }
+.sl-block__canvas :deep(ul), .sl-block__canvas :deep(ol) { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.sl-block__canvas :deep(li) { margin-bottom: .2rem; }
+
+/* 代码 */
+.sl-block__canvas :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
+.sl-block__canvas :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
+.sl-block__canvas :deep(:not(pre) > code) { padding: .1em .3em; border-radius: 3px; background: #eef2ff; }
+
+/* 表格：边框、内边距、长文本换行与行高自适应 */
+.sl-block__canvas :deep(.tableWrapper) { overflow-x: auto; margin: .6rem 0; }
+.sl-block__canvas :deep(table) { width: 100%; border-collapse: collapse; table-layout: fixed; }
+.sl-block__canvas :deep(td),
+.sl-block__canvas :deep(th) {
+  position: relative;
+  min-width: 3rem;
+  /* 空单元格也要保持和 Excel 一样的行高，不能塌成一条线 */
+  height: 2.6rem;
+  padding: .6rem .8rem;
+  border: 1px solid #cbd5e1;
+  vertical-align: top;
+  line-height: 1.5;
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
+}
+.sl-block__canvas :deep(th) { background: #f4f5f7; font-weight: 600; text-align: left; }
+.sl-block__canvas :deep(th p), .sl-block__canvas :deep(td p) { margin: 0; min-height: 1.5em; }
+.sl-block__canvas :deep(.selectedCell) { outline: none; }
+.sl-block__canvas :deep(.selectedCell)::after { border: 0; }
+.sl-block__canvas :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
+.sl-block__bubble { position: absolute; z-index: 10; display: flex; gap: .2rem; padding: .25rem; border: 1px solid #cbd5e1; border-radius: 6px; background: #0f172a; box-shadow: 0 5px 18px rgb(15 23 42 / 22%); }
+.sl-block__bubble button { border: 0; border-radius: 4px; padding: .25rem .4rem; background: transparent; color: #fff; font: inherit; font-size: .72rem; cursor: pointer; }
+.sl-block__bubble button:hover { background: rgb(255 255 255 / 15%); }
+.sl-block__tablebar { display: flex; flex-wrap: wrap; align-items: center; gap: .25rem; padding: .35rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #f8fafc; }
+.sl-block__tablebar-label { color: #64748b; font-size: .72rem; font-weight: 600; margin-right: .15rem; }
+.sl-block__tablebar button { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .22rem .45rem; font: inherit; font-size: .7rem; cursor: pointer; }
+.sl-block__tablebar button:hover { background: #eef2f7; border-color: #94a3b8; }
+.sl-block__tablebar-danger { color: #b91c1c !important; border-color: #fecaca !important; }
+.sl-block__tablebar-danger:hover { background: #fef2f2 !important; }
+</style>
