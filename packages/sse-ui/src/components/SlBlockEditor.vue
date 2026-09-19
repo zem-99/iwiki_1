@@ -20,13 +20,21 @@ import {
 const props = withDefaults(
   defineProps<{
     modelValue?: string;
+    /**
+     * 结构化正文（编辑器文档 JSON）。有它就以此为准，Markdown 只作为检索/导出的投影，
+     * 从而避免 Markdown 往返造成「编辑时和发布后不一致」。
+     */
+    docJson?: Record<string, unknown> | null;
     placeholder?: string;
     uploadImage?: (file: File, onProgress?: (percent: number) => void) => Promise<{ url: string; alt?: string }>;
   }>(),
-  { modelValue: '', placeholder: '开始输入，或粘贴 Markdown…' }
+  { modelValue: '', docJson: null, placeholder: '开始输入，或粘贴 Markdown…' }
 );
 
-const emit = defineEmits<{ 'update:modelValue': [value: string] }>();
+const emit = defineEmits<{
+  'update:modelValue': [value: string];
+  'update:docJson': [value: Record<string, unknown>];
+}>();
 const lowlight = createLowlight(common);
 const root = ref<HTMLElement | null>(null);
 const composing = ref(false);
@@ -45,6 +53,16 @@ function markdownToHtml(value: string) {
   return markdownToEditableHtml(value || '');
 }
 
+/** 结构化正文 → 编辑器初始文档；没有结构化正文时退回 Markdown */
+function initialContent(): string | Record<string, unknown> {
+  const doc = props.docJson;
+  if (doc && typeof doc === 'object' && Array.isArray((doc as { content?: unknown }).content)) {
+    // 深拷贝，避免直接持有父级响应式对象
+    return JSON.parse(JSON.stringify(doc)) as Record<string, unknown>;
+  }
+  return markdownToHtml(props.modelValue);
+}
+
 function htmlToMarkdown() {
   const host = document.createElement('div');
   host.innerHTML = editor.value?.getHTML() ?? '';
@@ -52,7 +70,7 @@ function htmlToMarkdown() {
 }
 
 const editor = useEditor({
-  content: markdownToHtml(props.modelValue),
+  content: initialContent(),
   extensions: [
     StarterKit.configure({ codeBlock: false }),
     Link.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
@@ -69,6 +87,25 @@ const editor = useEditor({
       spellcheck: 'false',
       role: 'textbox',
       'aria-multiline': 'true',
+    },
+    handleKeyDown(view, event) {
+      // 表格内回车＝在下方新增一行，不要把光标带出表格
+      if (event.key === 'Enter' && !event.shiftKey && !event.ctrlKey && !event.metaKey && !event.altKey) {
+        const instance = editor.value;
+        if (instance?.isActive('table')) {
+          event.preventDefault();
+          instance.chain().focus().addRowAfter().run();
+          void nextTick(refreshTableAdd);
+          return true;
+        }
+      }
+      // 表格内 Ctrl+Enter＝单元格内换行（Enter 留给「新增一行」）
+      if (event.key === 'Enter' && (event.ctrlKey || event.metaKey) && editor.value?.isActive('table')) {
+        event.preventDefault();
+        editor.value.chain().focus().setHardBreak().run();
+        return true;
+      }
+      return false;
     },
     handlePaste(view, event) {
       const text = event.clipboardData?.getData('text/plain') ?? '';
@@ -119,6 +156,8 @@ function updateBubble() {
 function emitCommitted() {
   if (!editor.value) return;
   dirtyDuringComposition.value = false;
+  // 结构化正文是权威存储；Markdown 是同一份内容的检索/导出投影
+  emit('update:docJson', editor.value.getJSON() as Record<string, unknown>);
   emit('update:modelValue', htmlToMarkdown());
   updateBubble();
 }
@@ -158,6 +197,8 @@ function applyExternal(value: string) {
 watch(
   () => props.modelValue,
   (value) => {
+    // 有结构化正文时，Markdown 只是投影：外部 Markdown 变化不回灌编辑器
+    if (props.docJson) return;
     const nextValue = value ?? '';
     if (nextValue === htmlToMarkdown()) return;
     applyExternal(nextValue);
@@ -505,6 +546,10 @@ const headingLabel = computed(() => {
   padding: .4rem .55rem;
   border: 1px solid #cbd5e1;
   vertical-align: top;
+  /* 长文本自动换行，行高随内容增长 */
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 .sl-block__content :deep(th) { background: #f4f5f7; font-weight: 600; text-align: left; }
 .sl-block__content :deep(th p), .sl-block__content :deep(td p) { margin: 0; }

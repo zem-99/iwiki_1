@@ -939,8 +939,109 @@ function onEditorClick(e: MouseEvent) {
   if (a && editorEl.value?.contains(a)) e.preventDefault();
 }
 
+/* ---------- 表格：回车换到下一行（不是拆表格），右键插入行/列 ---------- */
+const tableMenu = ref<{ x: number; y: number; row: number; column: number } | null>(null);
+
+/** 光标所在的表格单元格（不在表格里返回 null） */
+function caretCell(): HTMLTableCellElement | null {
+  const sel = window.getSelection();
+  if (!sel?.anchorNode) return null;
+  let node: Node | null = sel.anchorNode;
+  while (node && node.nodeType !== Node.ELEMENT_NODE) node = node.parentNode;
+  const cell = (node as HTMLElement | null)?.closest?.('td,th') as HTMLTableCellElement | null;
+  if (!cell || !editorEl.value?.contains(cell)) return null;
+  return cell;
+}
+
+/** 在表格末尾追加一行并进入第一格；返回是否处理了这次回车 */
+function appendTableRow(): boolean {
+  const cell = caretCell();
+  const table = cell?.closest('table') as HTMLTableElement | null;
+  if (!cell || !table) return false;
+  const columns = cell.closest('tr')?.children.length ?? 1;
+  const row = document.createElement('tr');
+  for (let i = 0; i < columns; i += 1) {
+    const td = document.createElement('td');
+    td.innerHTML = '<br>';
+    row.appendChild(td);
+  }
+  const currentRow = cell.closest('tr') as HTMLTableRowElement;
+  currentRow.insertAdjacentElement('afterend', row);
+  placeCaretInside(row.firstElementChild as HTMLElement, false);
+  emitFromDom();
+  return true;
+}
+
+function tableRows(table: HTMLTableElement): HTMLTableRowElement[] {
+  return [...table.querySelectorAll('tr')] as HTMLTableRowElement[];
+}
+
+function closeTableMenu() {
+  if (tableMenu.value) tableMenu.value = null;
+}
+
+function insertRowAt(offset: number) {
+  const menu = tableMenu.value;
+  const table = caretCell()?.closest('table') as HTMLTableElement | null;
+  const rows = table ? tableRows(table) : [];
+  const target = rows[menu?.row ?? -1];
+  tableMenu.value = null;
+  if (!table || !target) return;
+  const columns = target.children.length;
+  const row = document.createElement('tr');
+  for (let i = 0; i < columns; i += 1) {
+    const td = document.createElement('td');
+    td.innerHTML = '<br>';
+    row.appendChild(td);
+  }
+  target.insertAdjacentElement(offset < 0 ? 'beforebegin' : 'afterend', row);
+  placeCaretInside(row.firstElementChild as HTMLElement, false);
+  emitFromDom();
+}
+
+function deleteRowAt() {
+  const menu = tableMenu.value;
+  const table = caretCell()?.closest('table') as HTMLTableElement | null;
+  const rows = table ? tableRows(table) : [];
+  const target = rows[menu?.row ?? -1];
+  tableMenu.value = null;
+  if (!table || !target || rows.length <= 1) return;
+  target.remove();
+  emitFromDom();
+}
+
+function onTableContextMenu(e: MouseEvent) {
+  const cell = caretCell();
+  const table = cell?.closest('table') as HTMLTableElement | null;
+  if (!cell || !table) return;
+  e.preventDefault();
+  const rows = tableRows(table);
+  tableMenu.value = {
+    x: e.clientX,
+    y: e.clientY,
+    row: rows.indexOf(cell.closest('tr') as HTMLTableRowElement),
+    column: [...(cell.closest('tr')?.children ?? [])].indexOf(cell),
+  };
+}
+
 function onKeydown(e: KeyboardEvent) {
   if (e.isComposing) return;
+
+  // 表格内 Ctrl+Enter＝单元格内换行
+  if (e.key === 'Enter' && (e.ctrlKey || e.metaKey) && caretCell()) {
+    e.preventDefault();
+    document.execCommand('insertLineBreak');
+    emitFromDom();
+    return;
+  }
+  // 在表格里按回车＝新增一行（并进入新行第一格），不要把表格拆开
+  if (e.key === 'Enter' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+    if (appendTableRow()) {
+      e.preventDefault();
+      return;
+    }
+  }
+  if (e.key === 'Escape') tableMenu.value = null;
 
   const mod = e.ctrlKey || e.metaKey;
 
@@ -1075,10 +1176,12 @@ onBeforeUnmount(() => {
 
 onMounted(() => {
   window.addEventListener('keydown', onWindowKeydown);
+  window.addEventListener('pointerdown', closeTableMenu);
   document.addEventListener('selectionchange', refreshCurrentHeading);
 });
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onWindowKeydown);
+  window.removeEventListener('pointerdown', closeTableMenu);
   document.removeEventListener('selectionchange', refreshCurrentHeading);
 });
 </script>
@@ -1167,6 +1270,17 @@ onBeforeUnmount(() => {
         <span class="sl-live__upload-bar"><i :style="{ width: uploadPercent + '%' }"></i></span>
         <span class="sl-live__upload-pct">{{ uploadPercent }}%</span>
       </p>
+      <div
+        v-if="tableMenu"
+        class="sl-live__table-menu"
+        :style="{ top: `${tableMenu.y}px`, left: `${tableMenu.x}px` }"
+        role="menu"
+        @pointerdown.stop
+      >
+        <button type="button" role="menuitem" @click="insertRowAt(-1)">在上方插入行</button>
+        <button type="button" role="menuitem" @click="insertRowAt(1)">在下方插入行</button>
+        <button type="button" role="menuitem" @click="deleteRowAt">删除本行</button>
+      </div>
       <p v-if="uploadError" class="sl-live__error">
         {{ uploadError }}
         <button v-if="failedUploadTask" type="button" class="sl-live__retry" @click="retryFailedUpload">重试</button>
@@ -1197,6 +1311,7 @@ onBeforeUnmount(() => {
         @paste="onPaste"
         @click="onEditorClick"
         @keydown="onKeydown"
+        @contextmenu="onTableContextMenu"
       />
     </div>
   </div>
@@ -1230,6 +1345,31 @@ onBeforeUnmount(() => {
   padding: 0.45rem 1.5rem;
 }
 
+/* 表格右键菜单：固定定位，点选后自行关闭 */
+.sl-live__table-menu {
+  position: fixed;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  min-width: 9.5rem;
+  padding: .25rem;
+  border: 1px solid #dbe2ea;
+  border-radius: 6px;
+  background: #fff;
+  box-shadow: 0 8px 24px rgb(15 23 42 / 14%);
+}
+.sl-live__table-menu button {
+  padding: .4rem .55rem;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-size: .78rem;
+  text-align: left;
+  cursor: pointer;
+}
+.sl-live__table-menu button:hover { background: var(--iwiki-primary-soft, #eef4ff); color: var(--iwiki-primary, #3370ff); }
 .sl-live__select {
   padding: .2rem .35rem; border: 1px solid #dbe2ea; border-radius: 5px;
   background: #fff; color: #334155; font: inherit; font-size: .75rem; cursor: pointer;
@@ -1614,6 +1754,10 @@ onBeforeUnmount(() => {
   text-align: left;
   vertical-align: top;
   min-width: 4rem;
+  /* 长文本自动换行，行高随内容增长 */
+  white-space: normal;
+  word-break: break-word;
+  overflow-wrap: anywhere;
 }
 
 .sl-live__editor :deep(.sl-md-table th) {
