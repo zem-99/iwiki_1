@@ -659,10 +659,21 @@ async function send() {
         onCitations(citations) {
           chat.patchMessage(assistantId, { citations });
         },
+        onRetrieval(info) {
+          // 让用户看到「搜了什么、读了哪些文档」，而不是只看到答案
+          chat.patchMessage(assistantId, {
+            retrieval: { query: info.query, scope: info.scope, documents: info.documents },
+            retrievalRunning: true,
+          });
+        },
         onDelta(content) {
           const msg = findMessage(assistantId);
           if (msg && content && msg.thinking && !msg.content) {
             thinkingExpanded.value[assistantId] = false;
+          }
+          // 首个正文片段到达，检索阶段结束
+          if (msg?.retrievalRunning) {
+            chat.patchMessage(assistantId, { retrievalRunning: false });
           }
           appendToMessage(assistantId, 'content', content);
           const updated = findMessage(assistantId);
@@ -967,9 +978,30 @@ function openCitation(spaceId: string, pageId: string) {
 
 /** 触发按钮/图钉：一律「打开」（不 toggle，防重复事件把刚打开的面板又关上） */
 function toggleFloat() {
+  openFloatPanel();
+}
+
+/** 打开浮窗：没有进行中的对话时开始一段新对话，并挂载当前所在文档 */
+function openFloatPanel() {
   ui.openAi();
+  const current = chat.activeSession;
+  const target = defaultMount();
+  const mounted = current?.mount;
+  const sameTarget =
+    mounted?.mode === target.mode &&
+    mounted?.pageId === target.pageId &&
+    mounted?.spaceId === target.spaceId;
+  // 已有一段「还没用过的、且已挂载当前上下文」的对话就直接用，避免每次打开都堆一个空会话
+  if (!current || current.messages.length > 0 || !sameTarget) {
+    chat.newSession(target);
+  }
   void refreshAiStatus();
   nextTick(() => nextTick(() => inputRef.value?.focus()));
+}
+
+/** 收起浮窗：× 按钮专用（不能用 toggleFloat，它为了防重复事件永远是打开） */
+function closeFloatPanel() {
+  if (isFloat.value) ui.aiExpanded = false;
 }
 
 function selectModel(id: string) {
@@ -1372,8 +1404,8 @@ onUnmounted(() => {
             v-if="isFloat"
             type="button"
             class="ai-panel__minimize"
-            aria-label="收起"
-            @click="toggleFloat"
+            aria-label="收起 AI 问答"
+            @click="closeFloatPanel"
           >
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M6 6l12 12M18 6L6 18"/>
@@ -1545,6 +1577,27 @@ onUnmounted(() => {
                   <span class="ai-msg__thinking-text">{{ msg.thinking }}</span>
                   <span v-if="msg.streaming && !msg.content.trim()" class="ai-msg__cursor" aria-hidden="true" />
                 </div>
+              </div>
+
+              <!-- 检索过程：让用户看到在搜什么、读了哪些文档 -->
+              <div v-if="msg.retrieval" class="ai-msg__retrieval">
+                <p class="ai-msg__retrieval-line">
+                  <span class="ai-msg__retrieval-icon" aria-hidden="true">⌕</span>
+                  {{ msg.retrievalRunning ? '正在检索知识库' : '已检索知识库' }}：{{ msg.retrieval.query }}
+                </p>
+                <p v-if="msg.retrieval.documents.length" class="ai-msg__retrieval-docs">
+                  {{ msg.retrievalRunning ? '读取文档' : '已读取' }}：
+                  <button
+                    v-for="doc in msg.retrieval.documents"
+                    :key="doc.pageId"
+                    type="button"
+                    class="ai-msg__retrieval-doc"
+                    @click="openCitation(doc.spaceId, doc.pageId)"
+                  >《{{ doc.title }}》</button>
+                </p>
+                <p v-else class="ai-msg__retrieval-docs ai-msg__retrieval-docs--empty">
+                  没有命中相关文档，将基于通用知识回答
+                </p>
               </div>
 
               <!-- Agent 过程步骤卡片（旁白 / 工具调用）：思考块与正文之间 -->
@@ -2611,6 +2664,23 @@ onUnmounted(() => {
   0%, 100% { opacity: 1; }
   50% { opacity: 0; }
 }
+.ai-msg__retrieval {
+  margin: 0 0 .5rem;
+  padding: .45rem .65rem;
+  border-left: 2px solid var(--iwiki-border-subtle);
+  color: var(--iwiki-muted-fg);
+  font-size: .76rem;
+  line-height: 1.6;
+}
+.ai-msg__retrieval-line { margin: 0; display: flex; align-items: baseline; gap: .3rem; }
+.ai-msg__retrieval-icon { color: var(--iwiki-primary); }
+.ai-msg__retrieval-docs { margin: .15rem 0 0; }
+.ai-msg__retrieval-docs--empty { color: var(--iwiki-muted-fg); }
+.ai-msg__retrieval-doc {
+  padding: 0; border: 0; background: none; color: var(--iwiki-primary);
+  font: inherit; cursor: pointer;
+}
+.ai-msg__retrieval-doc:hover { text-decoration: underline; }
 .ai-msg__citations {
   margin-top: 0.875rem;
   padding-top: 0.625rem;

@@ -1730,6 +1730,12 @@ export const api = {
 
 export interface AskAiStreamHandlers {
   onCitations?: (citations: import('./ai-rag').RagCitation[]) => void;
+  /** 开始生成前的检索说明：搜了什么、命中/读取了哪些文档 */
+  onRetrieval?: (info: {
+    query: string;
+    scope?: string;
+    documents: { pageId: string; spaceId: string; title: string }[];
+  }) => void;
   onDelta?: (content: string) => void;
   onThinking?: (content: string) => void;
   onError?: (message: string) => void;
@@ -1800,6 +1806,12 @@ export async function askAiStream(
     try {
       const event = JSON.parse(payload) as
         | { type: 'meta'; citations: import('./ai-rag').RagCitation[] }
+        | {
+            type: 'retrieval';
+            query: string;
+            scope?: string;
+            documents: { pageId: string; spaceId: string; title: string }[];
+          }
         | { type: 'delta'; content: string }
         | { type: 'thinking'; content: string }
         | { type: 'done' }
@@ -1808,6 +1820,8 @@ export async function askAiStream(
       eventCount += 1;
       if (event.type === 'meta') {
         handlers.onCitations?.(event.citations);
+      } else if (event.type === 'retrieval') {
+        handlers.onRetrieval?.({ query: event.query, scope: event.scope, documents: event.documents ?? [] });
       } else if (event.type === 'delta') {
         handlers.onDelta?.(event.content);
       } else if (event.type === 'thinking') {

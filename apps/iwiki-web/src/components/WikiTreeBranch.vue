@@ -23,8 +23,18 @@ export interface BranchNode {
   hasChildren?: boolean;
   /** 协作模式：collab=共享在线文档（显示协作角标）；normal=普通文档 */
   collabMode?: 'collab' | 'normal';
+  /** 文档类型：非富文档在目录里显示类型标签，便于区分表格 / PPT / 简历等 */
+  pageType?: 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume';
   children?: BranchNode[];
 }
+
+/** 目录里的类型标签：短标签省空间，完整名称放 title */
+const TYPE_SHORT: Record<string, string> = {
+  md: 'MD', diagram: '图', table: '表', slides: 'PPT', canvas: '画布', resume: '简历',
+};
+const TYPE_LABELS: Record<string, string> = {
+  md: 'Markdown 文档', diagram: '流程图', table: '表格', slides: 'PPT', canvas: '图文画布', resume: '简历',
+};
 
 const props = defineProps<{
   nodes: BranchNode[];
@@ -233,6 +243,11 @@ function onDropEnd() {
             class="tree-branch__label"
             :class="{ 'tree-branch__label--more': node.kind === 'more' }"
           >{{ node.label }}</span>
+          <span
+            v-if="node.pageId && node.pageType && node.pageType !== 'doc'"
+            class="tree-branch__type"
+            :title="TYPE_LABELS[node.pageType] ?? ''"
+          >{{ TYPE_SHORT[node.pageType] ?? '' }}</span>
           <span
             v-if="node.pageId && node.collabMode === 'collab'"
             class="tree-branch__badge"
@@ -480,6 +495,16 @@ function onDropEnd() {
   flex-shrink: 0;
   opacity: 0.5;
   color: var(--iwiki-muted-fg);
+}
+.tree-branch__type {
+  flex: 0 0 auto;
+  margin-left: .25rem;
+  padding: 0 .2rem;
+  border: 1px solid var(--iwiki-border-subtle);
+  border-radius: 3px;
+  color: var(--iwiki-muted-fg);
+  font-size: .6rem;
+  line-height: 1.4;
 }
 .tree-branch__badge {
   flex-shrink: 0;

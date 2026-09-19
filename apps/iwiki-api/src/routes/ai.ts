@@ -347,6 +347,18 @@ router.post('/ask/stream', authMiddleware, async (req, res) => {
   res.setHeader('X-Accel-Buffering', 'no');
   res.flushHeaders?.();
 
+  // 先告诉用户检索了什么、读了哪些文档，再开始生成：
+  // 不展示过程的话，用户只能看到答案，无法判断依据来自哪几篇。
+  writeSse(res, {
+    type: 'retrieval',
+    query: validated.question,
+    scope: validated.scope,
+    documents: built.citations.slice(0, 8).map((citation) => ({
+      pageId: citation.pageId,
+      spaceId: citation.spaceId,
+      title: citation.title,
+    })),
+  });
   writeSse(res, { type: 'meta', citations: built.citations, model: validated.model });
 
   let clientAborted = false;

@@ -9,6 +9,7 @@ import DiagramEditor from '@/components/DiagramEditor.vue';
 import TableEditor from '@/components/TableEditor.vue';
 import SlidesEditor from '@/components/SlidesEditor.vue';
 import ResumeEditor from '@/components/ResumeEditor.vue';
+import PageTypeBadge from '@/components/PageTypeBadge.vue';
 import { api } from '@/services/api';
 import { removeLocalDraft } from '@/services/local-draft';
 import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlBlockEditor, SlSpinner } from '@sse/ui';
@@ -273,21 +274,10 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         />
       </div>
       <div class="doc-edit__actions">
-        <span
-          class="doc-edit__mode"
-          :class="{ 'doc-edit__mode--md': editorMode === 'markdown' }"
-          title="文档类型在创建时确定，不可更改"
-        >
-          {{ editorMode === 'markdown' ? 'Markdown' : '富文本' }}
-        </span>
-        <span class="doc-edit__mode" title="协作方式在创建时确定，不可更改">
-          {{ collabMode === 'normal' ? '普通文档' : '共享文档' }}
-        </span>
+        <!-- 类型与协作方式在创建时已确定，不再占用顶栏；需要时看标题区徽标 -->
+        <PageTypeBadge v-if="pageType !== 'doc'" :type="pageType" />
         <SlButton variant="secondary" size="sm" @click="openPermModal">
           权限 · {{ wiki.visibilityLabel(visibility) }}
-        </SlButton>
-        <SlButton variant="secondary" size="sm" @click="ui.aiExpanded = true">
-          打开 AI 问答
         </SlButton>
         <SlButton variant="secondary" size="sm" :loading="savingDraft" @click="saveDraft">暂存</SlButton>
         <SlButton size="sm" @click="publish">发布</SlButton>

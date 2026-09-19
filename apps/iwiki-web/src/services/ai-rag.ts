@@ -13,6 +13,14 @@ export interface RagMessage {
   content: string;
   thinking?: string;
   citations?: RagCitation[];
+  /** 检索阶段说明：让用户看到搜了什么、读了哪些文档 */
+  retrieval?: {
+    query: string;
+    scope?: string;
+    documents: { pageId: string; spaceId: string; title: string }[];
+  };
+  /** 检索仍在进行（首个正文片段到达后置 false） */
+  retrievalRunning?: boolean;
   /** Agent 模式：过程步骤卡片 */
   agentSteps?: AgentStep[];
   /** Agent 模式：知识库来源（去重后） */
