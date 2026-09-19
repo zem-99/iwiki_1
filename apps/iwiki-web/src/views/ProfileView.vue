@@ -795,8 +795,8 @@ onBeforeUnmount(() => {
 .profile-tabs {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.375rem;
-  padding: 0.75rem;
+  gap: 0.5rem;
+  padding: 0.625rem;
   margin-bottom: 1.5rem;
 }
 .my-docs__section-head {
@@ -819,20 +819,39 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 0.375rem;
-  padding: 0.5rem 0.875rem;
-  border: 1px solid var(--iwiki-border-subtle);
+  padding: 0.4375rem 0.9375rem;
+  border: 1px solid var(--iwiki-border);
   border-radius: 999px;
-  background: transparent;
+  /* 未选中也保持可见的椭圆底，六个入口成为一组清晰的胶囊组 */
+  background: var(--iwiki-muted);
   font-family: inherit;
   font-size: 0.8125rem;
   font-weight: 500;
   color: var(--iwiki-fg-secondary);
   cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease,
+    box-shadow 0.16s ease;
 }
-.profile-tab--active {
+.profile-tab:hover {
   background: var(--iwiki-primary-soft);
   border-color: var(--iwiki-primary-border);
-  color: var(--iwiki-primary);
+  color: var(--iwiki-primary-hover);
+}
+.profile-tab:focus-visible {
+  outline: 2px solid var(--iwiki-primary);
+  outline-offset: 2px;
+}
+.profile-tab--active {
+  /* 选中态实心填充：比原来的浅蓝底更明确，也更有分量 */
+  background: linear-gradient(140deg, var(--iwiki-primary) 0%, var(--iwiki-primary-active) 100%);
+  border-color: transparent;
+  color: var(--iwiki-primary-fg);
+  font-weight: 600;
+  box-shadow: 0 2px 10px var(--iwiki-primary-shadow);
+}
+.profile-tab--active:hover {
+  color: var(--iwiki-primary-fg);
+  box-shadow: 0 3px 14px var(--iwiki-primary-shadow);
 }
 .profile-tab__badge {
   min-width: 1.125rem;
@@ -846,6 +865,15 @@ onBeforeUnmount(() => {
   text-align: center;
 }
 .profile-tab__badge--warn { background: #d97706; }
+/* 实心蓝底上的角标改为白底，保证数字依然清晰 */
+.profile-tab--active .profile-tab__badge {
+  background: #fff;
+  color: var(--iwiki-primary-active);
+}
+.profile-tab--active .profile-tab__badge--warn {
+  background: #fff;
+  color: #b45309;
+}
 .profile-access {
   list-style: none;
   margin: 0;

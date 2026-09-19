@@ -137,12 +137,81 @@ export async function indexPage(pageId: string, title: string, content: string):
   return indexed;
 }
 
-/** 后台索引，失败仅打日志 */
+/* ------------------------------------------------------------------ 索引队列
+ * 每次新建/保存文档都会触发索引。RAG 未配置时是空操作；一旦配了 SiliconFlow，
+ * 几百人同时保存就会产生几百个并发 embedding 请求：既容易触发上游限流，
+ * 也会把同步写库堆在事件循环里。这里把并发压到 RAG_INDEX_CONCURRENCY（默认 1），
+ * 并且同一文档只保留「最新一次」待索引内容，旧的直接作废。 */
+
+function positiveInt(raw: string | undefined, fallback: number): number {
+  const n = Number(raw);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+}
+
+const RAG_INDEX_CONCURRENCY = positiveInt(process.env.RAG_INDEX_CONCURRENCY, 1);
+const RAG_INDEX_QUEUE_LIMIT = positiveInt(process.env.RAG_INDEX_QUEUE_LIMIT, 500);
+
+interface RagIndexJob {
+  pageId: string;
+  title: string;
+  content: string;
+}
+
+const ragIndexPending = new Map<string, RagIndexJob>();
+const ragIndexOrder: string[] = [];
+let ragIndexActive = 0;
+const ragIndexStats = { indexed: 0, failed: 0, superseded: 0, dropped: 0 };
+
+function ragIndexPump() {
+  while (ragIndexActive < RAG_INDEX_CONCURRENCY && ragIndexOrder.length) {
+    const pageId = ragIndexOrder.shift()!;
+    const job = ragIndexPending.get(pageId);
+    if (!job) continue;
+    ragIndexPending.delete(pageId);
+    ragIndexActive += 1;
+    void indexPage(job.pageId, job.title, job.content)
+      .then(() => {
+        ragIndexStats.indexed += 1;
+      })
+      .catch((e) => {
+        ragIndexStats.failed += 1;
+        console.warn(`[rag] index ${pageId} failed:`, e instanceof Error ? e.message : e);
+      })
+      .finally(() => {
+        ragIndexActive -= 1;
+        ragIndexPump();
+      });
+  }
+}
+
+/** 后台索引（限流 + 按文档合并），失败仅打日志 */
 export function indexPageAsync(pageId: string, title: string, content: string) {
   if (!isRagVectorConfigured()) return;
-  void indexPage(pageId, title, content).catch((e) => {
-    console.warn(`[rag] index ${pageId} failed:`, e instanceof Error ? e.message : e);
-  });
+  if (ragIndexPending.has(pageId)) {
+    ragIndexPending.set(pageId, { pageId, title, content });
+    ragIndexStats.superseded += 1;
+    return;
+  }
+  if (ragIndexPending.size >= RAG_INDEX_QUEUE_LIMIT) {
+    ragIndexStats.dropped += 1;
+    console.warn(
+      `[rag] 索引队列已满（上限 ${RAG_INDEX_QUEUE_LIMIT}），跳过 ${pageId}；可用「重建索引」补齐`
+    );
+    return;
+  }
+  ragIndexPending.set(pageId, { pageId, title, content });
+  ragIndexOrder.push(pageId);
+  ragIndexPump();
+}
+
+export function getRagIndexQueueStatus() {
+  return {
+    active: ragIndexActive,
+    queued: ragIndexPending.size,
+    concurrency: RAG_INDEX_CONCURRENCY,
+    queueLimit: RAG_INDEX_QUEUE_LIMIT,
+    ...ragIndexStats,
+  };
 }
 
 export async function reindexAllPages(): Promise<{ pages: number; chunks: number }> {

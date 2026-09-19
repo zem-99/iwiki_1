@@ -8,7 +8,10 @@ const KEY_RERANK_MODEL = 'rag_rerank_model';
 
 export const DEFAULT_EMBEDDING_MODEL = 'BAAI/bge-m3';
 export const DEFAULT_RERANK_MODEL = 'BAAI/bge-reranker-v2-m3';
-export const SILICONFLOW_API_BASE = 'https://api.siliconflow.cn/v1';
+/** 默认官方地址；可用 SILICONFLOW_API_BASE 覆盖（自建网关 / 本地联调打桩） */
+export const SILICONFLOW_API_BASE = (
+  process.env.SILICONFLOW_API_BASE ?? 'https://api.siliconflow.cn/v1'
+).replace(/\/$/, '');
 
 function maskApiKey(key: string): string {
   const trimmed = key.trim();

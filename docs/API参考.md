@@ -348,6 +348,47 @@ GET /api/wiki/page/:pageId/draft
 | PUT/DELETE | `/api/admin/spaces/:id` | 空间管理 |
 | GET | `/api/admin/audit-logs` | **操作审计日志**：按 `userId` / `action` / `q` / `from` / `to` / `page` / `pageSize` 筛选，返回 `{ logs, total, page, pageSize, actions, users }` |
 
+### 9.2 文档评论与行内批注
+
+仅「**已发布 + 公开**」的文档开放评论区；批注可作用在文档正文与评论内容上。
+
+| 方法 | 路径 | 说明 |
+|------|------|------|
+| GET | `/api/pages/:pageId/comments` | 评论列表 + 可见批注，返回 `{ enabled, publisherId, comments, annotations }` |
+| POST | `/api/pages/:pageId/comments` | 发表评论，body `{ "content": "Markdown 文本", "parentId": "顶层评论 id（可选）" }`；回复只允许指向顶层评论（**最多两级**，回复回复返回 400）；文档非「已发布 + 公开」时 403 |
+| PUT | `/api/comments/:commentId` | 修改评论（仅作者本人；平台管理员可代为修改） |
+| DELETE | `/api/comments/:commentId` | 删除评论（仅作者本人或平台管理员，评论上的批注级联删除） |
+| GET | `/api/pages/:pageId/annotations` | 仅取可见批注（渲染正文高亮时用） |
+| POST | `/api/pages/:pageId/annotations` | 新增批注：`{ quote, prefix?, suffix?, startOffset?, endOffset?, body, commentId? }`，`commentId` 为空表示批注正文 |
+| PUT | `/api/annotations/:annotationId` | 修改批注内容（仅本人） |
+| DELETE | `/api/annotations/:annotationId` | 取消批注（仅本人或平台管理员） |
+| GET | `/api/pages/:pageId/comment-limits` | 读取本页评论/批注上限与用量（仅作者或平台管理员） |
+| PUT | `/api/pages/:pageId/comment-limits` | 调整上限，body `{ "maxComments": 500, "maxAnnotations": 1000 }`（仅作者或平台管理员，超出范围夹到边界值） |
+
+**上限与截断**：每个文档的评论/批注上限可由**文档作者或平台管理员**在评论区调整（默认评论 500、批注 1000；可调范围评论 50–5000、批注 100–10000）。
+
+- 上限是**硬上限**：达到后继续发表返回 403「该文档评论数已达上限（N 条），请联系作者在评论区调整上限」。
+- 列表也按上限加载（多取一条判断是否还有更多），超出部分仍在库里但不显示，响应里 `truncated.comments` / `truncated.annotations` 为 `true`，前端提示「仅显示前 N 条」。
+
+**可见性规则**（服务端过滤，前端拿不到别人的批注）：
+
+- `scope=author`：文档发布者（创建者）的批注，**所有可见该文档的人都能看到**高亮与批注内容。
+- `scope=mine`：其他阅读者的批注，**只有本人可见**。
+- 查询条件恒为 `user_id = 当前用户 OR user_id = 文档创建者`；删除批注仅限本人（平台管理员例外）。
+
+**定位方式**：批注存 `quote`（选中文字）+ `prefix`/`suffix`（前后各 40 字）+ 渲染文本偏移。
+渲染时优先按偏移命中，其次按「前后文 + 引用」搜索，最后直接搜引用；正文改动后仍未命中的批注会在批注列表里标记「原文已改动，未能在正文中定位」。
+
+**限制**：评论 ≤ 8000 字，批注正文 ≤ 4000 字，被批注文本 ≤ 2000 字。评论为**两级结构**（评论 + 回复），删除顶层评论会连同其回复一起删除（回复上的批注随之级联删除）。
+
+**管理权限**：
+
+- 评论：作者本人可改/删；**平台管理员可改/删任意评论**（前端对管理员显示「删除（管理员）」，编辑仍需本人）。
+- 批注：本人可改/删，**平台管理员可删**（编辑需本人，避免篡改他人原话）。
+- 私人批注仍然**不可见**：列表只返回「发布者批注 + 当前用户自己的」，管理员看不到他人的私人批注，只能按 id 删除（用于处理投诉）。
+
+**防刷**：同一用户 60 秒内最多发表 30 条评论/批注，超出返回 429「操作过于频繁，请稍后再试」（进程内存滑动窗口）。
+
 ### 9.1 操作审计
 
 后端在 `/api` 上挂了审计中间件：凡写操作（`POST/PUT/PATCH/DELETE`）在响应结束时落库一条记录，字段为

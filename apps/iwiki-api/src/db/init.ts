@@ -154,6 +154,50 @@ export function initSchema() {
     CREATE INDEX IF NOT EXISTS idx_page_favorites_user
       ON page_favorites(user_id, pinned DESC, favorited_at DESC);
 
+    -- 文档评论（Markdown 正文）
+    CREATE TABLE IF NOT EXISTS page_comments (
+      id TEXT PRIMARY KEY,
+      page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      parent_id TEXT REFERENCES page_comments(id) ON DELETE CASCADE,
+      content TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_page_comments_page
+      ON page_comments(page_id, created_at ASC);
+    CREATE INDEX IF NOT EXISTS idx_page_comments_parent
+      ON page_comments(parent_id);
+
+    -- 按文档可调的评论/批注上限（作者或平台管理员设置；缺省回落默认值）
+    CREATE TABLE IF NOT EXISTS page_comment_settings (
+      page_id TEXT PRIMARY KEY REFERENCES pages(id) ON DELETE CASCADE,
+      max_comments INTEGER,
+      max_annotations INTEGER,
+      updated_at TEXT NOT NULL,
+      updated_by TEXT
+    );
+
+    -- 行内批注：quote + 前后文用于在渲染结果里重新定位；comment_id 为空表示批注文档正文
+    CREATE TABLE IF NOT EXISTS page_annotations (
+      id TEXT PRIMARY KEY,
+      page_id TEXT NOT NULL REFERENCES pages(id) ON DELETE CASCADE,
+      comment_id TEXT REFERENCES page_comments(id) ON DELETE CASCADE,
+      user_id TEXT NOT NULL REFERENCES users(id),
+      quote TEXT NOT NULL,
+      prefix TEXT NOT NULL DEFAULT '',
+      suffix TEXT NOT NULL DEFAULT '',
+      start_offset INTEGER NOT NULL DEFAULT -1,
+      end_offset INTEGER NOT NULL DEFAULT -1,
+      body TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_page_annotations_page
+      ON page_annotations(page_id, created_at ASC);
+
     CREATE TABLE IF NOT EXISTS audit_logs (
       id TEXT PRIMARY KEY,
       user_id TEXT NOT NULL DEFAULT '',
@@ -197,6 +241,7 @@ export function initSchema() {
   `);
   ensureUserOAuthColumns();
   ensurePlatformAdminsTable();
+  ensureCommentParentColumn();
   ensurePlatformSettingsTable();
   ensureSpacePersonalColumns();
   ensureTeamAccessTables();
@@ -216,6 +261,20 @@ export function initSchema() {
   ensureCodeWikiQuotaRequestTable();
   ensureCodeWikiProUsageTable();
   ensureTeamJoinTables();
+}
+
+/**
+ * 评论区「楼中楼」：page_comments.parent_id 指向顶层评论。
+ * 新库在建表语句里已包含该列，这里只为「上一版已建过评论表」的库补列。
+ */
+function ensureCommentParentColumn() {
+  const cols = db.prepare('PRAGMA table_info(page_comments)').all() as { name: string }[];
+  if (!cols.some((c) => c.name === 'parent_id')) {
+    db.exec(
+      'ALTER TABLE page_comments ADD COLUMN parent_id TEXT REFERENCES page_comments(id) ON DELETE CASCADE'
+    );
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS idx_page_comments_parent ON page_comments(parent_id)');
 }
 
 /**
@@ -700,6 +759,9 @@ export function resetDatabase() {
   db.exec('PRAGMA foreign_keys = OFF');
   const tables = [
     'audit_logs',
+    'page_annotations',
+    'page_comments',
+    'page_comment_settings',
     'page_favorites',
     'page_views',
     'api_tokens',

@@ -11,6 +11,13 @@ import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import { findPageByTitleToken, titleTokenFromHref } from '@/utils/wiki-link';
 import { useFavoriteStore } from '@/stores/wiki/useFavoriteStore';
+import PageComments from '@/components/PageComments.vue';
+import AnnotationToolbar from '@/components/AnnotationToolbar.vue';
+import AnnotationNotes from '@/components/AnnotationNotes.vue';
+import AnnotationEditorModal from '@/components/AnnotationEditorModal.vue';
+import { useAnnotationSelection } from '@/composables/wiki/useAnnotationSelection';
+import { removeQuoteFromSource } from '@/utils/annotation-dom';
+import type { PageAnnotation, SelectionInfo } from '@/types/comment';
 
 const {
   wiki,
@@ -29,6 +36,143 @@ const {
 const favoriteStore = useFavoriteStore();
 const pageFavorited = computed(() => (page.value ? favoriteStore.isFavorited(page.value.id) : false));
 const pagePinned = computed(() => (page.value ? favoriteStore.isPinned(page.value.id) : false));
+
+/* ---------- 正文行内批注（评论上的批注由评论区自己渲染） ---------- */
+const docBodyRef = ref<HTMLElement | null>(null);
+const docAnnotations = ref<PageAnnotation[]>([]);
+const annotationEditorOpen = ref(false);
+const pendingSelection = ref<SelectionInfo | null>(null);
+const editingAnnotationId = ref('');
+const editingAnnotationBody = ref('');
+
+const pageLevelAnnotations = computed(() =>
+  docAnnotations.value.filter((item) => !item.commentId)
+);
+
+/** 评论区只在「已发布 + 公开」的文档出现 */
+const commentsVisible = computed(
+  () => Boolean(page.value) && page.value!.published !== false && page.value!.visibility === 'public'
+);
+
+async function loadAnnotations() {
+  const current = page.value;
+  if (!current) return;
+  try {
+    const data = await api.getPageAnnotations(current.id);
+    docAnnotations.value = data.annotations;
+  } catch {
+    /* 批注是附加能力，拉取失败不影响正文阅读 */
+  }
+}
+
+/** 评论区实例：公开文档的批注由它统一拉取，文档页直接复用，避免同一次进页请求两遍 */
+const commentsRef = ref<InstanceType<typeof PageComments> | null>(null);
+
+function onCommentsAnnotationsLoaded(list: PageAnnotation[]) {
+  docAnnotations.value = list;
+}
+
+async function refreshAnnotations() {
+  if (commentsVisible.value && commentsRef.value) {
+    await commentsRef.value.reload();
+    return;
+  }
+  await loadAnnotations();
+}
+
+watch(
+  () => page.value?.id,
+  () => {
+    docAnnotations.value = [];
+    // 公开文档交给评论区拉（它会回传），其余文档本页自己拉
+    if (!commentsVisible.value) void loadAnnotations();
+  },
+  { immediate: true }
+);
+
+async function removeDocAnnotation(annotationId: string) {
+  try {
+    await api.deletePageAnnotation(annotationId);
+    await refreshAnnotations();
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '取消批注失败');
+  }
+}
+
+const annotationLayer = useAnnotationSelection({
+  container: docBodyRef,
+  annotations: pageLevelAnnotations,
+  canCut: () => Boolean(page.value) && wiki.canEditPage(page.value!),
+  onCut: cutDocSelection,
+  onAnnotate: (selection) => {
+    pendingSelection.value = selection;
+    editingAnnotationId.value = '';
+    editingAnnotationBody.value = '';
+    annotationEditorOpen.value = true;
+  },
+  onRemove: removeDocAnnotation,
+});
+
+function openAnnotationEditor(annotation: PageAnnotation) {
+  pendingSelection.value = null;
+  editingAnnotationId.value = annotation.id;
+  editingAnnotationBody.value = annotation.body;
+  annotationEditorOpen.value = true;
+}
+
+function onClickDocBody(event: MouseEvent) {
+  const mark = (event.target as HTMLElement | null)?.closest?.('mark[data-anno-id]') as
+    | HTMLElement
+    | null;
+  const id = mark?.dataset.annoId;
+  if (!id) return;
+  const annotation = docAnnotations.value.find((item) => item.id === id);
+  if (annotation) openAnnotationEditor(annotation);
+}
+
+async function submitDocAnnotation(text: string) {
+  const current = page.value;
+  if (!current) return;
+  try {
+    if (editingAnnotationId.value) {
+      await api.updatePageAnnotation(editingAnnotationId.value, text);
+    } else {
+      const selection = pendingSelection.value;
+      if (!selection) return;
+      await api.createPageAnnotation(current.id, {
+        quote: selection.text,
+        prefix: selection.prefix,
+        suffix: selection.suffix,
+        startOffset: selection.startOffset,
+        endOffset: selection.endOffset,
+        body: text,
+      });
+    }
+    annotationEditorOpen.value = false;
+    await refreshAnnotations();
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '保存批注失败');
+  }
+}
+
+/** 剪切正文：从文档源文里删除选中文字并保存（需要编辑权限） */
+async function cutDocSelection(selection: SelectionInfo) {
+  const current = page.value;
+  if (!current || !wiki.canEditPage(current)) return;
+  const next = removeQuoteFromSource(current.content, selection);
+  if (next === null) {
+    window.alert('剪切失败：选中文字与文档源文不完全一致（可能来自标题或自动生成的目录），请到编辑页处理。');
+    return;
+  }
+  if (!window.confirm('剪切会直接修改并保存文档正文，确定继续？')) return;
+  try {
+    await api.updatePage(current.id, { content: next });
+    await wiki.loadPageContent(current.id, { force: true });
+    await refreshAnnotations();
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '剪切失败');
+  }
+}
 
 async function onToggleFavorite() {
   const p = page.value;
@@ -410,10 +554,25 @@ function formatReadTime(readAt: string): string {
           </div>
         </header>
 
-        <div class="doc-article__body iwiki-prose">
+        <div
+          ref="docBodyRef"
+          class="doc-article__body iwiki-prose anno-host"
+          @mouseup="annotationLayer.onMouseUp"
+          @click="onClickDocBody"
+        >
           <p v-if="resolving && !page.content" class="doc-article__loading">正在加载文档…</p>
           <SlMarkdownView v-else :content="displayContent" @navigate="onMarkdownNavigate" />
         </div>
+
+        <section v-if="pageLevelAnnotations.length" class="doc-annotations">
+          <h2 class="doc-annotations__title">本页批注</h2>
+          <AnnotationNotes
+            :annotations="pageLevelAnnotations"
+            :orphan-ids="annotationLayer.orphanIds.value"
+            @edit="openAnnotationEditor"
+            @remove="(annotation: PageAnnotation) => removeDocAnnotation(annotation.id)"
+          />
+        </section>
 
         <!-- 子文档：飞书式「本页目录」，按需加载、可续拉，不整屏罗列 -->
         <section
@@ -452,9 +611,18 @@ function formatReadTime(readAt: string): string {
             :disabled="loadingChildren"
             @click="loadMoreChildren"
           >
-            {{ loadingChildren ? '加载中…' : '加载更多' }}
+                {{ loadingChildren ? '加载中…' : '加载更多' }}
           </button>
         </section>
+
+        <!-- 评论区：仅「已发布 + 公开」的文档 -->
+        <PageComments
+          v-if="commentsVisible"
+          ref="commentsRef"
+          :page-id="page.id"
+          :publisher-id="page.editorId"
+          @annotations-loaded="onCommentsAnnotationsLoaded"
+        />
       </article>
       <!-- 页面已取回但空间信息缺失（极端竞态兜底）：给出可重试提示，避免整屏空白 -->
       <div v-else class="doc-page__empty">
@@ -516,6 +684,21 @@ function formatReadTime(readAt: string): string {
       <SlButton @click="goSpaces">返回文档首页</SlButton>
     </ResourceNotFound>
   </div>
+
+  <AnnotationToolbar
+    :state="annotationLayer.toolbar"
+    @annotate="annotationLayer.annotateSelection"
+    @copy="annotationLayer.copySelection"
+    @cut="annotationLayer.cutSelection"
+    @remove="annotationLayer.removeAnnotation"
+  />
+
+  <AnnotationEditorModal
+    v-model="annotationEditorOpen"
+    :selection="pendingSelection"
+    :initial-body="editingAnnotationId ? editingAnnotationBody : undefined"
+    @submit="submitDocAnnotation"
+  />
 </template>
 
 <style scoped>
@@ -541,6 +724,17 @@ function formatReadTime(readAt: string): string {
   margin: 0;
   font-size: 0.875rem;
   color: var(--iwiki-muted-fg);
+}
+.doc-annotations {
+  margin-top: 1.5rem;
+  padding-top: 1rem;
+  border-top: 1px solid var(--iwiki-border-subtle);
+}
+.doc-annotations__title {
+  margin: 0;
+  font-size: 0.95rem;
+  font-weight: 650;
+  color: var(--iwiki-fg);
 }
 .doc-article {
   width: 100%;

@@ -30,6 +30,12 @@ const RULES: AuditRule[] = [
   { methods: ['POST'], pattern: /^\/api\/auth\/logout$/, action: '退出登录', targetType: 'user' },
 
   { methods: ['POST'], pattern: /^\/api\/pages$/, action: '新建文档', targetType: 'page' },
+  { methods: ['POST'], pattern: /^\/api\/pages\/[^/]+\/comments$/, action: '发表评论', targetType: 'page' },
+  { methods: ['POST'], pattern: /^\/api\/pages\/[^/]+\/annotations$/, action: '添加批注', targetType: 'page' },
+  { methods: ['PUT'], pattern: /^\/api\/comments\/[^/]+$/, action: '修改评论', targetType: 'page' },
+  { methods: ['DELETE'], pattern: /^\/api\/comments\/[^/]+$/, action: '删除评论', targetType: 'page' },
+  { methods: ['PUT'], pattern: /^\/api\/annotations\/[^/]+$/, action: '修改批注', targetType: 'page' },
+  { methods: ['DELETE'], pattern: /^\/api\/annotations\/[^/]+$/, action: '取消批注', targetType: 'page' },
   { methods: ['POST'], pattern: /^\/api\/pages\/[^/]+\/draft\/publish$/, action: '发布草稿', targetType: 'page' },
   { methods: ['POST'], pattern: /^\/api\/pages\/[^/]+\/publish-to-space$/, action: '发布到空间', targetType: 'page' },
   { methods: ['PUT'], pattern: /^\/api\/pages\/[^/]+\/members$/, action: '调整文档权限', targetType: 'page' },

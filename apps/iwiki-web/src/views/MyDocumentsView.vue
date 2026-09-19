@@ -7,8 +7,11 @@ import { useStartNewDocument } from '@/composables/wiki/useStartNewDocument';
 import { onCatalogChange } from '@/services/websocket-client';
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import type { TreeContextMenuItem } from '@/composables/wiki/tree-context-types';
+import { NAV_ICON_DOCUMENTS, NAV_ICON_STROKE_WIDTH } from '@/constants/nav-icons';
 
 const wiki = useWikiStore();
+/** 与左侧导航「我的文档」用同一套矢量图标，避免各页面文档图标不一致 */
+const DOC_ICON = NAV_ICON_DOCUMENTS;
 const favoriteStore = useFavoriteStore();
 const router = useRouter();
 const { startNewDocument, starting } = useStartNewDocument();
@@ -213,7 +216,20 @@ onBeforeUnmount(() => {
                 @click="openPage(entry.page.spaceId, entry.page.id)"
                 @contextmenu="onPageContextMenu($event, { id: entry.page.id, spaceId: entry.page.spaceId, title: entry.page.title || '无标题文档' })"
               >
-                <span class="my-docs__doc-icon" aria-hidden="true">▤</span>
+                <span class="my-docs__doc-icon" aria-hidden="true">
+                  <svg
+                    width="16"
+                    height="16"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    :stroke-width="NAV_ICON_STROKE_WIDTH"
+                    stroke-linecap="round"
+                    stroke-linejoin="round"
+                  >
+                    <path v-for="(d, i) in DOC_ICON.paths" :key="`doc-${i}`" :d="d" />
+                  </svg>
+                </span>
                 <span class="my-docs__row-main">
                   <strong>
                     {{ entry.page.title || '无标题文档' }}
@@ -248,7 +264,20 @@ onBeforeUnmount(() => {
               @click="openPage(page.spaceId, page.id)"
               @contextmenu="onPageContextMenu($event, { id: page.id, spaceId: page.spaceId, title: page.title || '无标题文档' })"
             >
-              <span class="my-docs__doc-icon" aria-hidden="true">▤</span>
+              <span class="my-docs__doc-icon" aria-hidden="true">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  :stroke-width="NAV_ICON_STROKE_WIDTH"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path v-for="(d, i) in DOC_ICON.paths" :key="`doc-${i}`" :d="d" />
+                </svg>
+              </span>
               <span class="my-docs__recent-title">{{ page.title || '无标题文档' }}</span>
               <span class="my-docs__recent-meta">{{ spaceLabel(page.spaceId) }} · {{ page.updatedAt }}</span>
             </button>
@@ -270,7 +299,20 @@ onBeforeUnmount(() => {
               @click="openPage(page.spaceId, page.id)"
               @contextmenu="onPageContextMenu($event, { id: page.id, spaceId: page.spaceId, title: page.title || '无标题文档' })"
             >
-              <span class="my-docs__doc-icon" aria-hidden="true">▤</span>
+              <span class="my-docs__doc-icon" aria-hidden="true">
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 24 24"
+                  fill="none"
+                  stroke="currentColor"
+                  :stroke-width="NAV_ICON_STROKE_WIDTH"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path v-for="(d, i) in DOC_ICON.paths" :key="`doc-${i}`" :d="d" />
+                </svg>
+              </span>
               <span class="my-docs__row-main">
                 <strong>{{ page.title || '无标题文档' }}</strong>
                 <small>{{ spaceLabel(page.spaceId) }}</small>
@@ -383,8 +425,29 @@ onBeforeUnmount(() => {
   background: var(--iwiki-primary-soft);
 }
 .my-docs__doc-icon {
-  color: var(--iwiki-primary);
-  font-size: 1rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 1.6rem;
+  height: 1.6rem;
+  border: 1px solid var(--iwiki-primary-border);
+  border-radius: 7px;
+  /* 浅蓝底衬托 + 深蓝描边图标：颜色比原来的 #3370ff 更深，层次也更清楚 */
+  background: linear-gradient(150deg, #e9f0ff 0%, #d5e2ff 100%);
+  color: var(--iwiki-primary-active);
+  transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease,
+    box-shadow 0.15s ease;
+}
+.my-docs__doc-icon svg { display: block; }
+/* 悬停时图标反白填充，强化「这一行可点」的反馈 */
+.my-docs__row:hover .my-docs__doc-icon,
+.my-docs__fav-main:hover .my-docs__doc-icon,
+.my-docs__recent-card:hover .my-docs__doc-icon {
+  border-color: transparent;
+  background: linear-gradient(150deg, var(--iwiki-primary) 0%, var(--iwiki-primary-active) 100%);
+  color: var(--iwiki-primary-fg);
+  box-shadow: 0 2px 8px var(--iwiki-primary-shadow);
 }
 .my-docs__recent-title {
   min-width: 0;

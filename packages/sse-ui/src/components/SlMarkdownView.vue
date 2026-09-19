@@ -426,6 +426,20 @@ onBeforeUnmount(() => {
   color: #1d4ed8;
   border-bottom-color: #2563eb;
 }
+/* 评论里的 @提及：文本标签而非链接，正文中不承担跳转（点击由评论区自行处理） */
+.sl-markdown :deep(.sl-md-mention) {
+  display: inline-block;
+  padding: 0 0.35em;
+  border-radius: 0.35em;
+  background: #eef2ff;
+  color: #3730a3;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.sl-markdown :deep(.sl-md-mention)::before {
+  content: '@';
+  opacity: 0.75;
+}
 .sl-markdown :deep(a.sl-md-ext-link) {
   color: #2563eb;
   text-decoration: none;
