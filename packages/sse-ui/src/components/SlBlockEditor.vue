@@ -34,6 +34,7 @@ const dirtyDuringComposition = ref(false);
 const pendingExternal = ref<string | null>(null);
 const applyingExternal = ref(false);
 const toolbar = ref<HTMLElement | null>(null);
+const canvasRef = ref<HTMLElement | null>(null);
 const bubbleVisible = ref(false);
 const bubbleStyle = ref<Record<string, string>>({});
 const inTable = ref(false);
@@ -78,6 +79,7 @@ const editor = useEditor({
     },
   },
   onUpdate({ editor: instance }: EditorEvents['update']) {
+    refreshTableAdd();
     if (applyingExternal.value) return;
     if (composing.value) {
       dirtyDuringComposition.value = true;
@@ -86,7 +88,10 @@ const editor = useEditor({
     emit('update:modelValue', htmlToMarkdown());
     updateBubble();
   },
-  onSelectionUpdate: updateBubble,
+  onSelectionUpdate: () => {
+    updateBubble();
+    refreshTableAdd();
+  },
 });
 
 function updateBubble() {
@@ -267,6 +272,17 @@ function tableOp(op: TableOp) {
   });
 }
 
+/**
+ * 点击工具栏按钮时不要抢走编辑器的焦点；
+ * 但 <select> 必须保留原生 mousedown，否则下拉根本展不开。
+ */
+function onChromeMouseDown(event: MouseEvent) {
+  const target = event.target as HTMLElement | null;
+  if (!target?.closest('button')) return;
+  event.preventDefault();
+  editor.value?.commands.focus();
+}
+
 function onKeydown(event: KeyboardEvent) {
   if (event.isComposing) return;
   if (event.key === '/' && editor.value?.isActive('paragraph')) {
@@ -277,6 +293,35 @@ function onKeydown(event: KeyboardEvent) {
     event.preventDefault();
     insertCode();
   }
+}
+
+/* ---------- 表格：底部「＋」加行、右侧「＋」加列 ---------- */
+/** 两个加号用 fixed 定位贴着表格边缘，避免换算滚动偏移 */
+const tableAdd = ref<{ rowTop: number; rowLeft: number; colTop: number; colLeft: number } | null>(null);
+
+function refreshTableAdd() {
+  const instance = editor.value;
+  const table = instance?.view?.dom?.querySelector('table') as HTMLElement | null;
+  if (!instance || !table || !instance.isActive('table')) {
+    tableAdd.value = null;
+    return;
+  }
+  const rect = table.getBoundingClientRect();
+  tableAdd.value = {
+    rowTop: rect.bottom + 6,
+    rowLeft: rect.left + rect.width / 2 - 11,
+    colTop: rect.top + rect.height / 2 - 11,
+    colLeft: rect.right + 6,
+  };
+}
+
+function addTableRow() {
+  editor.value?.chain().focus().addRowAfter().run();
+  void nextTick(refreshTableAdd);
+}
+function addTableColumn() {
+  editor.value?.chain().focus().addColumnAfter().run();
+  void nextTick(refreshTableAdd);
 }
 
 function setFullscreen() {
@@ -317,7 +362,7 @@ const headingLabel = computed(() => {
 
 <template>
   <div ref="root" class="sl-block" :class="{ 'sl-block--fullscreen': fullscreen }" @compositionstart="onCompositionStart" @compositionend="onCompositionEnd">
-    <div class="sl-block__chrome" @mousedown.prevent="editor?.commands.focus()">
+    <div class="sl-block__chrome" @mousedown="onChromeMouseDown">
       <!-- 段落样式：当前行是标题就显示对应级别，否则是正文 -->
       <select
         class="sl-block__select"
@@ -375,11 +420,31 @@ const headingLabel = computed(() => {
       <button type="button" @click="tableOp('toggleHeaderRow')">表头行</button>
       <button type="button" class="sl-block__tablebar-danger" @click="tableOp('deleteTable')">删除表格</button>
     </div>
-    <div class="sl-block__canvas" @keydown="onKeydown">
+    <div ref="canvasRef" class="sl-block__canvas" @keydown="onKeydown" @scroll.passive="refreshTableAdd">
       <div class="sl-block__paper">
         <EditorContent :editor="editor" class="sl-block__content" />
       </div>
     </div>
+
+    <!-- 表格边缘的两个加号：底部加行、右侧加列 -->
+    <template v-if="tableAdd">
+      <button
+        type="button"
+        class="sl-block__table-add sl-block__table-add--row"
+        :style="{ top: `${tableAdd.rowTop}px`, left: `${tableAdd.rowLeft}px` }"
+        title="在下方添加一行"
+        aria-label="添加行"
+        @click="addTableRow"
+      >＋</button>
+      <button
+        type="button"
+        class="sl-block__table-add sl-block__table-add--col"
+        :style="{ top: `${tableAdd.colTop}px`, left: `${tableAdd.colLeft}px` }"
+        title="在右侧添加一列"
+        aria-label="添加列"
+        @click="addTableColumn"
+      >＋</button>
+    </template>
   </div>
 </template>
 
@@ -387,7 +452,8 @@ const headingLabel = computed(() => {
 .sl-block { position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%; background: transparent; }
 .sl-block--fullscreen { position: fixed; inset: 0; z-index: 100; background: #fff; }
 .sl-block__chrome { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding: .45rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #fff; }
-.sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .28rem .45rem; font: inherit; font-size: .72rem; cursor: pointer; }
+.sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .3rem .5rem; font: inherit; font-size: .8125rem; cursor: pointer; }
+.sl-block__chrome .sl-block__select { min-width: 6.5rem; padding: .3rem .45rem; }
 .sl-block__chrome button:hover, .sl-block__chrome select:hover { background: #f8fafc; border-color: #94a3b8; }
 .sl-block__chrome .sl-block__on { background: #eef4ff; border-color: #93b4ff; color: #1d4ed8; }
 .sl-block__sep { width: 1px; height: 1rem; margin: 0 .1rem; background: #e2e8f0; }
@@ -397,25 +463,41 @@ const headingLabel = computed(() => {
 .sl-block__fullscreen { margin-left: auto; }
 .sl-block__canvas {
   flex: 1; min-height: 0; overflow: auto;
-  /* 灰底 + 居中的白色纸张：左右空白才读得出是「页边距」，而不是莫名的缩进 */
-  padding: 1.5rem 1rem 3rem;
-  background: #f1f3f5;
+  /* 与阅读端同一套观感：白底、居中、--iwiki-prose-width 宽 */
+  padding: 2rem 1.5rem 4rem;
+  background: #fff;
 }
-/* 纸张：宽度固定、四周留出正常的页边距 */
 .sl-block__canvas :deep(.sl-block__paper),
 .sl-block__paper {
   box-sizing: border-box;
-  width: min(100%, 820px);
-  min-height: calc(100% - 1rem);
+  width: min(100%, var(--iwiki-prose-width, 60rem));
   margin: 0 auto;
-  padding: 2.5rem clamp(1.25rem, 4vw, 3.25rem) 4rem;
-  background: #fff;
-  border: 1px solid #e6e8eb;
-  border-radius: 4px;
-  box-shadow: 0 1px 3px rgb(15 23 42 / 6%);
 }
 /* ProseMirror 节点由 Tiptap 在运行时创建，拿不到 scoped 属性，
    必须用 :deep 才能盖掉全局 :focus-visible 的焦点描边（否则整个编辑区会被套一圈蓝框） */
+/* 表格加号：贴在表格右缘与下缘的小圆钮，悬停高亮 */
+.sl-block__table-add {
+  position: fixed;
+  z-index: 20;
+  width: 22px;
+  height: 22px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid var(--iwiki-border, #d7dbe2);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--iwiki-muted-fg, #64748b);
+  font-size: 14px;
+  line-height: 1;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgb(15 23 42 / 12%);
+}
+.sl-block__table-add:hover {
+  border-color: var(--iwiki-primary, #3370ff);
+  color: var(--iwiki-primary, #3370ff);
+}
 .sl-block__canvas :deep(.ProseMirror) { outline: none; }
 .sl-block__canvas :deep(.ProseMirror-focused) { outline: none; }
 /* Tiptap 不自带表格样式：不给边框的话插进去的表格是看不见的 */
@@ -433,7 +515,15 @@ const headingLabel = computed(() => {
 .sl-block__content :deep(.selectedCell) { outline: none; }
 .sl-block__content :deep(.selectedCell)::after { border: 0; }
 .sl-block__content :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
-.sl-block__content { min-height: 60vh; outline: none; color: #1f2937; line-height: 1.75; }
+.sl-block__content {
+  min-height: 60vh;
+  outline: none;
+  color: #1f2937;
+  font-size: 0.9375rem;
+  line-height: 1.75;
+}
+.sl-block__content :deep(p) { margin: 0 0 .7rem; }
+.sl-block__content :deep(p:last-child) { margin-bottom: 0; }
 .sl-block__content :deep(h1), .sl-block__content :deep(h2), .sl-block__content :deep(h3), .sl-block__content :deep(h4), .sl-block__content :deep(h5), .sl-block__content :deep(h6) { line-height: 1.3; margin: 1.25em 0 .45em; }
 .sl-block__content :deep(pre) { overflow: auto; max-height: 34rem; padding: 1rem; border-radius: 7px; background: #0f172a; color: #e2e8f0; }
 .sl-block__content :deep(code) { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; }
