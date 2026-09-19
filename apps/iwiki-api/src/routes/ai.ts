@@ -12,6 +12,8 @@ import {
 } from '../services/ai-models.js';
 import { streamChatCompletion } from '../services/openai-chat.js';
 import {
+  getDisabledModelSet,
+  getModelDefault,
   isAgentEnabled,
   isModelAvailableToUser,
   isModelConfigured,
@@ -86,6 +88,13 @@ function resolveModelForRequest(
       status: 403,
     };
   }
+  if (getDisabledModelSet().has(resolvedModel)) {
+    const definition = getModelDefinition(resolvedModel);
+    return {
+      error: `${definition?.label ?? resolvedModel} 当前不可用，请切换其他模型`,
+      status: 503,
+    };
+  }
   return { model: resolvedModel };
 }
 
@@ -143,15 +152,17 @@ type AskBody = {
 const ASK_SCOPES = new Set<AskScope>(['global', 'document', 'space', 'pages']);
 
 function listModelsPayload(isAdmin: boolean) {
+  // 管理员显式标记「当前不可用」的模型（如端点宕机）：对所有用户灰显
+  const disabled = getDisabledModelSet();
   const models = listAllModels().map((model) => ({
     id: model.id,
     label: model.label,
     provider: model.provider,
     format: model.format,
-    available: isModelAvailableToUser(model.id, isAdmin),
+    available: isModelAvailableToUser(model.id, isAdmin) && !disabled.has(model.id),
   }));
   const availableIds = models.filter((model) => model.available).map((model) => model.id);
-  const defaultModel = pickDefaultModel(availableIds);
+  const defaultModel = pickDefaultModel(availableIds, getModelDefault());
 
   return {
     models,
@@ -254,6 +265,7 @@ function buildChatMessages(
 }
 
 function writeSse(res: import('express').Response, data: unknown) {
+  if (res.writableEnded || res.destroyed || !res.writable) return;
   res.write(`data: ${JSON.stringify(data)}\n\n`);
   (res as import('express').Response & { flush?: () => void }).flush?.();
 }
@@ -564,27 +576,35 @@ router.post('/agent/stream', authMiddleware, async (req, res) => {
   res.flushHeaders?.();
 
   let clientAborted = false;
-  req.on('aborted', () => {
+  const controller = new AbortController();
+  const abortClient = () => {
+    if (clientAborted) return;
     clientAborted = true;
-  });
-  req.on('close', () => {
-    clientAborted = true;
+    controller.abort();
+  };
+  req.on('aborted', abortClient);
+  res.on('close', () => {
+    if (!res.writableEnded) abortClient();
   });
 
-  await runAgentStream({
-    userId,
-    ctx,
-    question,
-    model: modelRes.model,
-    history,
-    allowWeb: body.allowWeb !== false,
-    write: (event) => {
-      if (!clientAborted) writeSse(res, event);
-    },
-    isAborted: () => clientAborted,
-  });
-
-  if (!res.writableEnded) res.end();
+  try {
+    await runAgentStream({
+      userId,
+      ctx,
+      question,
+      model: modelRes.model,
+      history,
+      allowWeb: body.allowWeb !== false,
+      signal: controller.signal,
+      write: (event) => {
+        if (!clientAborted) writeSse(res, event);
+      },
+      isAborted: () => clientAborted || controller.signal.aborted,
+    });
+  } finally {
+    req.off('aborted', abortClient);
+    if (!res.writableEnded) res.end();
+  }
 });
 
 /** 单工具重试：失败步骤卡片「重试」按钮用（与 Agent 循环同一权限过滤） */
@@ -619,6 +639,7 @@ router.post('/agent/tool', authMiddleware, async (req, res) => {
       ok: result.ok && !result.needClarify,
       ms: Date.now() - started,
       summary: result.summary,
+      degraded: result.degraded,
       data: result.data,
       kbHits: result.kbHits,
       webHits: result.webHits,

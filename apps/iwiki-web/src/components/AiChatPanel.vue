@@ -42,7 +42,9 @@ const props = withDefaults(
     spaceId?: string;
     searchQuery?: string;
   }>(),
-  { placement: 'inline', size: 'default', context: 'global' }
+  // 注意：context 不能给默认值 —— 给了默认值会让 `props.context ?? ui.aiContext`
+  // 永远解析成 global，浮窗在文档页/编辑页就丢掉路由上下文（挂载范围、写作助手全失效）
+  { placement: 'inline', size: 'default' }
 );
 
 const isFloat = computed(() => props.placement === 'float');
@@ -137,6 +139,7 @@ function syncDraft(value: string) {
 }
 
 const availableModels = computed(() => aiModels.value.filter((model) => model.available));
+const modelOptions = computed(() => aiModels.value);
 
 async function refreshAiStatus() {
   if (!getToken()) {
@@ -183,10 +186,9 @@ const floatExpanded = computed({
 });
 
 const showPanel = computed(() => (isFloat.value ? floatExpanded.value : true));
-const showFloatTrigger = computed(
-  () => isFloat.value && !floatExpanded.value && !ui.aiPinned
-);
-/** 右缘 24px 图钉形态（偏好 aiPinned 时替代悬浮按钮） */
+// 触发按钮常驻（图钉态也保留）：图钉只是右缘的偏好入口，不能让主入口消失
+const showFloatTrigger = computed(() => isFloat.value && !floatExpanded.value);
+/** 右缘 24px 图钉形态（偏好 aiPinned 时附加显示） */
 const showPin = computed(() => isFloat.value && !floatExpanded.value && ui.aiPinned);
 
 const mountLabel = computed(() => {
@@ -215,6 +217,18 @@ const welcomeText = computed(() => {
   return '我可以检索您有权限的文档并回答问题，回答会标注引用来源。';
 });
 
+/** 空会话示例问题：按挂载上下文微调 */
+const examplePrompts = computed(() => {
+  const m = currentMount.value;
+  if (m.mode === 'document') {
+    return ['总结当前文档的要点', '搜一下权限管理相关资料', '帮我写个会议纪要'];
+  }
+  if (m.mode === 'space') {
+    return ['总结本空间关于权限管理的文档', '梳理本空间的文档结构', '帮我写个会议纪要'];
+  }
+  return ['总结一下我们空间里关于权限管理的文档', '搜一下权限管理相关资料', '帮我写个会议纪要'];
+});
+
 const placeholder = computed(() => {
   const m = currentMount.value;
   if (m.mode === 'document') return '针对本文档提问…';
@@ -224,9 +238,11 @@ const placeholder = computed(() => {
   return '例如：如何部署项目？架构设计要点？';
 });
 
-const currentModelLabel = computed(
-  () => availableModels.value.find((m) => m.id === ui.aiModel)?.label ?? ui.aiModel
-);
+const currentModelLabel = computed(() => {
+  const model = modelOptions.value.find((m) => m.id === ui.aiModel);
+  if (!model) return ui.aiModel || '选择模型';
+  return model.available ? model.label : `${model.label}（当前不可用）`;
+});
 
 const mountOptions = computed(() => {
   const opts: { mode: AiMountMode; label: string; disabled?: boolean }[] = [
@@ -554,7 +570,12 @@ watch(floatExpanded, (open) => {
   try {
     ensureSessionReady();
   } catch (e) {
-    console.error('[AiChatPanel] 会话初始化失败，已跳过:', e);
+    console.error('[AiChatPanel] 会话初始化失败，已重置会话存储:', e);
+    try {
+      chat.newSession(defaultMount());
+    } catch {
+      /* 自愈失败不阻塞面板打开 */
+    }
   }
   void refreshAiStatus();
   nextTick(() => scrollToBottom(true));
@@ -673,6 +694,23 @@ function applyPrompt(text: string) {
   nextTick(() => inputRef.value?.focus());
 }
 
+function stopGeneration() {
+  if (!streaming.value) return;
+  abortRef.value?.abort();
+  const msg = [...messages.value].reverse().find((item) => item.streaming);
+  if (msg?.agentSteps) {
+    for (const step of msg.agentSteps) {
+      if (step.status === 'running') {
+        chat.patchAgentStep(msg.id, step.id, {
+          status: 'error',
+          error: '已停止',
+          summary: '已停止',
+        });
+      }
+    }
+  }
+}
+
 /* ==================== Wiki Agent 工具模式 ==================== */
 
 const agentActive = computed(() => agentEnabled.value && ui.agentMode);
@@ -734,6 +772,7 @@ async function runAgent(q: string, options: { pageId?: string; spaceId?: string;
           id: event.id,
           name: event.name,
           argsSummary: event.argsSummary,
+          args: event.args,
           turn: event.turn,
           status: 'running',
         });
@@ -751,6 +790,7 @@ async function runAgent(q: string, options: { pageId?: string; spaceId?: string;
           kbHits: event.kbHits,
           webHits: event.webHits,
           noteRef: event.noteRef,
+          degraded: event.degraded,
           args: step?.args,
         });
         nextTick(() => scrollToBottom());
@@ -809,13 +849,30 @@ async function runAgent(q: string, options: { pageId?: string; spaceId?: string;
   } finally {
     flushStreamRender();
     const msg = findMessage(assistantId);
+    if (msg?.agentSteps && controller.signal.aborted) {
+      for (const step of msg.agentSteps) {
+        if (step.status === 'running') {
+          chat.patchAgentStep(assistantId, step.id, {
+            status: 'error',
+            error: '已停止',
+            summary: '已停止',
+          });
+        }
+      }
+    }
     if (msg) {
       const hasSteps = Boolean(msg.agentSteps?.length);
-      const content = msg.content.trim()
+      let content = msg.content.trim()
         ? msg.content
         : hasSteps
           ? ''
           : '未收到回复，请稍后重试。';
+      // 用户主动停止：保留已收内容，并显式标记（无步骤卡片时没有其他「已停止」提示）
+      if (controller.signal.aborted) {
+        content = content && content !== '未收到回复，请稍后重试。'
+          ? `${content}\n\n（已停止生成）`
+          : '已停止生成。';
+      }
       chat.patchMessage(assistantId, { streaming: false, content });
     }
     streaming.value = false;
@@ -906,8 +963,10 @@ function onGlobalKeydown(e: KeyboardEvent) {
       // 输入中也能唤起
     }
     e.preventDefault();
-    ui.aiExpanded = !ui.aiExpanded;
     if (ui.aiExpanded) {
+      ui.aiExpanded = false;
+    } else {
+      ui.openAi();
       nextTick(() => inputRef.value?.focus());
     }
   }
@@ -930,11 +989,16 @@ function openCitation(spaceId: string, pageId: string) {
   router.push({ name: 'page', params: { spaceId, pageId } });
 }
 
+/** 触发按钮/图钉：一律「打开」（不 toggle，防重复事件把刚打开的面板又关上） */
 function toggleFloat() {
-  ui.toggleAi();
+  ui.openAi();
+  void refreshAiStatus();
+  nextTick(() => nextTick(() => inputRef.value?.focus()));
 }
 
 function selectModel(id: string) {
+  const model = modelOptions.value.find((item) => item.id === id);
+  if (!model?.available) return;
   ui.aiModel = id;
   modelOpen.value = false;
 }
@@ -1035,7 +1099,17 @@ function onDocumentPointerDown(e: MouseEvent) {
 onMounted(() => {
   if (chat.loaded) {
     input.value = chat.draft;
-    ensureSessionReady();
+    try {
+      ensureSessionReady();
+    } catch (e) {
+      // localStorage 会话损坏时自愈：重置会话存储，保证输入框可用
+      console.error('[AiChatPanel] 会话初始化失败，已重置会话存储:', e);
+      try {
+        chat.newSession(defaultMount());
+      } catch {
+        /* 彻底失败也不阻塞输入框渲染 */
+      }
+    }
   }
   void refreshAiStatus();
   document.addEventListener('mousedown', onDocumentPointerDown, true);
@@ -1237,17 +1311,17 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-if="availableModels.length > 0" class="ai-panel__model-wrap">
+          <div v-if="modelOptions.length > 0" class="ai-panel__model-wrap">
             <button
               type="button"
               class="ai-panel__model-btn"
               :aria-expanded="modelOpen"
-              :disabled="availableModels.length <= 1"
-              @click="availableModels.length > 1 && (modelOpen = !modelOpen, writingOpen = false)"
+              :disabled="modelOptions.length <= 1"
+              @click="modelOptions.length > 1 && (modelOpen = !modelOpen, writingOpen = false)"
             >
               {{ currentModelLabel }}
               <svg
-                v-if="availableModels.length > 1"
+                v-if="modelOptions.length > 1"
                 class="ai-panel__model-chevron"
                 width="12"
                 height="12"
@@ -1260,16 +1334,17 @@ onUnmounted(() => {
                 <path d="M6 9l6 6 6-6"/>
               </svg>
             </button>
-            <div v-if="modelOpen && availableModels.length > 1" class="ai-panel__model-menu">
+            <div v-if="modelOpen && modelOptions.length > 1" class="ai-panel__model-menu">
               <button
-                v-for="m in availableModels"
+                v-for="m in modelOptions"
                 :key="m.id"
                 type="button"
                 class="ai-panel__model-item"
                 :class="{ 'ai-panel__model-item--active': ui.aiModel === m.id }"
+                :disabled="!m.available"
                 @click="selectModel(m.id)"
               >
-                {{ m.label }}
+                {{ m.label }}<span v-if="!m.available">（当前不可用）</span>
               </button>
             </div>
           </div>
@@ -1564,6 +1639,22 @@ onUnmounted(() => {
           </article>
         </div>
 
+        <!-- 浮窗空会话欢迎语 + 示例问题（按上下文微调） -->
+        <div v-else-if="isFloat" class="ai-panel__greet">
+          <p class="ai-panel__greet-text">{{ welcomeText }}</p>
+          <div class="ai-panel__prompts-list">
+            <button
+              v-for="q in examplePrompts"
+              :key="q"
+              type="button"
+              class="ai-panel__prompt-chip"
+              @click="applyPrompt(q)"
+            >
+              {{ q }}
+            </button>
+          </div>
+        </div>
+
         <form
           class="ai-panel__composer"
           :class="{ 'ai-panel__composer--solo': isHero && !heroChatting }"
@@ -1586,15 +1677,25 @@ onUnmounted(() => {
               @keydown="onComposerKeydown"
             />
             <button
+              v-if="streaming"
+              type="button"
+              class="ai-panel__send ai-panel__stop"
+              aria-label="停止生成"
+              title="停止生成"
+              @click="stopGeneration"
+            >
+              <span class="ai-panel__stop-icon" aria-hidden="true" />
+            </button>
+            <button
+              v-else
               type="submit"
               class="ai-panel__send"
-              :disabled="streaming || !input.trim() || aiAvailable === false"
+              :disabled="!input.trim() || aiAvailable === false"
               aria-label="发送"
             >
-              <svg v-if="!streaming" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                 <path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4 20-7z"/>
               </svg>
-              <span v-else class="ai-panel__send-spinner" aria-hidden="true" />
             </button>
           </div>
 
@@ -1664,6 +1765,7 @@ onUnmounted(() => {
   right: 1.25rem;
   bottom: 1.25rem;
   width: var(--ai-float-w, 28rem);
+  min-width: min(20rem, calc(100vw - 2rem));
   max-width: calc(100vw - 2.5rem);
   max-height: min(40rem, calc(100vh - 5rem));
   z-index: 90;
@@ -2579,6 +2681,15 @@ onUnmounted(() => {
   opacity: 0.45;
   cursor: not-allowed;
 }
+.ai-panel__stop {
+  background: var(--iwiki-danger, #c62828);
+}
+.ai-panel__stop-icon {
+  width: 0.75rem;
+  height: 0.75rem;
+  border-radius: 0.125rem;
+  background: currentColor;
+}
 .ai-panel__send-spinner {
   width: 1rem;
   height: 1rem;
@@ -2633,6 +2744,20 @@ onUnmounted(() => {
   color: var(--iwiki-fg);
   transform: translateY(-1px);
 }
+.ai-panel__greet {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 0.875rem;
+  padding: 1rem 0.25rem;
+}
+.ai-panel__greet-text {
+  margin: 0;
+  font-size: 0.875rem;
+  line-height: 1.6;
+  color: var(--iwiki-muted-fg);
+}
 
 @media (max-width: 640px) {
   .ai-panel__compact-hint { display: none; }
@@ -2668,8 +2793,10 @@ onUnmounted(() => {
   }
 }
 
-/* 手机/窄屏：浮层铺满宽度并整体上移到标签栏之上 */
-@media (max-width: 900px) {
+/* 手机/窄屏：浮层铺满宽度并整体上移到标签栏之上。
+   限定 >640px：更窄时走上面的 640px 全宽 bottom-sheet 规则，
+   避免两个断点同时命中、源码顺序靠后的本块把手机版几何覆盖掉 */
+@media (min-width: 640.02px) and (max-width: 900px) {
   .ai-panel--float {
     left: 0.75rem;
     right: 0.75rem;

@@ -767,6 +767,16 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
   color: var(--sl-color-text-secondary);
 }
 
+/* 操作区：允许换行收缩，窄屏下按钮不再被挤出视口（否则「AI 问答」等入口点不到） */
+.doc-edit__actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  min-width: 0;
+}
+
 @media (max-width: 640px) {
   .doc-edit__top {
     flex-wrap: wrap;
@@ -774,6 +784,9 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
     padding: 10px 12px;
   }
   .doc-edit__space {
+    display: none;
+  }
+  .doc-edit__mode {
     display: none;
   }
   .doc-edit__paper-head {

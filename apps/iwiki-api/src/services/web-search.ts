@@ -102,7 +102,7 @@ function normalizeHits(payload: ProviderPayload): WebSearchHit[] {
 }
 
 /** 执行全网搜索；未配置抛错由调用方转为工具结果 */
-export async function webSearch(query: string, limit = 6): Promise<WebSearchHit[]> {
+export async function webSearch(query: string, limit = 6, signal?: AbortSignal): Promise<WebSearchHit[]> {
   const cfg = getWebSearchConfig();
   if (!cfg.enabled || !cfg.baseUrl) {
     throw new Error('全网搜索未配置：请管理员在「平台管理 → AI 问答」配置搜索 API');
@@ -116,6 +116,7 @@ export async function webSearch(query: string, limit = 6): Promise<WebSearchHit[
     method: 'POST',
     headers,
     body: JSON.stringify({ query, max_results: Math.min(10, Math.max(1, limit)), include_answer: false }),
+    signal,
   });
 
   if (!res.ok) {

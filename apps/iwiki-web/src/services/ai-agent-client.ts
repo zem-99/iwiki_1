@@ -37,6 +37,8 @@ export interface AgentStep {
   args?: Record<string, unknown>;
   /** 执行耗时 ms（完成才有） */
   ms?: number;
+  /** 服务端工具降级但循环继续（未配置联网等） */
+  degraded?: boolean;
   summary?: string;
   error?: string;
   kbHits?: AgentKbHit[];
@@ -46,10 +48,11 @@ export interface AgentStep {
 
 export type AgentStreamEvent =
   | { type: 'meta'; model: string; agent: true; maxTurns: number }
+  | { type: 'ping'; ts: number }
   | { type: 'thinking'; content: string }
   | { type: 'interlude'; content: string }
   | { type: 'delta'; content: string }
-  | { type: 'tool_call'; id: string; name: string; argsSummary: string; turn: number }
+  | { type: 'tool_call'; id: string; name: string; argsSummary: string; args?: Record<string, unknown>; turn: number }
   | {
       type: 'tool_result';
       id: string;
@@ -57,6 +60,7 @@ export type AgentStreamEvent =
       ok: boolean;
       ms: number;
       summary: string;
+      degraded?: boolean;
       error?: string;
       kbHits?: AgentKbHit[];
       webHits?: AgentWebHit[];

@@ -19,7 +19,8 @@ import { assertSpaceQuota } from '../space-quota.js';
 import { indexPageAsync } from '../rag-index.js';
 import { broadcastCatalogChange } from '../../websocket-server-new.js';
 import { normalizeMarkdownContent } from '../markdown-normalize.js';
-import { webSearch, type WebSearchHit } from '../web-search.js';
+import { webSearch, isWebSearchConfigured, type WebSearchHit } from '../web-search.js';
+import { fetchUrlText, FetchUrlError, FETCH_URL_MAX_CHARS } from '../url-fetch.js';
 import type { Page, Space } from '../../types.js';
 import { nanoid } from 'nanoid';
 
@@ -68,6 +69,8 @@ export type AgentToolResult = {
   data: unknown;
   /** 给前端工具卡片的摘要（一行） */
   summary: string;
+  /** 降级成功（如 search_web 未配置）：卡片灰显，不算失败 */
+  degraded?: boolean;
   /** search_kb 命中（卡片展开 + 来源区「知识库来源」） */
   kbHits?: KbHit[];
   /** search_web 命中（卡片展开 + 来源区「网络来源」） */
@@ -79,6 +82,9 @@ export type AgentToolResult = {
   clarifyQuestion?: string;
 };
 
+/** 联网类工具：allowWeb=false 或未配置时的处理方式不同 */
+const WEB_TOOLS = new Set<string>(['search_web', 'fetch_url']);
+
 export type AgentToolName =
   | 'list_spaces'
   | 'list_docs'
@@ -86,6 +92,7 @@ export type AgentToolName =
   | 'read_doc'
   | 'search_kb'
   | 'search_web'
+  | 'fetch_url'
   | 'get_doc_outline'
   | 'list_recent_docs'
   | 'write_note'
@@ -173,13 +180,28 @@ export const AGENT_TOOLS: ChatToolDefinition[] = [
     function: {
       name: 'search_web',
       description:
-        '全网搜索（平台配置的搜索 API）。返回网页标题 / 摘要 / URL。知识库没有的内容（外部技术、新闻）可用；引用时注明来自网络。',
+        '全网搜索（平台配置的搜索 API）。返回网页标题 / 摘要 / URL。知识库没有的内容（外部技术、新闻）可用；引用时注明来自网络。两段式用法：先 search_web 拿 URL 列表，再对相关结果调 fetch_url 精读正文，不要只凭搜索摘要下结论。',
       parameters: {
         type: 'object',
         properties: {
           query: { type: 'string', description: '搜索词' },
         },
         required: ['query'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'fetch_url',
+      description:
+        '抓取公开网页正文并转为 Markdown（服务端抓取，10 秒超时，单次最多返回 2 万字符；仅支持 HTML/纯文本页面，PDF/图片等暂不支持）。两段式联网流程的第二段：先用 search_web 搜索拿到 URL 列表，再挑相关的 1-3 个调本工具精读全文，不要只凭搜索摘要下结论。仅限 http/https 公网地址。',
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: '要抓取的网页 URL（http/https）' },
+        },
+        required: ['url'],
       },
     },
   },
@@ -361,12 +383,92 @@ function pageRef(p: Page) {
 /* 工具执行入口                                                         */
 /* ------------------------------------------------------------------ */
 
+export type ExecuteToolOptions = {
+  /** false 时拒绝执行联网类工具（search_web / fetch_url），返回降级提示 */
+  allowWeb?: boolean;
+  /** 取消信号：传入的工具内部支持时提前终止 */
+  signal?: AbortSignal;
+};
+
+/**
+ * 逐工具入参校验：返回错误文案（null = 通过）。
+ * loop / executeTool / 重试端点共用，替代过去的静默兜底（缺参数 → 空字符串、非法数字 → NaN）。
+ */
+export function validateToolArgs(name: string, args: Record<string, unknown>): string | null {
+  const s = (v: unknown) => (typeof v === 'string' ? v : undefined);
+  const finite = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : undefined);
+  switch (name) {
+    case 'list_spaces':
+    case 'read_current_doc':
+      return null;
+    case 'list_docs':
+      if (!s(args.space_id)?.trim()) return '缺少必填参数 space_id';
+      return null;
+    case 'read_doc': {
+      const hasId = Boolean(s(args.doc_id)?.trim());
+      const hasPath = Boolean(s(args.doc_path)?.trim());
+      if (!hasId && !hasPath) return '需要 doc_id 或 doc_path（二选一）';
+      return null;
+    }
+    case 'search_kb':
+      if (!s(args.query)?.trim()) return '缺少必填参数 query';
+      if (args.scope !== undefined && !['current_doc', 'current_space', 'my_all'].includes(String(args.scope))) {
+        return 'scope 只能是 current_doc / current_space / my_all';
+      }
+      if (args.limit !== undefined && finite(args.limit) === undefined) return 'limit 必须是有限数字';
+      return null;
+    case 'search_web':
+      if (!s(args.query)?.trim()) return '缺少必填参数 query';
+      return null;
+    case 'fetch_url': {
+      const url = s(args.url)?.trim();
+      if (!url) return '缺少必填参数 url';
+      if (!/^https?:\/\//i.test(url)) return 'url 必须以 http:// 或 https:// 开头';
+      return null;
+    }
+    case 'get_doc_outline':
+      return null;
+    case 'list_recent_docs':
+      if (args.limit !== undefined && finite(args.limit) === undefined) return 'limit 必须是有限数字';
+      return null;
+    case 'write_note':
+      if (!s(args.title)?.trim()) return '缺少必填参数 title';
+      if (!s(args.content)?.trim()) return '缺少必填参数 content';
+      return null;
+    case 'append_to_doc':
+      if (!s(args.content)?.trim()) return '缺少必填参数 content';
+      return null;
+    case 'ask_clarify':
+      if (!s(args.question)?.trim()) return '缺少必填参数 question';
+      return null;
+    default:
+      return `未知工具：${name}`;
+  }
+}
+
 export async function executeTool(
   userId: string,
   ctx: AgentToolContext,
   name: string,
-  args: Record<string, unknown>
+  args: Record<string, unknown>,
+  toolOpts: ExecuteToolOptions = {}
 ): Promise<AgentToolResult> {
+  // 入参先校验：错误文案会回喂给模型自查修正，而不是静默兜底执行
+  const invalid = validateToolArgs(name, args);
+  if (invalid) {
+    return { ...err(`参数无效：${invalid}`), data: { error: 'invalid_arguments', reason: invalid, expected: '请修正参数后重试' } };
+  }
+
+  // 联网权限服务端强制：未开启「含全网」时不执行联网工具（过去只靠 system prompt 约束，模型可绕过）
+  if (toolOpts.allowWeb === false && WEB_TOOLS.has(name)) {
+    return {
+      ok: true,
+      degraded: true,
+      data: { degraded: true, reason: 'web_disabled', hint: '本次会话未开启联网（含全网）；请仅依据知识库内容回答，并如实说明未联网。' },
+      summary: '本次会话未开启联网，已跳过联网工具',
+    };
+  }
+
   const isAdmin = db
     .prepare('SELECT 1 FROM users WHERE id = ? AND role = ?')
     .get(userId, '平台管理员')
@@ -391,7 +493,9 @@ export async function executeTool(
           limit: args.limit ? Number(args.limit) : undefined,
         });
       case 'search_web':
-        return await searchWeb(String(args.query ?? ''));
+        return await searchWeb(String(args.query ?? ''), toolOpts.signal);
+      case 'fetch_url':
+        return await fetchUrl(String(args.url ?? ''), toolOpts.signal);
       case 'get_doc_outline':
         return getDocOutline(userId, ctx, args.doc_id ? String(args.doc_id) : undefined);
       case 'list_recent_docs':
@@ -546,7 +650,10 @@ async function searchKb(
   if (!hits.length) {
     return {
       ok: true,
-      data: { hits: [], note: '知识库中没有找到相关内容' },
+      data: {
+        hits: [],
+        note: '知识库中没有找到相关内容。可尝试：换一种说法或拆分关键词重新 search_kb；用 list_docs 浏览相关空间；若判断是知识库外的内容，在已开启联网时用 search_web + fetch_url（两段式）。',
+      },
       summary: `检索「${opts.query.slice(0, 24)}」：无命中`,
       kbHits: [],
     };
@@ -559,13 +666,40 @@ async function searchKb(
   };
 }
 
-async function searchWeb(query: string): Promise<AgentToolResult> {
+async function searchWeb(query: string, signal?: AbortSignal): Promise<AgentToolResult> {
   if (!query.trim()) return err('search_web 缺少 query');
+  // 未配置 = 能力降级而非失败：不中断循环，模型拿到指引后改用知识库并如实说明
+  if (!isWebSearchConfigured()) {
+    return {
+      ok: true,
+      degraded: true,
+      data: {
+        degraded: true,
+        reason: 'not_configured',
+        hits: [],
+        hint: '联网搜索未配置：平台管理员尚未配置搜索 API。请仅依据知识库内容回答，并如实告知用户当前未联网；如判断联网结果对用户重要，可建议管理员在「平台管理 → AI 问答」中配置。',
+      },
+      summary: '联网搜索未配置，仅使用知识库',
+      webHits: [],
+    };
+  }
   let hits: WebSearchHit[];
   try {
-    hits = await webSearch(query);
+    hits = await webSearch(query, 6, signal);
   } catch (e) {
-    return err(e instanceof Error ? e.message : '全网搜索失败');
+    // 配置了但调用失败：同样降级（搜索 API 抖动不该把整轮回答打死）
+    return {
+      ok: true,
+      degraded: true,
+      data: {
+        degraded: true,
+        reason: 'provider_error',
+        hits: [],
+        hint: `联网搜索调用失败（${e instanceof Error ? e.message : '未知错误'}）。请仅依据知识库内容回答，并如实说明联网搜索暂不可用。`,
+      },
+      summary: `联网搜索失败，仅使用知识库（${e instanceof Error ? e.message.slice(0, 60) : '未知错误'}）`,
+      webHits: [],
+    };
   }
   return {
     ok: true,
@@ -573,6 +707,48 @@ async function searchWeb(query: string): Promise<AgentToolResult> {
     summary: `全网搜索「${query.slice(0, 24)}」：${hits.length} 条结果`,
     webHits: hits,
   };
+}
+
+/** fetch_url 工具层：把抓取失败翻译成模型可自查的提示；成功摘要带域名与字数 */
+async function fetchUrl(url: string, signal?: AbortSignal): Promise<AgentToolResult> {
+  let result;
+  try {
+    result = await fetchUrlText(url, signal);
+  } catch (e) {
+    if (e instanceof FetchUrlError) {
+      return { ...err(e.message), data: { error: e.reason, reason: e.message, hint: suggestFetchRetry(e.reason) } };
+    }
+    return err(e instanceof Error ? e.message : '网页抓取失败');
+  }
+  return {
+    ok: true,
+    data: {
+      url: result.url,
+      final_url: result.finalUrl,
+      title: result.title || '(无标题)',
+      total_chars: result.content.length,
+      truncated: result.truncated,
+      hint: result.truncated ? `正文已截断到 ${FETCH_URL_MAX_CHARS} 字符：如需其余部分请结合搜索摘要判断` : undefined,
+      content: result.content,
+    },
+    summary: `已抓取：${hostOf(result.finalUrl)}（${result.content.length} 字）`,
+  };
+}
+
+function suggestFetchRetry(reason: FetchUrlError['reason']): string | undefined {
+  if (reason === 'unsupported_type') return '该地址不是网页文本；请换搜索结果中的其他 URL';
+  if (reason === 'timeout') return '抓取超时；可重试一次或换其他来源';
+  if (reason === 'invalid_url') return '请检查 URL 格式后重试';
+  if (reason === 'private_address') return '内网地址不可抓取；请改用公网 URL';
+  return undefined;
+}
+
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return url.slice(0, 40);
+  }
 }
 
 function getDocOutline(userId: string, ctx: AgentToolContext, docId?: string): AgentToolResult {

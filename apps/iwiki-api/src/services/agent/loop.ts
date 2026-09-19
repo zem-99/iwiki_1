@@ -25,9 +25,16 @@ import type { WebSearchHit } from '../web-search.js';
 const MAX_TURNS = 10;
 /** 单个工具结果回传给模型的最大字符数 */
 const MAX_TOOL_RESULT_CHARS = 12000;
+/** 单工具执行上限：抓取/搜索自身 10s 超时，外层加余量兜底（DB 写入类工具留裕量） */
+const TOOL_TIMEOUT_MS = 12_000;
+/** 长等待心跳间隔：期间无任何事件时向 SSE 写 ping，防代理断连 + 客户端判活 */
+const PING_INTERVAL_MS = 15_000;
+/** 联网类工具名（allowWeb=false 时从工具表中剔除） */
+const WEB_TOOL_NAMES = new Set(['search_web', 'fetch_url']);
 
 export type AgentSseEvent =
   | { type: 'meta'; model: string; agent: true; maxTurns: number }
+  | { type: 'ping'; ts: number }
   | { type: 'thinking'; content: string }
   | { type: 'interlude'; content: string }
   | { type: 'delta'; content: string }
@@ -36,6 +43,7 @@ export type AgentSseEvent =
       id: string;
       name: string;
       argsSummary: string;
+      args?: Record<string, unknown>;
       turn: number;
     }
   | {
@@ -45,6 +53,8 @@ export type AgentSseEvent =
       ok: boolean;
       ms: number;
       summary: string;
+      /** 降级成功（未配置/未开启联网/上游抖动）：前端灰显卡片，不算失败 */
+      degraded?: boolean;
       error?: string;
       kbHits?: KbHit[];
       webHits?: WebSearchHit[];
@@ -66,8 +76,10 @@ type RunOptions = {
   question: string;
   model: string;
   history: { role: 'user' | 'assistant'; content: string }[];
-  /** 是否允许 search_web（前端「含全网」勾选，默认允许） */
+  /** 是否允许 search_web / fetch_url（前端「含全网」勾选，默认允许） */
   allowWeb?: boolean;
+  /** 客户端断开/停止生成时置为 aborted：贯穿模型流与工具执行的取消 */
+  signal?: AbortSignal;
   write: (event: AgentSseEvent) => void;
   isAborted: () => boolean;
 };
@@ -75,24 +87,31 @@ type RunOptions = {
 const SYSTEM_PROMPT = `你是 sse-iwiki（企业知识库平台）的 Wiki Agent，可以调用工具多步完成用户的任务。
 
 可用工具见 function 定义。行为准则：
-1. 必须实际调用工具获取信息，禁止只说要做什么而不调用工具：涉及「我们空间 / 权限 / 文档内容」的问题优先 search_kb 或 list_docs + read_doc；知识库没有的外部内容可用 search_web（引用时注明来自网络）。
+1. 必须实际调用工具获取信息，禁止只说要做什么而不调用工具：涉及「我们空间 / 权限 / 文档内容」的问题优先 search_kb 或 list_docs + read_doc；知识库没有的外部内容可用联网两段式——先 search_web 搜索，再对相关 URL 调 fetch_url 精读正文，不要只凭搜索摘要下结论（引用时注明来自网络）。
 2. 证据不足就继续检索，不要编造。read_doc 内容超长被截断时，先 get_doc_outline 再按需阅读。
-3. 工具间隙如需向用户解释进展，输出一小段说明文字（会被单独展示）；最终回答在所有工具调用完成后一次性完整输出。
-4. 涉及总结多篇文档、调研、会议纪要等复杂任务时，完成后主动把结论整理成 note：调 write_note（默认写入用户个人空间「我的文档」），正文以 3 句摘要开头，并把它引用的 doc_id 放进 source_refs。用户明确说「写成 note / 存到 XX 空间」时必须调用。
-5. 用户请求的信息确实不足时用 ask_clarify 反问，不要瞎猜。
-6. 回答使用简体中文，条理清晰，可用 Markdown；引用文档内容时在句末标注来源文档标题，如（《三级权限配置指南》）。
-7. 无权限或检索不到时如实说明，不要假设内容存在。`;
+3. 工具返回 degraded（降级）或 error 时，按其 hint 调整策略（换关键词、换来源、或改用知识库），不要重复完全相同的失败调用；连续失败两次就放弃该途径并如实说明。
+4. 工具间隙如需向用户解释进展，输出一小段说明文字（会被单独展示）；最终回答在所有工具调用完成后一次性完整输出。
+5. 涉及总结多篇文档、调研、会议纪要等复杂任务时，完成后主动把结论整理成 note：调 write_note（默认写入用户个人空间「我的文档」），正文以 3 句摘要开头，并把它引用的 doc_id 放进 source_refs。用户明确说「写成 note / 存到 XX 空间」时必须调用。
+6. 用户请求的信息确实不足时用 ask_clarify 反问，不要瞎猜。
+7. 回答使用简体中文，条理清晰，可用 Markdown；引用文档内容时在句末标注来源文档标题，如（《三级权限配置指南》）。
+8. 无权限或检索不到时如实说明，不要假设内容存在。`;
 
 function truncate(s: string, max = MAX_TOOL_RESULT_CHARS): string {
   if (s.length <= max) return s;
   return `${s.slice(0, max)}\n…(截断，剩余内容省略)`;
 }
 
-function parseArgs(raw: string): Record<string, unknown> {
+function parseArgs(raw: string): { args: Record<string, unknown>; parseError?: string } {
+  const trimmed = (raw || '').trim();
+  if (!trimmed) return { args: {} };
   try {
-    return JSON.parse(raw || '{}') as Record<string, unknown>;
-  } catch {
-    return {};
+    const parsed = JSON.parse(trimmed) as unknown;
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { args: {}, parseError: '参数不是 JSON 对象' };
+    }
+    return { args: parsed as Record<string, unknown> };
+  } catch (e) {
+    return { args: {}, parseError: e instanceof Error ? `参数 JSON 解析失败：${e.message.slice(0, 80)}` : '参数 JSON 解析失败' };
   }
 }
 
@@ -104,6 +123,14 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
       return `「${s(args.query).slice(0, 40)}」${args.space_id ? '· 指定空间' : args.scope && args.scope !== 'my_all' ? `· ${s(args.scope)}` : ''}`;
     case 'search_web':
       return `「${s(args.query).slice(0, 40)}」`;
+    case 'fetch_url': {
+      const raw = s(args.url);
+      try {
+        return new URL(raw).hostname;
+      } catch {
+        return raw.slice(0, 40);
+      }
+    }
     case 'read_doc':
       return s(args.doc_path) || s(args.doc_id);
     case 'list_docs':
@@ -121,8 +148,32 @@ function summarizeArgs(name: string, args: Record<string, unknown>): string {
   }
 }
 
+/** 工具执行超时包裹：到时返回可降级的错误结果，绝不挂死循环 */
+async function withTimeout(
+  p: Promise<import('./tools.js').AgentToolResult>,
+  ms: number
+): Promise<import('./tools.js').AgentToolResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<import('./tools.js').AgentToolResult>((resolve) => {
+    timer = setTimeout(
+      () =>
+        resolve({
+          ok: false,
+          data: { error: 'tool_timeout', hint: '该步骤执行超时；请调整参数重试或换一种方式获取信息' },
+          summary: '该步骤超时，已跳过',
+        }),
+      ms
+    );
+  });
+  try {
+    return await Promise.race([p, timeout]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 export async function runAgentStream(opts: RunOptions): Promise<void> {
-  const { userId, ctx, model, write, isAborted } = opts;
+  const { userId, ctx, model, write, isAborted, signal } = opts;
 
   write({ type: 'meta', model, agent: true, maxTurns: MAX_TURNS });
 
@@ -131,9 +182,15 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
     .slice(-8)
     .map((m) => ({ role: m.role, content: m.content }));
 
-  const systemPrompt = opts.allowWeb === false
-    ? `${SYSTEM_PROMPT}\n8. 本次任务用户未开启「含全网」，不要调用 search_web，仅依据知识库内容回答；知识库没有的内容如实说明。`
-    : SYSTEM_PROMPT;
+  // 联网权限服务端强制：未开启「含全网」时直接把联网工具从工具表中剔除（不再只靠 prompt 约束）
+  const allowWeb = opts.allowWeb !== false;
+  const availableTools = allowWeb
+    ? AGENT_TOOLS
+    : AGENT_TOOLS.filter((t) => !WEB_TOOL_NAMES.has(t.function.name));
+
+  const systemPrompt = allowWeb
+    ? SYSTEM_PROMPT
+    : `${SYSTEM_PROMPT}\n9. 本次任务用户未开启「含全网」，联网工具不可用，仅依据知识库内容回答；知识库没有的内容如实说明。`;
 
   const messages: ChatMessage[] = [
     { role: 'system', content: systemPrompt },
@@ -144,6 +201,27 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
   const kbByPage = new Map<string, KbHit>();
   const webByUrl = new Map<string, WebSearchHit>();
   const notes: AgentNoteRef[] = [];
+  /** 同一次运行内每个 tool call 最多允许一次参数修复 */
+  const repairedCalls = new Set<string>();
+
+  /** 长等待心跳：模型/工具执行期间定时写 ping（客户端判活 + 防代理空闲断连） */
+  let lastEventAt = Date.now();
+  const startPing = () => {
+    const timer = setInterval(() => {
+      if (Date.now() - lastEventAt >= PING_INTERVAL_MS) {
+        lastEventAt = Date.now();
+        write({ type: 'ping', ts: Date.now() });
+      }
+    }, 2_000);
+    return () => clearInterval(timer);
+  };
+  const touch = () => {
+    lastEventAt = Date.now();
+  };
+  const writeTouched = (event: AgentSseEvent) => {
+    touch();
+    write(event);
+  };
 
   try {
     for (let turn = 1; turn <= MAX_TURNS; turn++) {
@@ -152,32 +230,37 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
       let toolCalls: ChatToolCall[] = [];
       let streamedAnswer = '';
 
-      await streamChatCompletion(
-        messages,
-        {
-          onThinking: (text) => {
-            if (!isAborted()) write({ type: 'thinking', content: text });
+      const stopPing = startPing();
+      try {
+        await streamChatCompletion(
+          messages,
+          {
+            onThinking: (text) => {
+              if (!isAborted()) writeTouched({ type: 'thinking', content: text });
+            },
+            onContent: (text) => {
+              if (isAborted()) return;
+              streamedAnswer += text;
+              // 同轮里正文既可能是旁白（后面还有工具调用），也可能是终稿——
+              // 先按 delta 流出，若本轮最终有工具调用，前端会把已流出内容折叠为旁白。
+              writeTouched({ type: 'delta', content: text });
+            },
+            onToolCalls: (calls) => {
+              toolCalls = calls;
+            },
           },
-          onContent: (text) => {
-            if (isAborted()) return;
-            streamedAnswer += text;
-            // 同轮里正文既可能是旁白（后面还有工具调用），也可能是终稿——
-            // 先按 delta 流出，若本轮最终有工具调用，前端会把已流出内容折叠为旁白。
-            write({ type: 'delta', content: text });
-          },
-          onToolCalls: (calls) => {
-            toolCalls = calls;
-          },
-        },
-        model,
-        { tools: AGENT_TOOLS }
-      );
+          model,
+          { tools: availableTools, signal }
+        );
+      } finally {
+        stopPing();
+      }
 
       if (isAborted()) return;
 
       // 无工具调用 → streamedAnswer 即终稿，结束
       if (!toolCalls.length) {
-        write({
+        writeTouched({
           type: 'done',
           kbCitations: [...kbByPage.values()],
           webCitations: [...webByUrl.values()],
@@ -198,27 +281,65 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
       for (const call of toolCalls) {
         if (isAborted()) return;
         const name = call.function?.name || '';
-        const args = parseArgs(call.function?.arguments || '{}');
+        const { args, parseError } = parseArgs(call.function?.arguments || '{}');
 
-        write({
+        writeTouched({
           type: 'tool_call',
           id: call.id,
           name,
           argsSummary: summarizeArgs(name, args),
+          args,
           turn,
         });
 
         const started = Date.now();
-        const result = await executeTool(userId, ctx, name, args);
-        const ms = Date.now() - started;
+        let result = await withTimeout(
+          executeTool(userId, ctx, name, args, { allowWeb, signal }),
+          TOOL_TIMEOUT_MS
+        );
+        let ms = Date.now() - started;
 
-        write({
+        // 参数无效：回喂纠错提示，给模型一次自查修正的机会；仍失败则跳过该步骤
+        const isInvalidArgs = !result.ok && (result.data as { error?: string })?.error === 'invalid_arguments';
+        if (isInvalidArgs && !repairedCalls.has(call.id)) {
+          repairedCalls.add(call.id);
+          const fixHint = parseError
+            ? `上一次调用参数解析失败（${parseError}）。请输出合法 JSON 对象参数重试一次。`
+            : `上一次调用参数无效（${result.summary}）。请修正参数后重试一次（同一工具最多再试一次）。`;
+          messages.push({
+            role: 'tool',
+            tool_call_id: call.id,
+            name,
+            content: JSON.stringify({ ok: false, error: 'invalid_arguments', hint: fixHint }),
+          });
+          writeTouched({
+            type: 'tool_result',
+            id: call.id,
+            name,
+            ok: false,
+            ms,
+            summary: '参数无效，已请求模型修正',
+            error: result.summary,
+          });
+          continue;
+        }
+        if (isInvalidArgs) {
+          result = {
+            ok: false,
+            data: { error: 'invalid_arguments', hint: '参数仍无效，已放弃该步骤' },
+            summary: '该步骤失败，已跳过',
+          };
+          ms = Date.now() - started;
+        }
+
+        writeTouched({
           type: 'tool_result',
           id: call.id,
           name,
           ok: result.ok && !result.needClarify,
           ms,
           summary: result.summary,
+          degraded: result.degraded,
           error: result.ok ? undefined : result.summary,
           kbHits: result.kbHits,
           webHits: result.webHits,
@@ -235,7 +356,7 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
 
         // ask_clarify：本轮终止，等待用户补充
         if (result.needClarify) {
-          write({ type: 'clarify', question: result.clarifyQuestion ?? '请补充更多信息' });
+          writeTouched({ type: 'clarify', question: result.clarifyQuestion ?? '请补充更多信息' });
           return;
         }
 
@@ -258,18 +379,18 @@ export async function runAgentStream(opts: RunOptions): Promise<void> {
       messages,
       {
         onThinking: (text) => {
-          if (!isAborted()) write({ type: 'thinking', content: text });
+          if (!isAborted()) writeTouched({ type: 'thinking', content: text });
         },
         onContent: (text) => {
           if (isAborted()) return;
           finalAnswer += text;
-          write({ type: 'delta', content: text });
+          writeTouched({ type: 'delta', content: text });
         },
       },
       model,
-      { tools: AGENT_TOOLS, tool_choice: 'none' }
+      { tools: availableTools, tool_choice: 'none', signal }
     );
-    write({
+    writeTouched({
       type: 'done',
       kbCitations: [...kbByPage.values()],
       webCitations: [...webByUrl.values()],

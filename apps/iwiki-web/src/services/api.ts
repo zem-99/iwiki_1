@@ -1087,6 +1087,7 @@ export const api = {
       models: { id: string; label: string; provider: string; available: boolean }[];
       default: string | null;
       configured: boolean;
+      agentEnabled?: boolean;
     }>('/ai/models');
   },
 

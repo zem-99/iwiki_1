@@ -8,12 +8,16 @@ export const useWikiUiStore = defineStore('wikiUi', () => {
   const searchQuery = ref('');
   const aiExpanded = ref(false);
   const aiInlineFocused = ref(false);
-  const aiModel = ref('deepseek-v4-flash');
+  // 默认模型由后端 GET /models 的 default 决定（面板 refreshAiStatus 会回填）；
+  // 初始留空，避免把某个写死的模型 id 当成可用值
+  const aiModel = ref('');
   const aiPromptSeed = ref(0);
   const aiPromptText = ref('');
   const routeName = ref<string>('spaces');
   const routePageId = ref<string | undefined>();
   const routeSpaceId = ref<string | undefined>();
+  /** 最近一次展开时间戳：syncRoute 折叠竞态护栏用 */
+  let aiExpandedAt = 0;
 
   /** ---- Agent 模式 / 浮窗形态偏好（localStorage 持久化） ---- */
   function loadBool(key: string, fallback: boolean): boolean {
@@ -112,8 +116,9 @@ export const useWikiUiStore = defineStore('wikiUi', () => {
       routeName.value === 'page-edit' ||
       routeName.value === 'space';
 
-    // 离开浮窗场景时收起面板，避免残留
+    // 离开浮窗场景时收起面板，避免残留；刚展开的 400ms 内不折叠（防路由 watcher 竞态把刚打开的面板立刻收起）
     if (prevFloating && !nextFloating) {
+      if (aiExpanded.value && Date.now() - aiExpandedAt < 400) return;
       aiExpanded.value = false;
     }
   }
@@ -141,6 +146,13 @@ export const useWikiUiStore = defineStore('wikiUi', () => {
 
   function toggleAi() {
     aiExpanded.value = !aiExpanded.value;
+    if (aiExpanded.value) aiExpandedAt = Date.now();
+  }
+
+  /** 明确「打开」语义：触发按钮/外部按钮一律走这里，避免 toggle 双击反向关闭 */
+  function openAi() {
+    aiExpanded.value = true;
+    aiExpandedAt = Date.now();
   }
 
   function focusAiInline() {
@@ -199,6 +211,7 @@ export const useWikiUiStore = defineStore('wikiUi', () => {
     closeSearch,
     toggleSearch,
     toggleAi,
+    openAi,
     focusAiInline,
     blurAiInline,
     suggestAiPrompt,

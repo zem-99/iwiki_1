@@ -513,8 +513,8 @@ watch(activeSection, (section) => {
             <div class="admin-agent__web">
               <h4 class="admin-agent__sub">联网搜索（search_web）</h4>
               <p class="admin-hint admin-hint--tight">
-                兼容 Tavily 形态的搜索接口，请求路径 <code>{baseUrl}/search</code>；
-                未配置 Key 时该工具返回「未配置」提示，不影响其余工具。
+                填写完整搜索接口地址（POST JSON，例如 Tavily/博查兼容端点）；
+                仅启用但未配置地址时该工具灰色降级，不影响其余工具。API Key 可为空（无 Key 服务会省略 Authorization 头）。
               </p>
               <div class="admin-ai-status admin-ai-status--sub">
                 <span

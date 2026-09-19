@@ -24,6 +24,7 @@ const TOOL_LABELS: Record<string, string> = {
   read_doc: '读取文档',
   search_kb: '检索知识库',
   search_web: '全网搜索',
+  fetch_url: '抓取网页',
   get_doc_outline: '查看大纲',
   list_recent_docs: '最近阅读',
   write_note: '创建笔记',
@@ -50,6 +51,7 @@ function toggle() {
 
 const hits = computed(() => props.step.kbHits ?? []);
 const webHits = computed(() => props.step.webHits ?? []);
+const isDegraded = computed(() => Boolean(props.step.degraded));
 
 function scorePercent(score?: number): string {
   if (score == null || !Number.isFinite(score)) return '';
@@ -66,7 +68,7 @@ function retry() {
   <!-- 旁白：轻量文字行 -->
   <p v-if="isNarration" class="tcc-narration">{{ step.summary }}</p>
 
-  <div v-else class="tcc" :class="`tcc--${step.status}`">
+  <div v-else class="tcc" :class="[`tcc--${step.status}`, { 'tcc--degraded': isDegraded }]">
     <button type="button" class="tcc__head" @click="toggle">
       <span class="tcc__state" aria-hidden="true">
         <span v-if="step.status === 'running'" class="tcc__spinner" />
@@ -109,6 +111,7 @@ function retry() {
         <button type="button" class="tcc__retry" @click.stop="retry">重试</button>
       </p>
       <p v-else-if="step.summary" class="tcc__summary">
+        <span v-if="isDegraded" class="tcc__degraded-label">已降级</span>
         {{ step.summary }}
         <button
           v-if="step.noteRef"
@@ -168,6 +171,16 @@ function retry() {
 .tcc--error {
   border-color: #ef9a9a;
   background: color-mix(in srgb, #ef5350 5%, var(--iwiki-card));
+}
+.tcc--degraded {
+  border-color: var(--iwiki-border-subtle);
+  background: color-mix(in srgb, #64748b 6%, var(--iwiki-card));
+}
+.tcc__degraded-label {
+  display: inline-block;
+  margin-right: 0.35rem;
+  color: var(--iwiki-text-secondary, #64748b);
+  font-size: 0.6875rem;
 }
 .tcc__head {
   display: flex;

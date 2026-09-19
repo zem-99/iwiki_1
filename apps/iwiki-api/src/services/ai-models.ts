@@ -74,8 +74,12 @@ export function isCustomModelConfigured(modelId: string): boolean {
   return endpoint ? isCustomEndpointConfigured(endpoint) : false;
 }
 
-/** 默认优先内置列表顺序，再自定义 */
-export function pickDefaultModel(availableIds: string[]): string | null {
+/** 默认模型：优先管理员持久化的偏好（须仍可用），否则按内置列表顺序、再自定义 */
+export function pickDefaultModel(
+  availableIds: string[],
+  preferred?: string | null
+): string | null {
+  if (preferred && availableIds.includes(preferred)) return preferred;
   for (const model of listAllModels()) {
     if (availableIds.includes(model.id)) return model.id;
   }

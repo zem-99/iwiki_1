@@ -10,7 +10,7 @@ import {
   setWebSearchConfig,
 } from './web-search.js';
 import type { BuiltinAiProviderId } from './ai-models.js';
-import { AI_MODELS, isCustomModelConfigured, listAllModels } from './ai-models.js';
+import { AI_MODELS, isCustomModelConfigured, isKnownModel, listAllModels } from './ai-models.js';
 import { decryptSecret, encryptSecret, isStoredEncrypted } from './secret-crypto.js';
 
 const PROVIDER_KEYS: Record<BuiltinAiProviderId, string> = {
@@ -274,4 +274,81 @@ export function setAgentAdminSettings(
       updatedBy
     );
   }
+}
+
+/** ===== 默认模型（管理员持久化偏好；自定义端点 id 随机生成，不能写死在前端/代码里） ===== */
+const DEFAULT_MODEL_KEY = 'ai_default_model';
+
+export function getModelDefault(): string | null {
+  const v = getDbSetting(DEFAULT_MODEL_KEY);
+  return v && isKnownModel(v) ? v : null;
+}
+
+export function setModelDefault(modelId: string | null, updatedBy: string | null): void {
+  if (modelId && !isKnownModel(modelId)) {
+    throw new Error('未知的模型 id');
+  }
+  const now = new Date().toISOString();
+  if (!modelId) {
+    db.prepare('DELETE FROM platform_settings WHERE key = ?').run(DEFAULT_MODEL_KEY);
+    return;
+  }
+  db.prepare(
+    `INSERT INTO platform_settings (key, value, updated_at, updated_by)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`
+  ).run(DEFAULT_MODEL_KEY, modelId, now, updatedBy);
+}
+
+/** ===== 管理员显式标记「当前不可用」的模型（端点宕机等；对所有用户灰显，且不再作为默认） ===== */
+const DISABLED_MODELS_KEY = 'ai_models_disabled';
+
+export function getDisabledModelSet(): Set<string> {
+  const raw = getDbSetting(DISABLED_MODELS_KEY);
+  if (!raw) return new Set();
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== 'object') return new Set();
+    return new Set(
+      Object.entries(parsed)
+        .filter(([, v]) => v === true)
+        .map(([id]) => id)
+    );
+  } catch {
+    return new Set();
+  }
+}
+
+export function setModelsDisabled(
+  updates: Record<string, boolean>,
+  updatedBy: string | null
+): Record<string, boolean> {
+  const allModels = listAllModels();
+  const raw = getDbSetting(DISABLED_MODELS_KEY);
+  let current: Record<string, boolean> = {};
+  if (raw) {
+    try {
+      current = (JSON.parse(raw) as Record<string, boolean>) ?? {};
+    } catch {
+      current = {};
+    }
+  }
+  const next: Record<string, boolean> = { ...current };
+  for (const model of allModels) {
+    if (Object.prototype.hasOwnProperty.call(updates, model.id)) {
+      next[model.id] = Boolean(updates[model.id]);
+    }
+  }
+  // 只保留已知模型 id，未提及的视为未禁用
+  const cleaned: Record<string, boolean> = {};
+  for (const model of allModels) {
+    if (next[model.id] === true) cleaned[model.id] = true;
+  }
+  const now = new Date().toISOString();
+  db.prepare(
+    `INSERT INTO platform_settings (key, value, updated_at, updated_by)
+     VALUES (?, ?, ?, ?)
+     ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at, updated_by = excluded.updated_by`
+  ).run(DISABLED_MODELS_KEY, JSON.stringify(cleaned), now, updatedBy);
+  return cleaned;
 }
