@@ -675,7 +675,8 @@ const headingLabel = computed(() => {
 .sl-block__canvas :deep(th) {
   position: relative;
   min-width: 3rem;
-  padding: .5rem .65rem;
+  /* 单元格留出舒适的上下留白，空行也保持文档表格该有的高度 */
+  padding: .75rem .8rem;
   border: 1px solid #cbd5e1;
   vertical-align: top;
   line-height: 1.5;
@@ -684,7 +685,7 @@ const headingLabel = computed(() => {
   overflow-wrap: anywhere;
 }
 .sl-block__canvas :deep(th) { background: #f4f5f7; font-weight: 600; text-align: left; }
-.sl-block__canvas :deep(th p), .sl-block__canvas :deep(td p) { margin: 0; }
+.sl-block__canvas :deep(th p), .sl-block__canvas :deep(td p) { margin: 0; min-height: 1.5em; }
 .sl-block__canvas :deep(.selectedCell) { outline: none; }
 .sl-block__canvas :deep(.selectedCell)::after { border: 0; }
 .sl-block__canvas :deep(.column-resize-handle) { background: var(--iwiki-primary, #3370ff); width: 2px; }
