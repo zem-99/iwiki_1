@@ -182,6 +182,9 @@ const HANDLES: { key: string; x: number; y: number }[] = [
 ];
 const handleSize = computed(() => 9 / zoom.value);
 const PORT_SIZE = computed(() => 9 / zoom.value);
+/** 连线把手的视觉半径与透明命中半径（屏幕像素，除以缩放才是画布单位） */
+const edgeDotRadius = computed(() => 7.5 / zoom.value);
+const edgeHitRadius = computed(() => 13 / zoom.value);
 const selectedNode = computed(() => (selectedNodes.value.length === 1 ? nodeMap.value.get(selectedNodes.value[0]) ?? null : null));
 const portNode = computed(() => (hoverNode.value ? nodeMap.value.get(hoverNode.value) ?? null : selectedNode.value));
 
@@ -192,6 +195,25 @@ const selectedEdgeEnds = computed(() => {
   const geometry = selectedEdgeGeometry.value;
   if (!geometry?.points.length) return null;
   return { start: geometry.points[0], end: geometry.points[geometry.points.length - 1] };
+});
+
+/** 选中连线的折角把手：拖它就能任意挪这条线（比拖整条线好抓） */
+const selectedEdgeCorners = computed(() => {
+  const geometry = selectedEdgeGeometry.value;
+  const edge = selectedEdge.value;
+  if (!geometry || !edge || geometry.points.length < 3) return [];
+  // 手动调过折角：每个折点都能拖，索引与 edge.via 一一对应
+  if (edge.via?.length) return edge.via.map((point, index) => ({ point, index }));
+  const inner = geometry.points.slice(1, -1);
+  const corners: { point: Point; index: number }[] = [];
+  inner.forEach((point, index) => {
+    const prev = index === 0 ? geometry.points[0] : inner[index - 1];
+    const next = index === inner.length - 1 ? geometry.points[geometry.points.length - 1] : inner[index + 1];
+    const horizontalIn = Math.abs(prev.y - point.y) < 0.5;
+    const horizontalOut = Math.abs(point.y - next.y) < 0.5;
+    if (horizontalIn !== horizontalOut) corners.push({ point, index });
+  });
+  return corners;
 });
 
 /** 拖动端点时的预览线：从头（或尾）指向光标 */
@@ -247,7 +269,8 @@ type Interaction =
   | { kind: 'connect'; from: { node: string; side: DiagramSide }; cursor: { x: number; y: number } }
   | { kind: 'marquee'; start: { x: number; y: number }; cursor: { x: number; y: number } }
   | { kind: 'edge-end'; edge: string; end: 'from' | 'to'; cursor: Point }
-  | { kind: 'edge-offset'; edge: string; start: Point; base: number; axis: 'x' | 'y' };
+  | { kind: 'edge-offset'; edge: string; start: Point; base: number; axis: 'x' | 'y' }
+  | { kind: 'edge-via'; edge: string; index: number; start: Point; origin: Point };
 
 const interaction = ref<Interaction | null>(null);
 const editing = ref<{ id: string; text: string } | null>(null);
@@ -261,6 +284,8 @@ function onPointerDown(event: PointerEvent) {
   // 不阻止默认行为的话，浏览器会在 SVG 文字上开始划选并把指针序列 cancel 掉，
   // 拖拽会中途失效（收不到 pointerup）
   event.preventDefault();
+  // 顺手把焦点收到画布：否则页面标题框一直握着焦点，退格键会被它吃掉
+  stageRef.value?.focus?.({ preventScroll: true });
   menu.value = null;
   editing.value = null;
   editingEdge.value = null;
@@ -279,13 +304,30 @@ function onPointerDown(event: PointerEvent) {
     return;
   }
   // 2) 选中连线的端点/中点把手：拖动端点改接线目标，拖动中点挪走线位置
-  if (target.classList.contains('diagram-editor__edge-handle') && selectedEdge.value) {
+  if (target.classList.contains('diagram-editor__edge-handle-hit') && selectedEdge.value) {
     const end = (target.getAttribute('data-end') ?? 'to') as 'from' | 'to';
     interaction.value = { kind: 'edge-end', edge: selectedEdge.value.id, end, cursor: point };
     bindWindow();
     return;
   }
-  if (target.classList.contains('diagram-editor__edge-mid') && selectedEdge.value) {
+  if (target.classList.contains('diagram-editor__edge-corner-hit') && selectedEdge.value) {
+    const index = Number(target.getAttribute('data-index') ?? '0');
+    const geometry = selectedEdgeGeometry.value;
+    const edge = selectedEdge.value;
+    const origin = geometry?.points.slice(1, -1)[index] ?? { x: 0, y: 0 };
+    // 第一次拖自动走线的折角时，把当前折点固化成可编辑的折角列表
+    if (!edge.via?.length) {
+      const via = (geometry?.points.slice(1, -1) ?? []).map((point) => ({ ...point }));
+      config.value = {
+        ...config.value,
+        edges: config.value.edges.map((item) => (item.id === edge.id ? { ...item, offset: 0, via } : item)),
+      };
+    }
+    interaction.value = { kind: 'edge-via', edge: edge.id, index, start: point, origin: { ...origin } };
+    bindWindow();
+    return;
+  }
+  if (target.classList.contains('diagram-editor__edge-mid-hit') && selectedEdge.value) {
     interaction.value = {
       kind: 'edge-offset', edge: selectedEdge.value.id, start: point,
       base: selectedEdge.value.offset ?? 0, axis: offsetAxisOf(selectedEdge.value),
@@ -325,7 +367,9 @@ function onPointerDown(event: PointerEvent) {
 
   const edge = hitEdge(point);
   if (edge) {
-    selectedEdges.value = [edge.id];
+    // 再点一下同一条连线就取消选中
+    const already = selectedEdges.value.length === 1 && selectedEdges.value[0] === edge.id;
+    selectedEdges.value = already ? [] : [edge.id];
     selectedNodes.value = [];
     return;
   }
@@ -382,6 +426,23 @@ function onPointerMove(event: PointerEvent) {
     interaction.value = { ...state };
     return;
   }
+  if (state.kind === 'edge-via') {
+    const dx = point.x - state.start.x;
+    const dy = point.y - state.start.y;
+    config.value = {
+      ...config.value,
+      edges: config.value.edges.map((edge) => {
+        if (edge.id !== state.edge || !edge.via) return edge;
+        return {
+          ...edge,
+          via: edge.via.map((item, i) => (i === state.index
+            ? { x: snapValue(state.origin.x + dx), y: snapValue(state.origin.y + dy) }
+            : item)),
+        };
+      }),
+    };
+    return;
+  }
   if (state.kind === 'edge-offset') {
     const delta = state.axis === 'x' ? point.x - state.start.x : point.y - state.start.y;
     const offset = Math.max(-EDGE_OFFSET_MAX, Math.min(EDGE_OFFSET_MAX, Math.round(state.base + delta)));
@@ -422,7 +483,7 @@ function onPointerUp(event: PointerEvent) {
       id: newDiagramId('e'),
       from: { node: fromId, side: fromId === target.id ? 'right' : state.from.side },
       to: { node: target.id, side: fromId === target.id ? 'top' : 'auto' },
-      kind: connector.value,
+      kind: connector.value ?? 'arrow',
       label: '',
     };
     commit({ ...config.value, edges: [...config.value.edges, edge] });
@@ -448,7 +509,7 @@ function onPointerUp(event: PointerEvent) {
     });
     return;
   }
-  if (state.kind === 'edge-offset') {
+  if (state.kind === 'edge-offset' || state.kind === 'edge-via') {
     commit(config.value);
     return;
   }
@@ -485,8 +546,15 @@ function unbindWindow() {
 onBeforeUnmount(unbindWindow);
 
 /* ---------- 增删改 ---------- */
-const connector = ref<DiagramEdgeKind>('arrow');
+/** 当前连线样式；null = 没选样式，新连线用默认箭头 */
+const connector = ref<DiagramEdgeKind | null>('arrow');
 function pickConnector(kind: DiagramEdgeKind) {
+  // 再点一次取消选择（不选样式时新连线走默认箭头）
+  if (connector.value === kind) {
+    connector.value = null;
+    setNotice('info', '已取消样式选择：新连线用默认箭头；选中已有连线后仍可在这里换样式。', true);
+    return;
+  }
   connector.value = kind;
   setNotice('info', `已选「${EDGE_META[kind].label}」：把鼠标移到节点上，从四边的小圆点拖到目标节点松手即可。`, true);
 }
@@ -672,8 +740,9 @@ function onKeyDown(event: KeyboardEvent) {
   if (!engaged.value) return;
   if (editing.value || editingEdge.value) return;
   const target = event.target as HTMLElement | null;
-  const tag = target?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
+  // 只让开「画布自己的输入」：节点文字、连线标签。页面标题等编辑框在外面，
+  // 之前一刀切跳过 INPUT 导致焦点停在标题框时退格/Delete 全都失效。
+  if (target?.closest?.('.diagram-editor') && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) return;
   const meta = event.ctrlKey || event.metaKey;
   if (meta && event.key.toLowerCase() === 'z') {
     event.preventDefault();
@@ -899,6 +968,18 @@ const connectPreview = computed(() => {
   const start = anchor(node, state.from.side);
   return { x1: start.x, y1: start.y, x2: state.cursor.x, y2: state.cursor.y };
 });
+/** 拉线过程中光标下的目标节点：高亮它的边框并显示四个连接点，让人知道会连到哪 */
+const connectTargetNode = computed(() => {
+  const state = interaction.value;
+  if (state?.kind !== 'connect') return null;
+  return hitNode(state.cursor);
+});
+const connectTargetPorts = computed(() => {
+  const node = connectTargetNode.value;
+  if (!node) return [];
+  return (['top', 'right', 'bottom', 'left'] as DiagramSide[]).map((side) => ({ side, ...anchor(node, side) }));
+});
+
 const marqueeBox = computed(() => {
   const state = interaction.value;
   if (state?.kind !== 'marquee') return null;
@@ -939,7 +1020,7 @@ function resetEdgeRoute() {
   commit({
     ...config.value,
     edges: config.value.edges.map((edge) => (edge.id === id
-      ? { ...edge, from: { ...edge.from, side: 'auto' as const }, to: { ...edge.to, side: 'auto' as const }, offset: 0 }
+      ? { ...edge, from: { ...edge.from, side: 'auto' as const }, to: { ...edge.to, side: 'auto' as const }, offset: 0, via: undefined }
       : edge)),
   });
 }
@@ -1010,7 +1091,9 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
             <span>{{ meta.label }}</span>
           </button>
         </div>
-        <p class="diagram-editor__palette-note">选中已有连线也能在这里换样式</p>
+        <p class="diagram-editor__palette-note">
+          {{ connector ? '再点一下可取消选择 · 选中已有连线也能在这里换样式' : '未选样式：新连线用默认箭头' }}
+        </p>
       </section>
     </aside>
 
@@ -1107,29 +1190,66 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 
             <!-- 选中连线：两端可拖动换接到别的节点，中间圆点可拖动挪走线位置 -->
             <template v-if="selectedEdge && selectedEdgeEnds && selectedEdgeGeometry">
+              <g v-for="end in [{ key: 'from', point: selectedEdgeEnds.start, hint: '拖到别的节点上，改这条线的起点' }, { key: 'to', point: selectedEdgeEnds.end, hint: '拖到别的节点上，改这条线的终点' }]" :key="end.key">
+                <circle
+                  class="diagram-editor__edge-handle-hit"
+                  :data-end="end.key"
+                  :cx="end.point.x" :cy="end.point.y" :r="edgeHitRadius"
+                >
+                  <title>{{ end.hint }}</title>
+                </circle>
+                <circle
+                  class="diagram-editor__edge-handle"
+                  :cx="end.point.x" :cy="end.point.y" :r="edgeDotRadius" :stroke-width="1.6 / zoom"
+                />
+              </g>
+              <g>
+                <circle
+                  class="diagram-editor__edge-mid-hit"
+                  :cx="selectedEdgeGeometry.mid.x" :cy="selectedEdgeGeometry.mid.y" :r="edgeHitRadius"
+                >
+                  <title>拖动这条线，整体挪位置</title>
+                </circle>
+                <circle
+                  class="diagram-editor__edge-mid"
+                  :cx="selectedEdgeGeometry.mid.x" :cy="selectedEdgeGeometry.mid.y" :r="edgeDotRadius * 0.85" :stroke-width="1.6 / zoom"
+                />
+              </g>
+            </template>
+
+            <template v-if="selectedEdge && selectedEdgeCorners.length">
+              <g v-for="corner in selectedEdgeCorners" :key="`c${corner.index}`">
+                <circle
+                  class="diagram-editor__edge-corner-hit"
+                  :data-index="corner.index"
+                  :cx="corner.point.x" :cy="corner.point.y" :r="edgeHitRadius"
+                >
+                  <title>拖动这个折角，调整线的走向</title>
+                </circle>
+                <circle
+                  class="diagram-editor__edge-corner"
+                  :cx="corner.point.x" :cy="corner.point.y"
+                  :r="edgeDotRadius" :stroke-width="1.6 / zoom"
+                />
+              </g>
+            </template>
+
+            <!-- 拉线时：高亮光标下的目标节点，并把它的四个连接点显示出来 -->
+            <template v-if="connectTargetNode">
+              <rect
+                class="diagram-editor__connect-target"
+                :x="connectTargetNode.x - 3" :y="connectTargetNode.y - 3"
+                :width="connectTargetNode.width + 6" :height="connectTargetNode.height + 6"
+                :rx="6" fill="none"
+                :stroke-width="2 / zoom"
+              />
               <circle
-                class="diagram-editor__edge-handle"
-                data-end="from"
-                :cx="selectedEdgeEnds.start.x" :cy="selectedEdgeEnds.start.y"
-                :r="handleSize * 0.62" :stroke-width="1.4 / zoom"
-              >
-                <title>拖到别的节点上，改这条线的起点</title>
-              </circle>
-              <circle
-                class="diagram-editor__edge-handle"
-                data-end="to"
-                :cx="selectedEdgeEnds.end.x" :cy="selectedEdgeEnds.end.y"
-                :r="handleSize * 0.62" :stroke-width="1.4 / zoom"
-              >
-                <title>拖到别的节点上，改这条线的终点</title>
-              </circle>
-              <circle
-                class="diagram-editor__edge-mid"
-                :cx="selectedEdgeGeometry.mid.x" :cy="selectedEdgeGeometry.mid.y"
-                :r="handleSize * 0.58" :stroke-width="1.4 / zoom"
-              >
-                <title>拖动这条线，调整它的位置</title>
-              </circle>
+                v-for="port in connectTargetPorts"
+                :key="`tp-${port.side}`"
+                class="diagram-editor__connect-port"
+                :cx="port.x" :cy="port.y" :r="PORT_SIZE * 0.55"
+                :stroke-width="1.2 / zoom"
+              />
             </template>
 
             <path
@@ -1330,7 +1450,15 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 .diagram-editor__marquee { pointer-events: none; }
 .diagram-editor__selection { stroke: var(--iwiki-primary, #2563eb); stroke-dasharray: 5 4; }
 .diagram-editor__handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: pointer; }
-.diagram-editor__edge-handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: move; }
+.diagram-editor__edge-handle, .diagram-editor__edge-mid, .diagram-editor__edge-corner { pointer-events: none; }
+.diagram-editor__edge-handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); }
+.diagram-editor__edge-corner { fill: #fff; stroke: #0ea5e9; }
+.diagram-editor__edge-handle-hit, .diagram-editor__edge-mid-hit, .diagram-editor__edge-corner-hit { fill: transparent; cursor: grab; }
+.diagram-editor__edge-handle-hit { cursor: move; }
+.diagram-editor__edge-corner-hit:hover + .diagram-editor__edge-corner { fill: #e0f2fe; r: 9px; }
+.diagram-editor__edge-mid-hit:hover + .diagram-editor__edge-mid { fill: #bfdbfe; }
+.diagram-editor__connect-target { stroke: var(--iwiki-primary, #2563eb); stroke-dasharray: 6 4; }
+.diagram-editor__connect-port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); }
 .diagram-editor__edge-mid { fill: var(--iwiki-primary-soft, #dbeafe); stroke: var(--iwiki-primary, #2563eb); cursor: grab; }
 .diagram-editor__port-hit { fill: transparent; cursor: crosshair; }
 .diagram-editor__port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); pointer-events: none; }

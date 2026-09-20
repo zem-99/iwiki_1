@@ -32,6 +32,8 @@ export interface DiagramEdge {
   label: string;
   /** 手动拖动线条后的偏移量（正交走线的中间那一折往哪挪了多少，0 = 自动居中） */
   offset?: number;
+  /** 手动拖过的折角（画布坐标）：有它时按这些点走线，不再自动选边 */
+  via?: Point[];
 }
 
 export const EDGE_OFFSET_MAX = 600;
@@ -134,6 +136,14 @@ export function parseDiagramConfig(raw: Record<string, unknown> | undefined): Di
         const side = (value2: unknown): DiagramSideInput =>
           value2 === 'top' || value2 === 'right' || value2 === 'bottom' || value2 === 'left' ? value2 : 'auto';
         const offset = Number(item.offset);
+        const via = Array.isArray(item.via)
+          ? (item.via as unknown[]).slice(0, 12).flatMap((point) => {
+              if (!record(point)) return [];
+              const x = Number(point.x);
+              const y = Number(point.y);
+              return Number.isFinite(x) && Number.isFinite(y) ? [{ x: Math.round(x), y: Math.round(y) }] : [];
+            })
+          : [];
         return [{
           id: item.id,
           from: { node: fromNode, side: side(from.side) },
@@ -141,6 +151,7 @@ export function parseDiagramConfig(raw: Record<string, unknown> | undefined): Di
           kind,
           label: String(item.label ?? '').slice(0, DIAGRAM_LIMITS.labelLength),
           ...(Number.isFinite(offset) && offset ? { offset: clamp(Math.round(offset), -EDGE_OFFSET_MAX, EDGE_OFFSET_MAX) } : {}),
+          ...(via.length ? { via } : {}),
         }];
       })
     : [];
@@ -227,6 +238,40 @@ function roundedPath(points: Point[]): string {
 
 export interface EdgeGeometry { d: string; points: Point[]; mid: Point }
 
+/** 折角之间补成直角折线：拖过的折角是自由坐标，两段之间可能既不在同一行也不在同一列 */
+export function routeThrough(start: Point, end: Point, middle: Point[]): Point[] {
+  const targets = [start, ...middle, end];
+  const out: Point[] = [targets[0]];
+  for (let i = 1; i < targets.length; i += 1) {
+    const prev = out[out.length - 1];
+    const current = targets[i];
+    if (Math.abs(prev.x - current.x) > 0.5 && Math.abs(prev.y - current.y) > 0.5) {
+      const before = out.length > 1 ? out[out.length - 2] : null;
+      // 顺着上一段的方向补拐点，走线才不会来回折
+      const horizontalFirst = before
+        ? Math.abs(before.y - prev.y) < 0.5
+        : Math.abs(current.x - prev.x) >= Math.abs(current.y - prev.y);
+      out.push(horizontalFirst ? { x: current.x, y: prev.y } : { x: prev.x, y: current.y });
+    }
+    out.push(current);
+  }
+  return out;
+}
+
+/** 由折点生成几何：圆角路径 + 标签中点 */
+export function geometryFromPoints(points: Point[]): EdgeGeometry {
+  const compact = points.filter((point, index) => index === 0
+    || Math.abs(point.x - points[index - 1].x) > 0.5
+    || Math.abs(point.y - points[index - 1].y) > 0.5);
+  const middle = compact[Math.floor(compact.length / 2)];
+  const before = compact[Math.max(0, Math.floor(compact.length / 2) - 1)];
+  return {
+    d: roundedPath(compact),
+    points: compact,
+    mid: { x: (middle.x + before.x) / 2, y: (middle.y + before.y) / 2 },
+  };
+}
+
 /** 两节点之间的正交折线：先按出线方向走一小段，再直角折到目标 */
 export function edgeGeometry(fromNode: DiagramNode, fromSide: DiagramSide, toNode: DiagramNode, toSide: DiagramSide, stub = 18, offset = 0): EdgeGeometry {
   const start = anchor(fromNode, fromSide);
@@ -302,6 +347,14 @@ export function edgePathFor(edge: DiagramEdge, nodes: Map<string, DiagramNode>):
   if (from.id === to.id) return selfLoop(from);
   const fromSide = edge.from.side === 'auto' ? autoSide(from, to, 'from') : edge.from.side;
   const toSide = edge.to.side === 'auto' ? autoSide(from, to, 'to') : edge.to.side;
+  if (edge.via?.length) {
+    // 手动调过折角：按折角走线，两端各留一小段出线
+    const start = anchor(from, fromSide);
+    const end = anchor(to, toSide);
+    const out = { x: start.x + DIR[fromSide].x * 18, y: start.y + DIR[fromSide].y * 18 };
+    const into = { x: end.x + DIR[toSide].x * 18, y: end.y + DIR[toSide].y * 18 };
+    return geometryFromPoints(routeThrough(start, end, [out, ...edge.via, into]));
+  }
   return edgeGeometry(from, fromSide, to, toSide, 18, edge.offset ?? 0);
 }
 
