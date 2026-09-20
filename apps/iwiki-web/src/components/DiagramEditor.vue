@@ -1101,8 +1101,15 @@ const connectPreview = computed(() => {
   if (state?.kind !== 'connect') return null;
   const node = nodeMap.value.get(state.from.node);
   if (!node) return null;
+  // 从圆点（边框外 14px）起笔，和按住的那个点对齐；松手后正式连线仍接在节点边框上
   const start = anchor(node, state.from.side);
-  return { x1: start.x, y1: start.y, x2: state.cursor.x, y2: state.cursor.y };
+  const dir = SIDE_DIR[state.from.side];
+  return {
+    x1: start.x + dir.x * portOffset.value,
+    y1: start.y + dir.y * portOffset.value,
+    x2: state.cursor.x,
+    y2: state.cursor.y,
+  };
 });
 /** 拉线过程中光标下的目标节点：高亮它的边框并显示四个连接点，让人知道会连到哪 */
 const connectTargetNode = computed(() => {

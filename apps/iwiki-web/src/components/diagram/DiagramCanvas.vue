@@ -101,6 +101,21 @@ const renderedEdges = computed(() =>
 function cx(node: DiagramNode): number {
   return node.x + node.width / 2;
 }
+/** 火柴人按节点框等比摆放：节点拉高拉宽时图形跟着变，连接点才不会离开图形 */
+function actorParts(node: DiagramNode) {
+  const cx0 = cx(node);
+  const h = node.height;
+  const w = node.width;
+  const headR = Math.min(w * 0.24, h * 0.14);
+  const headY = node.y + h * 0.16;
+  const neckY = node.y + h * 0.16 + headR;
+  const hipY = node.y + h * 0.62;
+  const armY = node.y + h * 0.42;
+  const armX = Math.min(w * 0.3, headR * 1.6);
+  const footY = node.y + h * 0.88;
+  const footX = Math.min(w * 0.28, headR * 1.45);
+  return { cx0, headR, headY, neckY, hipY, armY, armX, footY, footX };
+}
 function fold(node: DiagramNode): number {
   return Math.min(20, node.width / 4);
 }
@@ -169,11 +184,11 @@ const gridSize = DIAGRAM_GRID * 4;
       >
         <!-- 小人：火柴人 -->
         <g v-if="item.node.shape === 'actor'" stroke="#0f172a" stroke-width="1.6" fill="none">
-          <circle :cx="cx(item.node)" :cy="item.node.y + 11" r="9" />
-          <path :d="`M ${cx(item.node)} ${item.node.y + 20} V ${item.node.y + 48}`" />
-          <path :d="`M ${cx(item.node) - 15} ${item.node.y + 30} H ${cx(item.node) + 15}`" />
-          <path :d="`M ${cx(item.node)} ${item.node.y + 48} L ${cx(item.node) - 13} ${item.node.y + 68}`" />
-          <path :d="`M ${cx(item.node)} ${item.node.y + 48} L ${cx(item.node) + 13} ${item.node.y + 68}`" />
+          <circle :cx="actorParts(item.node).cx0" :cy="actorParts(item.node).headY" :r="actorParts(item.node).headR" />
+          <path :d="`M ${actorParts(item.node).cx0} ${actorParts(item.node).neckY} V ${actorParts(item.node).hipY}`" />
+          <path :d="`M ${actorParts(item.node).cx0 - actorParts(item.node).armX} ${actorParts(item.node).armY} H ${actorParts(item.node).cx0 + actorParts(item.node).armX}`" />
+          <path :d="`M ${actorParts(item.node).cx0} ${actorParts(item.node).hipY} L ${actorParts(item.node).cx0 - actorParts(item.node).footX} ${actorParts(item.node).footY}`" />
+          <path :d="`M ${actorParts(item.node).cx0} ${actorParts(item.node).hipY} L ${actorParts(item.node).cx0 + actorParts(item.node).footX} ${actorParts(item.node).footY}`" />
         </g>
 
         <!-- 类图：标题栏 + 分隔线 -->
