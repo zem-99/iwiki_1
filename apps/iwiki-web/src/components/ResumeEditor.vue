@@ -163,7 +163,10 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
     <div class="resume-edit__scroll">
       <article ref="sheet" class="resume-sheet resume-edit__sheet">
         <!-- 抬头：姓名居中，照片贴右上角 -->
-        <header class="resume-sheet__head resume-edit__head">
+        <header
+          class="resume-sheet__head resume-edit__head"
+          :class="{ 'resume-sheet__head--photo': Boolean(config.profile.photoUrl) }"
+        >
           <div class="resume-edit__photo" :class="{ 'resume-edit__photo--empty': !config.profile.photoUrl }">
             <img v-if="config.profile.photoUrl" :src="config.profile.photoUrl" alt="简历照片" />
             <button v-else type="button" class="resume-edit__photo-add" @click="pickPhoto">

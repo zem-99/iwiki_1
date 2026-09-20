@@ -20,7 +20,7 @@ const contacts = computed(() => resume.value.contacts.filter((contact) => contac
 
 <template>
   <article class="resume-sheet">
-    <header class="resume-sheet__head">
+    <header class="resume-sheet__head" :class="{ 'resume-sheet__head--photo': resume.profile.photoUrl }">
       <img v-if="resume.profile.photoUrl" class="resume-sheet__photo" :src="resume.profile.photoUrl" alt="照片" />
       <h1 class="resume-sheet__name">{{ resume.profile.name || '未命名简历' }}</h1>
       <p v-if="contacts.length" class="resume-sheet__contacts">
