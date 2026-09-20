@@ -24,7 +24,7 @@ function update(elements: CanvasElement[]) {
 function add(kind: CanvasElementKind) {
   const id = `canvas-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
   const defaults: Record<CanvasElementKind, Partial<CanvasElement>> = {
-    text: { width: 320, height: 80, content: '双击编辑文字', fontSize: 18, fontWeight: 500 },
+    text: { width: 320, height: 80, content: '', fontSize: 18, fontWeight: 500 },
     image: { width: 180, height: 120, content: '图片占位' },
     shape: { width: 180, height: 100, color: '#e0e7ff' },
     divider: { width: 320, height: 2, color: '#cbd5e1' },
@@ -99,7 +99,12 @@ function updateText(el: CanvasElement, value: string) {
           :style="{ left: `${el.x}px`, top: `${el.y}px`, width: `${el.width}px`, height: `${el.height}px`, zIndex: el.z, color: el.color, fontSize: `${el.fontSize ?? 14}px`, fontWeight: el.fontWeight ?? 400 }"
           @pointerdown.stop="startDrag($event, el)"
         >
-          <textarea v-if="el.kind === 'text'" :value="el.content" @input="updateText(el, ($event.target as HTMLTextAreaElement).value)" />
+          <textarea
+            v-if="el.kind === 'text'"
+            :value="el.content"
+            placeholder="输入文字"
+            @input="updateText(el, ($event.target as HTMLTextAreaElement).value)"
+          />
           <span v-else>{{ el.content }}</span>
         </div>
       </div>
@@ -119,6 +124,7 @@ function updateText(el: CanvasElement, value: string) {
 .canvas-editor__element--selected { border-color: #6366f1; outline: 2px solid rgb(99 102 241 / 15%); }
 .canvas-editor__element--text { align-items: flex-start; }
 .canvas-editor__element--text textarea { width: 100%; height: 100%; resize: none; border: 0; outline: 0; background: transparent; font: inherit; }
+.canvas-editor__element--text textarea::placeholder { color: #b6bec9; }
 .canvas-editor__element--image { justify-content: center; background: #e2e8f0; color: #64748b; }
 .canvas-editor__element--shape { border-radius: 8px; background: #e0e7ff; }
 .canvas-editor__element--divider { padding: 0; background: #cbd5e1; }

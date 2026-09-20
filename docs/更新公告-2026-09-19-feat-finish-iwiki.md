@@ -600,3 +600,16 @@
 
 截图：`ux-create-plus.png`、`ux-create-rightclick-menu.png`、`ux-diagram-grid-on.png`、
 `ux-diagram-grid-off.png`、`ux-diagram-connect-target.png`、`fix-diagram-corner-drag.png`。
+
+## 二十、第十四轮：网格按钮位置、图文画布入口
+
+- **网格开关移到页面操作栏**：上一轮把它放在了正文里面（图文区域上方），按验收意见移到
+  页面右上角操作栏，与分享 / 权限 / 收藏 / 导出同一行（实测按钮 top 与「分享」同行、
+  `inBody: false`）。状态抽成 `useDiagramGrid` 组合式函数，阅读页按钮与编辑器复选框共用同一份偏好
+  （实测点击后按钮文案 显示网格 ↔ 隐藏网格、网格元素 0 ↔ 1、localStorage 记为 on/off）。
+- **新建菜单补回「图文画布」**：老菜单和新菜单都漏了这个类型（`PAGE_TYPE_OPTIONS` 里一直有），
+  现在放在「其他」分组，可以正常创建。
+- 顺手修掉图文画布的一个小毛病：新建文字元素时不再把「双击编辑文字」当作内容存进文档
+  （阅读页会把它显示成正文），改成编辑器里的输入占位提示。
+
+截图：`ux-grid-button-row.png`。
