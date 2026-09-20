@@ -57,7 +57,8 @@ export function useStartNewDocument() {
   async function startNewDocument(
     spaceId?: string,
     parentId: string | null = null,
-    editorMode: 'rich' | 'markdown' | 'block' = 'rich'
+    editorMode: 'rich' | 'markdown' | 'block' = 'rich',
+    anchor?: HTMLElement | null
   ) {
     if (starting.value) return;
     const resolved = spaceId ?? resolveSpaceId();
@@ -67,7 +68,7 @@ export function useStartNewDocument() {
     try {
       // 每次都让用户选类型：不能再让「上次遗留的本地草稿」静默决定类型，
       // 否则选了富文档却被带进上次的表格草稿，且菜单不再出现。
-      const selected = await typeChoice.choose(Boolean(wiki.getSpace(resolved)?.isPersonal));
+      const selected = await typeChoice.choose(Boolean(wiki.getSpace(resolved)?.isPersonal), anchor);
       if (!selected) return;
 
       // 新建必须是空白文档：不再用上一篇未发布草稿的内容「续写」，

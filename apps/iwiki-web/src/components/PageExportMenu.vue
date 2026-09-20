@@ -9,9 +9,15 @@ const props = defineProps<{
   /** 结构化页面的纯文本投影（表格/PPT/流程图等没有 Markdown 源时的兜底） */
   plainText?: string;
   pageTypeLabel?: string;
+  /**
+   * 自定义 PDF 导出：简历这类结构化文档直接排版成矢量 PDF，
+   * 不走浏览器打印（打印会带上页眉页脚、页面背景，也不受控）。
+   */
+  pdfExporter?: () => Promise<void>;
 }>();
 
 const open = ref(false);
+const pdfBusy = ref(false);
 const root = ref<HTMLElement | null>(null);
 const canExportMarkdown = computed(() => typeof props.markdown === 'string' && props.markdown.trim().length > 0);
 
@@ -49,9 +55,20 @@ function onMarkdown() {
   else exportPlainText(props.title, props.plainText ?? '');
   close();
 }
-function onPdf() {
-  exportPdf();
+async function onPdf() {
   close();
+  if (!props.pdfExporter) {
+    exportPdf();
+    return;
+  }
+  pdfBusy.value = true;
+  try {
+    await props.pdfExporter();
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : 'PDF 导出失败，请重试');
+  } finally {
+    pdfBusy.value = false;
+  }
 }
 </script>
 
@@ -73,7 +90,9 @@ function onPdf() {
       <button type="button" role="menuitem" @click="onMarkdown">
         {{ canExportMarkdown ? '导出 Markdown' : '导出纯文本' }}
       </button>
-      <button type="button" role="menuitem" @click="onPdf">导出 PDF（A4 打印）</button>
+      <button type="button" role="menuitem" :disabled="pdfBusy" @click="onPdf">
+        {{ pdfBusy ? '正在生成 PDF…' : pdfExporter ? '导出 PDF（A4）' : '导出 PDF（A4 打印）' }}
+      </button>
     </div>
   </div>
 </template>

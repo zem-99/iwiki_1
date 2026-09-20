@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+/**
+ * 简历编辑端：直接在一张 A4 纸上写。
+ *
+ * 纸面就是最终排版（与阅读端、导出的 PDF 用同一套 resume-sheet 样式），
+ * 所有编辑控件都是「无边框输入框」，不悬停的时候看不出是输入框；
+ * 换类型、上下移、删除这类操作只在鼠标悬停到对应位置时才浮出来，
+ * 不再有顶部的标题栏，也不需要先看一遍表单再想象排版。
+ */
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { api } from '@/services/api';
 import {
   CONTACT_KINDS,
@@ -9,16 +17,12 @@ import {
   type ResumeConfig,
   type ResumeContactKind,
   type ResumeItemType,
-  type ResumeTemplate,
 } from '@/types/resume';
+import '@/styles/resume-sheet.css';
 
 const props = defineProps<{ modelValue?: Record<string, unknown> }>();
 const emit = defineEmits<{ 'update:modelValue': [value: Record<string, unknown>] }>();
 
-/**
- * 表单按文档顺序自上而下排列，与右侧/发布后的排版一致：
- * 姓名 → 联系方式 → 每个分区（含条目）。不再用一层层带边框的卡片包起来。
- */
 const config = computed(() => parseResumeConfig(props.modelValue));
 
 function update(patch: Partial<ResumeConfig>) {
@@ -45,16 +49,20 @@ function moveSection(index: number, delta: number) {
   update({ sections: list });
 }
 
-function patchItem(sectionIndex: number, itemIndex: number, patch: Record<string, string>) {
-  patchSection(sectionIndex, {
-    items: sections()[sectionIndex].items.map((item, i) => (i === itemIndex ? { ...item, ...patch } : item)),
-  });
+function patchItem(sectionIndex: number, itemIndex: number, patch: Record<string, string | undefined>) {
+  const next = sections();
+  next[sectionIndex].items = next[sectionIndex].items.map((item, i) => (i === itemIndex ? { ...item, ...patch } : item));
+  update({ sections: next });
 }
 function addItem(sectionIndex: number, type: ResumeItemType) {
-  patchSection(sectionIndex, { items: [...sections()[sectionIndex].items, emptyEntry(type)] });
+  const next = sections();
+  next[sectionIndex].items = [...next[sectionIndex].items, emptyEntry(type)];
+  update({ sections: next });
 }
 function removeItem(sectionIndex: number, itemIndex: number) {
-  patchSection(sectionIndex, { items: sections()[sectionIndex].items.filter((_, i) => i !== itemIndex) });
+  const next = sections();
+  next[sectionIndex].items = next[sectionIndex].items.filter((_, i) => i !== itemIndex);
+  update({ sections: next });
 }
 function moveItem(sectionIndex: number, itemIndex: number, delta: number) {
   const items = [...sections()[sectionIndex].items];
@@ -62,6 +70,21 @@ function moveItem(sectionIndex: number, itemIndex: number, delta: number) {
   if (target < 0 || target >= items.length) return;
   [items[itemIndex], items[target]] = [items[target], items[itemIndex]];
   patchSection(sectionIndex, { items });
+}
+
+/** 「条目」还能再写一段正文：没写过的条目不要显示空的「补充说明」占位 */
+const expanded = ref<string[]>([]);
+function showEntryText(entryId: string, text: string | undefined): boolean {
+  return Boolean(text) || expanded.value.includes(entryId);
+}
+function toggleEntryText(sectionIndex: number, itemIndex: number) {
+  const entry = config.value.sections[sectionIndex].items[itemIndex];
+  if (showEntryText(entry.id, entry.text)) {
+    expanded.value = expanded.value.filter((id) => id !== entry.id);
+    if (entry.text) patchItem(sectionIndex, itemIndex, { text: '' });
+    return;
+  }
+  expanded.value = [...expanded.value, entry.id];
 }
 
 function patchContact(index: number, patch: Record<string, string>) {
@@ -74,10 +97,21 @@ function removeContact(index: number) {
   update({ contacts: config.value.contacts.filter((_, i) => i !== index) });
 }
 
-/** 导出 PDF：用打印管线，浏览器会把中文字体子集嵌进 PDF */
-function exportPdf() {
-  window.print();
+/** 多行文本随内容长高，纸上不会出现内部滚动条 */
+const sheet = ref<HTMLElement | null>(null);
+function grow(el: HTMLTextAreaElement) {
+  el.style.height = 'auto';
+  el.style.height = `${el.scrollHeight}px`;
 }
+function autoGrow(event: Event) {
+  grow(event.target as HTMLTextAreaElement);
+}
+/** 载入已有内容时也按内容撑开（否则多行内容会挤在一行里） */
+function growAll() {
+  sheet.value?.querySelectorAll<HTMLTextAreaElement>('textarea').forEach(grow);
+}
+onMounted(() => nextTick(growAll));
+watch(() => props.modelValue, () => nextTick(growAll));
 
 /* ---------- 照片：抬头右上角 ---------- */
 const photoInput = ref<HTMLInputElement | null>(null);
@@ -116,212 +150,316 @@ async function onPhotoChange(event: Event) {
 function clearPhoto() {
   update({ profile: { name: config.value.profile.name } });
 }
+
+const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
+  { value: 'item', label: '条目' },
+  { value: 'desc', label: '要点' },
+  { value: 'bullet', label: '自由' },
+];
 </script>
 
 <template>
   <div class="resume-edit">
-    <div class="resume-edit__bar">
-      <label class="resume-edit__layout">
-        版式
-        <select
-          :value="config.template"
-          @change="update({ template: ($event.target as HTMLSelectElement).value as ResumeTemplate })"
-        >
-          <option value="single">单栏</option>
-          <option value="double">双栏</option>
-          <option value="academic">学术</option>
-        </select>
-      </label>
-      <span class="resume-edit__hint">切换版式不会改变内容</span>
-      <button type="button" class="resume-edit__export" @click="exportPdf">导出 A4 PDF</button>
-    </div>
-
-    <div class="resume-edit__body">
-      <div class="resume-edit__head">
-        <input
-          class="resume-edit__name"
-          :value="config.profile.name"
-          placeholder="姓名"
-          @input="update({ profile: { ...config.profile, name: ($event.target as HTMLInputElement).value } })"
-        />
-        <div class="resume-edit__photo">
-          <img v-if="config.profile.photoUrl" :src="config.profile.photoUrl" alt="简历照片" />
-          <div v-else class="resume-edit__photo-empty">照片</div>
-          <div class="resume-edit__photo-actions">
-            <button type="button" :disabled="photoUploading" @click="pickPhoto">
-              {{ photoUploading ? '上传中…' : config.profile.photoUrl ? '更换' : '上传照片' }}
+    <div class="resume-edit__scroll">
+      <article ref="sheet" class="resume-sheet resume-edit__sheet">
+        <!-- 抬头：姓名居中，照片贴右上角 -->
+        <header class="resume-sheet__head resume-edit__head">
+          <div class="resume-edit__photo" :class="{ 'resume-edit__photo--empty': !config.profile.photoUrl }">
+            <img v-if="config.profile.photoUrl" :src="config.profile.photoUrl" alt="简历照片" />
+            <button v-else type="button" class="resume-edit__photo-add" @click="pickPhoto">
+              {{ photoUploading ? '上传中…' : '＋ 照片' }}
             </button>
-            <button v-if="config.profile.photoUrl" type="button" @click="clearPhoto">移除</button>
+            <div v-if="config.profile.photoUrl" class="resume-edit__photo-tools">
+              <button type="button" @click="pickPhoto">更换</button>
+              <button type="button" @click="clearPhoto">移除</button>
+            </div>
           </div>
+
+          <input
+            class="resume-sheet__name resume-edit__input resume-edit__input--name"
+            :value="config.profile.name"
+            placeholder="姓名"
+            aria-label="姓名"
+            @input="update({ profile: { ...config.profile, name: ($event.target as HTMLInputElement).value } })"
+          />
+
+          <p v-if="config.contacts.some((contact) => contact.text.trim())" class="resume-sheet__contacts">
+            <template v-for="(contact, index) in config.contacts.filter((item) => item.text.trim())" :key="contact.id">
+              <span v-if="index" class="resume-sheet__dot" aria-hidden="true">·</span>
+              <span class="resume-sheet__contact">{{ contact.text }}</span>
+            </template>
+          </p>
+          <p v-else class="resume-edit__placeholder">在下方填写邮箱、电话等联系方式</p>
+
+          <!-- 联系方式的编辑区：悬停抬头才出现，纸面保持干净 -->
+          <ul class="resume-edit__contacts">
+            <li v-for="(contact, index) in config.contacts" :key="contact.id">
+              <select
+                class="resume-edit__kind"
+                :value="contact.kind"
+                aria-label="联系方式类型"
+                @change="patchContact(index, { kind: ($event.target as HTMLSelectElement).value as ResumeContactKind })"
+              >
+                <option v-for="item in CONTACT_KINDS" :key="item.kind" :value="item.kind">{{ item.label }}</option>
+              </select>
+              <input
+                class="resume-edit__input"
+                :value="contact.text"
+                placeholder="显示文本，如 me@example.com"
+                @input="patchContact(index, { text: ($event.target as HTMLInputElement).value })"
+              />
+              <input
+                class="resume-edit__input"
+                :value="contact.href ?? ''"
+                placeholder="链接地址（可留空）"
+                @input="patchContact(index, { href: ($event.target as HTMLInputElement).value })"
+              />
+              <button type="button" class="resume-edit__mini" title="删除" @click="removeContact(index)">×</button>
+            </li>
+          </ul>
+          <button v-if="config.contacts.length < 8" type="button" class="resume-edit__ghost" @click="addContact">＋ 联系方式</button>
+          <p v-if="photoError" class="resume-edit__error" role="alert">{{ photoError }}</p>
           <input ref="photoInput" type="file" accept="image/*" class="resume-edit__photo-input" @change="onPhotoChange" />
-        </div>
-      </div>
-      <p v-if="photoError" class="resume-edit__photo-error" role="alert">{{ photoError }}</p>
+        </header>
 
-      <!-- 联系方式：图标类型 + 显示文本 + 可点击地址 -->
-      <ul class="resume-edit__contacts">
-        <li v-for="(contact, index) in config.contacts" :key="contact.id">
-          <select
-            class="resume-edit__kind"
-            :value="contact.kind"
-            aria-label="联系方式类型"
-            @change="patchContact(index, { kind: ($event.target as HTMLSelectElement).value as ResumeContactKind })"
-          >
-            <option v-for="item in CONTACT_KINDS" :key="item.kind" :value="item.kind">{{ item.label }}</option>
-          </select>
-          <input
-            class="resume-edit__text"
-            :value="contact.text"
-            placeholder="显示文本，如 me@example.com"
-            @input="patchContact(index, { text: ($event.target as HTMLInputElement).value })"
-          />
-          <input
-            class="resume-edit__text"
-            :value="contact.href ?? ''"
-            placeholder="链接地址（可留空）"
-            @input="patchContact(index, { href: ($event.target as HTMLInputElement).value })"
-          />
-          <button type="button" class="resume-edit__icon-btn" title="删除" @click="removeContact(index)">×</button>
-        </li>
-      </ul>
-      <button v-if="config.contacts.length < 8" type="button" class="resume-edit__add" @click="addContact">＋ 联系方式</button>
-
-      <!-- 分区：标题 + 条目，顺序即文档顺序 -->
-      <section v-for="(section, sectionIndex) in config.sections" :key="section.id" class="resume-edit__section">
-        <div class="resume-edit__section-head">
-          <input
-            class="resume-edit__section-title"
-            :value="section.title"
-            placeholder="分区标题，如 Education"
-            @input="patchSection(sectionIndex, { title: ($event.target as HTMLInputElement).value })"
-          />
-          <button type="button" class="resume-edit__icon-btn" title="上移" :disabled="sectionIndex === 0" @click="moveSection(sectionIndex, -1)">↑</button>
-          <button type="button" class="resume-edit__icon-btn" title="下移" :disabled="sectionIndex === config.sections.length - 1" @click="moveSection(sectionIndex, 1)">↓</button>
-          <button type="button" class="resume-edit__icon-btn" title="删除分区" :disabled="config.sections.length <= 1" @click="removeSection(sectionIndex)">×</button>
-        </div>
-
-        <div v-for="(entry, itemIndex) in section.items" :key="entry.id" class="resume-edit__item">
-          <!-- item：机构 / 学位 / 专业 / 时间 -->
-          <template v-if="entry.type === 'item'">
-            <div class="resume-edit__row">
-              <input :value="entry.title" placeholder="机构 / 项目名" @input="patchItem(sectionIndex, itemIndex, { title: ($event.target as HTMLInputElement).value })" />
-              <input :value="entry.subtitle" placeholder="学位 / 角色" @input="patchItem(sectionIndex, itemIndex, { subtitle: ($event.target as HTMLInputElement).value })" />
+        <div class="resume-sheet__body">
+          <section v-for="(section, sectionIndex) in config.sections" :key="section.id" class="resume-sheet__section resume-edit__section">
+            <div class="resume-sheet__section-title resume-edit__section-head">
+              <input
+                class="resume-edit__input resume-edit__input--section"
+                :value="section.title"
+                placeholder="分区标题，如 教育经历"
+                aria-label="分区标题"
+                @input="patchSection(sectionIndex, { title: ($event.target as HTMLInputElement).value })"
+              />
+              <span class="resume-edit__tools">
+                <button type="button" class="resume-edit__mini" title="上移分区" :disabled="sectionIndex === 0" @click="moveSection(sectionIndex, -1)">↑</button>
+                <button type="button" class="resume-edit__mini" title="下移分区" :disabled="sectionIndex === config.sections.length - 1" @click="moveSection(sectionIndex, 1)">↓</button>
+                <button type="button" class="resume-edit__mini" title="删除分区" :disabled="config.sections.length <= 1" @click="removeSection(sectionIndex)">×</button>
+              </span>
             </div>
-            <div class="resume-edit__row">
-              <input :value="entry.detail" placeholder="专业 / 方向" @input="patchItem(sectionIndex, itemIndex, { detail: ($event.target as HTMLInputElement).value })" />
-              <input :value="entry.period" placeholder="时间，如 2024.09 -- 2027.07" @input="patchItem(sectionIndex, itemIndex, { period: ($event.target as HTMLInputElement).value })" />
+
+            <div
+              v-for="(entry, itemIndex) in section.items"
+              :key="entry.id"
+              class="resume-edit__entry"
+            >
+              <!-- 条目：机构/学位 与 专业/时间 两列 -->
+              <template v-if="entry.type === 'item'">
+                <p class="resume-sheet__line">
+                  <input
+                    class="resume-edit__input resume-edit__input--strong"
+                    :value="entry.title"
+                    placeholder="机构 / 项目名"
+                    @input="patchItem(sectionIndex, itemIndex, { title: ($event.target as HTMLInputElement).value })"
+                  />
+                  <input
+                    class="resume-edit__input resume-edit__input--right"
+                    :value="entry.subtitle"
+                    placeholder="学位 / 角色"
+                    @input="patchItem(sectionIndex, itemIndex, { subtitle: ($event.target as HTMLInputElement).value })"
+                  />
+                </p>
+                <p class="resume-sheet__line resume-sheet__line--sub">
+                  <input
+                    class="resume-edit__input"
+                    :value="entry.detail"
+                    placeholder="专业 / 方向"
+                    @input="patchItem(sectionIndex, itemIndex, { detail: ($event.target as HTMLInputElement).value })"
+                  />
+                  <input
+                    class="resume-edit__input resume-edit__input--right"
+                    :value="entry.period"
+                    placeholder="时间，如 2024.09 - 2027.07"
+                    @input="patchItem(sectionIndex, itemIndex, { period: ($event.target as HTMLInputElement).value })"
+                  />
+                </p>
+                <textarea
+                  v-if="showEntryText(entry.id, entry.text)"
+                  class="resume-sheet__text resume-edit__input resume-edit__textarea"
+                  rows="1"
+                  :value="entry.text"
+                  placeholder="补充说明（可留空）"
+                  @input="patchItem(sectionIndex, itemIndex, { text: ($event.target as HTMLTextAreaElement).value }); autoGrow($event)"
+                />
+              </template>
+
+              <!-- 要点：标签加粗 + 内容 -->
+              <p v-else-if="entry.type === 'desc'" class="resume-sheet__bullet">
+                <input
+                  class="resume-edit__input resume-edit__input--label"
+                  :value="entry.title"
+                  placeholder="标签"
+                  @input="patchItem(sectionIndex, itemIndex, { title: ($event.target as HTMLInputElement).value })"
+                />
+                <span class="resume-edit__colon" aria-hidden="true">：</span>
+                <textarea
+                  class="resume-edit__input resume-edit__textarea"
+                  rows="1"
+                  :value="entry.text"
+                  placeholder="内容"
+                  @input="patchItem(sectionIndex, itemIndex, { text: ($event.target as HTMLTextAreaElement).value }); autoGrow($event)"
+                />
+              </p>
+
+              <!-- 自由条目 -->
+              <p v-else class="resume-sheet__bullet">
+                <textarea
+                  class="resume-edit__input resume-edit__textarea"
+                  rows="1"
+                  :value="entry.text"
+                  placeholder="这一条的内容"
+                  @input="patchItem(sectionIndex, itemIndex, { text: ($event.target as HTMLTextAreaElement).value }); autoGrow($event)"
+                />
+              </p>
+
+              <!-- 条目操作：悬停浮出 -->
+              <span class="resume-edit__tools resume-edit__tools--entry">
+                <select
+                  class="resume-edit__type"
+                  :value="entry.type"
+                  aria-label="条目类型"
+                  @change="patchItem(sectionIndex, itemIndex, { type: ($event.target as HTMLSelectElement).value })"
+                >
+                  <option v-for="item in ITEM_TYPES" :key="item.value" :value="item.value">{{ item.label }}</option>
+                </select>
+                <button v-if="entry.type === 'item'" type="button" class="resume-edit__mini" title="补充说明" @click="toggleEntryText(sectionIndex, itemIndex)">
+                  {{ showEntryText(entry.id, entry.text) ? '－正文' : '＋正文' }}
+                </button>
+                <button type="button" class="resume-edit__mini" title="上移" :disabled="itemIndex === 0" @click="moveItem(sectionIndex, itemIndex, -1)">↑</button>
+                <button type="button" class="resume-edit__mini" title="下移" :disabled="itemIndex === section.items.length - 1" @click="moveItem(sectionIndex, itemIndex, 1)">↓</button>
+                <button type="button" class="resume-edit__mini" title="删除" @click="removeItem(sectionIndex, itemIndex)">×</button>
+              </span>
             </div>
-          </template>
 
-          <!-- desc：标签 + 内容 -->
-          <template v-else-if="entry.type === 'desc'">
-            <div class="resume-edit__row">
-              <input :value="entry.title" placeholder="标签，如 Programming Languages" @input="patchItem(sectionIndex, itemIndex, { title: ($event.target as HTMLInputElement).value })" />
+            <div class="resume-edit__add-row">
+              <button type="button" class="resume-edit__ghost" @click="addItem(sectionIndex, 'item')">＋ 条目</button>
+              <button type="button" class="resume-edit__ghost" @click="addItem(sectionIndex, 'desc')">＋ 要点</button>
+              <button type="button" class="resume-edit__ghost" @click="addItem(sectionIndex, 'bullet')">＋ 自由条目</button>
             </div>
-            <textarea :value="entry.text" rows="2" placeholder="内容" @input="patchItem(sectionIndex, itemIndex, { text: ($event.target as HTMLTextAreaElement).value })" />
-          </template>
+          </section>
 
-          <!-- 自由条目 -->
-          <template v-else>
-            <textarea :value="entry.text" rows="2" placeholder="这一条的内容" @input="patchItem(sectionIndex, itemIndex, { text: ($event.target as HTMLTextAreaElement).value })" />
-          </template>
-
-          <div class="resume-edit__item-actions">
-            <button type="button" class="resume-edit__icon-btn" title="上移" :disabled="itemIndex === 0" @click="moveItem(sectionIndex, itemIndex, -1)">↑</button>
-            <button type="button" class="resume-edit__icon-btn" title="下移" :disabled="itemIndex === section.items.length - 1" @click="moveItem(sectionIndex, itemIndex, 1)">↓</button>
-            <button type="button" class="resume-edit__icon-btn" title="删除" @click="removeItem(sectionIndex, itemIndex)">×</button>
-          </div>
+          <button type="button" class="resume-edit__ghost resume-edit__ghost--block" @click="addSection">＋ 新分区</button>
         </div>
-
-        <div class="resume-edit__add-row">
-          <button type="button" class="resume-edit__add" @click="addItem(sectionIndex, 'item')">＋ 条目（机构 / 学位 / 时间）</button>
-          <button type="button" class="resume-edit__add" @click="addItem(sectionIndex, 'desc')">＋ 要点（标签：内容）</button>
-          <button type="button" class="resume-edit__add" @click="addItem(sectionIndex, 'bullet')">＋ 自由条目</button>
-        </div>
-      </section>
-
-      <button type="button" class="resume-edit__add resume-edit__add--section" @click="addSection">＋ 新分区</button>
+      </article>
     </div>
   </div>
 </template>
 
 <style scoped>
-.resume-edit { display: flex; flex-direction: column; height: 100%; min-height: 0; background: var(--iwiki-bg, #f7f8fa); }
-.resume-edit__bar {
-  display: flex; align-items: center; gap: .75rem; flex-shrink: 0;
-  padding: .5rem .9rem; background: var(--iwiki-card, #fff);
-  border-bottom: 1px solid var(--iwiki-border-subtle, #e5e7eb);
-}
-.resume-edit__layout { display: inline-flex; align-items: center; gap: .35rem; font-size: .8rem; }
-.resume-edit__hint { color: var(--iwiki-muted-fg); font-size: .75rem; }
-.resume-edit__export {
-  margin-left: auto; padding: .35rem .7rem;
-  border: 1px solid var(--iwiki-primary); border-radius: 5px;
-  background: var(--iwiki-primary); color: #fff; font: inherit; font-size: .78rem; cursor: pointer;
-}
-.resume-edit__body {
-  flex: 1; min-height: 0; overflow: auto;
-  width: 100%; max-width: 720px; margin: 0 auto;
-  padding: 1.25rem 1.5rem 3rem;
-  background: #fff;
-}
-.resume-edit__body input, .resume-edit__body textarea, .resume-edit__kind {
-  width: 100%; box-sizing: border-box; padding: .4rem .5rem;
-  border: 1px solid transparent; border-radius: 4px;
-  background: transparent; color: inherit; font: inherit; font-size: .82rem;
-}
-.resume-edit__body input:hover, .resume-edit__body textarea:hover { border-color: var(--iwiki-border-subtle, #e5e7eb); }
-.resume-edit__body input:focus, .resume-edit__body textarea:focus {
-  outline: none; border-color: var(--iwiki-primary); background: #fff;
-}
-.resume-edit__body textarea { resize: vertical; line-height: 1.5; }
+.resume-edit { height: 100%; min-height: 0; background: var(--iwiki-bg, #eef1f6); }
+.resume-edit__scroll { height: 100%; overflow: auto; padding: 1.5rem 1rem 3rem; }
+.resume-edit__sheet { box-shadow: 0 10px 30px rgb(15 23 42 / 10%); }
 
-.resume-edit__head { position: relative; display: flex; align-items: flex-start; gap: 1rem; margin-bottom: .5rem; }
-.resume-edit__name { flex: 1; font-size: 1.6rem !important; font-weight: 700 !important; text-align: center; padding-top: 1rem !important; }
-.resume-edit__photo { flex: 0 0 6rem; display: flex; flex-direction: column; align-items: center; gap: .3rem; }
-.resume-edit__photo img { width: 5rem; height: 6.5rem; object-fit: cover; border: 1px solid var(--iwiki-border-subtle, #e5e7eb); border-radius: 3px; }
-.resume-edit__photo-empty {
-  width: 5rem; height: 6.5rem; display: grid; place-items: center;
-  border: 1px dashed var(--iwiki-border-subtle, #d7dbe2); border-radius: 3px;
-  color: var(--iwiki-muted-fg); font-size: .75rem;
+/* 输入框在纸上是「隐形」的：只有悬停/聚焦时才显出可编辑的边界 */
+.resume-edit__input {
+  box-sizing: border-box;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  line-height: inherit;
+  padding: 0 2px;
 }
-.resume-edit__photo-actions { display: flex; gap: .25rem; }
-.resume-edit__photo-actions button {
-  padding: .15rem .45rem; border: 1px solid var(--iwiki-border-subtle, #e5e7eb); border-radius: 4px;
-  background: #fff; color: var(--iwiki-muted-fg); font: inherit; font-size: .7rem; cursor: pointer;
+.resume-edit__input::placeholder { color: #b6bec9; }
+.resume-edit__input:hover { border-color: #dfe4ec; }
+.resume-edit__input:focus { outline: none; border-color: var(--iwiki-primary, #2563eb); background: #fff; }
+.resume-edit__textarea { display: block; width: 100%; resize: none; overflow: hidden; }
+
+.resume-edit__head .resume-edit__input--name {
+  display: block; width: 100%; text-align: center; padding: 0 4px;
 }
-.resume-edit__photo-actions button:hover:not(:disabled) { border-color: var(--iwiki-primary); color: var(--iwiki-primary); }
+.resume-edit__placeholder { margin: 0; color: #b6bec9; font-size: 11.5px; }
+
+/* 照片 */
+.resume-edit__photo {
+  position: absolute; right: 0; top: 0; width: 98px; height: 128px;
+}
+.resume-edit__photo img { width: 100%; height: 100%; object-fit: cover; }
+.resume-edit__photo--empty {
+  display: grid; place-items: center;
+  border: 1px dashed #cfd6e0; border-radius: 3px; background: #f8fafc;
+}
+.resume-edit__photo-add {
+  border: 0; background: transparent; color: var(--iwiki-muted-fg, #6b7280);
+  font: inherit; font-size: .75rem; cursor: pointer;
+}
+.resume-edit__photo-add:hover { color: var(--iwiki-primary, #2563eb); }
+.resume-edit__photo-tools {
+  position: absolute; left: 0; right: 0; bottom: 0;
+  display: flex; gap: 2px; justify-content: center;
+  padding: 3px; background: rgb(15 23 42 / 62%);
+  opacity: 0; transition: opacity .12s;
+}
+.resume-edit__photo:hover .resume-edit__photo-tools { opacity: 1; }
+.resume-edit__photo-tools button {
+  padding: 1px 5px; border: 0; border-radius: 3px; background: rgb(255 255 255 / 88%);
+  color: #111827; font: inherit; font-size: .68rem; cursor: pointer;
+}
 .resume-edit__photo-input { display: none; }
-.resume-edit__photo-error { margin: 0 0 .5rem; color: #b42318; font-size: .75rem; text-align: right; }
-.resume-edit__contacts { list-style: none; margin: 0 0 .4rem; padding: 0; }
-.resume-edit__contacts li { display: flex; align-items: center; gap: .35rem; }
-.resume-edit__kind { flex: 0 0 6.5rem; border-color: var(--iwiki-border-subtle, #e5e7eb); }
 
-.resume-edit__section { margin-top: 1.1rem; }
-.resume-edit__section-head { display: flex; align-items: center; gap: .3rem; border-bottom: 1px solid var(--iwiki-border-subtle, #e5e7eb); }
-.resume-edit__section-title { font-weight: 700 !important; font-size: .95rem !important; }
-.resume-edit__item { position: relative; padding: .35rem 0; }
-.resume-edit__row { display: flex; gap: .5rem; }
-.resume-edit__item-actions { display: flex; justify-content: flex-end; gap: .2rem; opacity: 0; transition: opacity .12s; }
-.resume-edit__item:hover .resume-edit__item-actions, .resume-edit__item:focus-within .resume-edit__item-actions { opacity: 1; }
-
-.resume-edit__icon-btn {
-  width: 1.5rem; height: 1.5rem; padding: 0; border: 1px solid transparent; border-radius: 4px;
-  background: transparent; color: var(--iwiki-muted-fg); font: inherit; font-size: .8rem; cursor: pointer;
+/* 联系方式：纸面只显示文字，编辑区悬停抬头才出现 */
+.resume-edit__contacts {
+  list-style: none; display: flex; flex-direction: column; gap: 2px;
+  max-width: 30rem; margin: 0 auto; padding: 6px 0 0;
+  opacity: 0; max-height: 0; overflow: hidden; transition: opacity .12s;
 }
-.resume-edit__icon-btn:hover:not(:disabled) { border-color: var(--iwiki-border-subtle, #e5e7eb); background: #fff; }
-.resume-edit__icon-btn:disabled { opacity: .3; cursor: not-allowed; }
-.resume-edit__add {
-  padding: .3rem .6rem; border: 1px dashed var(--iwiki-border-subtle, #d7dbe2); border-radius: 4px;
-  background: transparent; color: var(--iwiki-muted-fg); font: inherit; font-size: .75rem; cursor: pointer;
+.resume-edit__head:hover .resume-edit__contacts,
+.resume-edit__head:focus-within .resume-edit__contacts { opacity: 1; max-height: 22rem; }
+.resume-edit__contacts li { display: flex; align-items: center; gap: 4px; font-family: var(--iwiki-font, system-ui, sans-serif); font-size: .74rem; }
+.resume-edit__kind {
+  flex: 0 0 5rem; padding: 1px 2px; border: 1px solid #dfe4ec; border-radius: 3px;
+  background: #fff; color: inherit; font: inherit; font-size: .7rem;
 }
-.resume-edit__add:hover { border-color: var(--iwiki-primary); color: var(--iwiki-primary); }
-.resume-edit__add-row { display: flex; flex-wrap: wrap; gap: .35rem; margin-top: .3rem; }
-.resume-edit__add--section { display: block; width: 100%; margin-top: 1.2rem; }
+.resume-edit__mini {
+  min-width: 1.25rem; padding: 1px 4px; border: 1px solid transparent; border-radius: 3px;
+  background: transparent; color: var(--iwiki-muted-fg, #6b7280); font: inherit; font-size: .7rem; cursor: pointer;
+}
+.resume-edit__mini:hover:not(:disabled) { border-color: #dfe4ec; background: #fff; color: var(--iwiki-primary, #2563eb); }
+.resume-edit__mini:disabled { opacity: .3; cursor: not-allowed; }
+.resume-edit__ghost {
+  padding: 2px 8px; border: 1px dashed #cfd6e0; border-radius: 4px;
+  background: transparent; color: var(--iwiki-muted-fg, #6b7280);
+  font: inherit; font-family: var(--iwiki-font, system-ui, sans-serif); font-size: .7rem; cursor: pointer;
+}
+.resume-edit__ghost:hover { border-color: var(--iwiki-primary, #2563eb); color: var(--iwiki-primary, #2563eb); }
+.resume-edit__ghost--block { display: block; width: 100%; margin-top: 4px; }
+.resume-edit__add-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 2px; opacity: 0; transition: opacity .12s; }
+.resume-edit__section:hover .resume-edit__add-row,
+.resume-edit__section:focus-within .resume-edit__add-row { opacity: 1; }
+.resume-edit__error { margin: 6px 0 0; color: #b42318; font-size: .75rem; }
 
-@media screen { .resume-edit__body { box-shadow: 0 1px 3px rgb(15 23 42 / 6%); } }
-@media print {
-  .resume-edit__bar, .resume-edit__icon-btn, .resume-edit__add, .resume-edit__add-row { display: none !important; }
-  .resume-edit__body { max-width: none; padding: 0; box-shadow: none; }
+/* 分区标题与条目：纸面保持排版样式，操作按钮悬停浮出 */
+.resume-edit__section-head { display: flex; align-items: center; gap: 6px; }
+.resume-edit__input--section { flex: 1; min-width: 0; font-weight: 700; font-size: inherit; }
+.resume-edit__entry { position: relative; }
+.resume-edit__entry p { display: flex; align-items: baseline; gap: 6px; }
+.resume-edit__entry p.resume-sheet__bullet { display: flex; align-items: flex-start; }
+/* 弹性输入框要显式给 flex：input 默认约 20 字符宽，长内容会被悄悄截断 */
+.resume-edit__entry p .resume-edit__input { flex: 1 1 auto; min-width: 0; }
+.resume-edit__input--strong { font-weight: 700; }
+.resume-edit__entry p .resume-edit__input--right { flex: 0 0 auto; width: 12rem; text-align: right; }
+.resume-edit__entry p .resume-edit__input--label { flex: 0 0 auto; width: auto; max-width: 11rem; font-weight: 700; color: #0f172a; }
+.resume-edit__colon { color: #0f172a; }
+.resume-edit__entry .resume-edit__textarea { flex: 1; min-width: 0; }
+
+.resume-edit__tools {
+  display: inline-flex; align-items: center; gap: 2px;
+  opacity: 0; transition: opacity .12s;
+}
+.resume-edit__section-head .resume-edit__tools { flex: 0 0 auto; }
+.resume-edit__section-head:hover .resume-edit__tools,
+.resume-edit__section-head:focus-within .resume-edit__tools { opacity: 1; }
+.resume-edit__tools--entry {
+  position: absolute; right: 0; top: -1.35rem; z-index: 2;
+  padding: 1px 3px; border: 1px solid #e2e8f0; border-radius: 5px;
+  background: #fff; box-shadow: 0 3px 10px rgb(15 23 42 / 10%);
+}
+.resume-edit__entry:hover .resume-edit__tools--entry,
+.resume-edit__entry:focus-within .resume-edit__tools--entry { opacity: 1; }
+.resume-edit__type {
+  padding: 1px 2px; border: 1px solid #dfe4ec; border-radius: 3px;
+  background: #fff; color: inherit; font: inherit; font-size: .7rem;
 }
 </style>

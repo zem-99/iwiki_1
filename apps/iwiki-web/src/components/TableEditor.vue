@@ -115,6 +115,8 @@ onBeforeUnmount(() => viewportObserver?.disconnect());
 const filterValues = ref<Record<number, string[]>>({});
 const filterOpenColumn = ref<number | null>(null);
 const filterDraft = ref<string[]>([]);
+/** 面板横向位置（跟随被点击的列表头） */
+const filterLeft = ref(0);
 
 const filteredColumns = computed(() =>
   Object.entries(filterValues.value)
@@ -143,11 +145,14 @@ function distinctValues(column: number): string[] {
   return [...seen].sort((a, b) => a.localeCompare(b, 'zh-CN', { numeric: true }));
 }
 
-function openFilter(column: number) {
+function openFilter(column: number, event?: MouseEvent) {
   selectedColumn.value = column;
   filterOpenColumn.value = column;
   const current = filterValues.value[column];
   filterDraft.value = current ? [...current] : distinctValues(column);
+  // 面板贴在被点的那一列表头下面，而不是永远钉在左上角
+  const head = (event?.currentTarget as HTMLElement | undefined)?.closest('th');
+  filterLeft.value = Math.max(0, head?.offsetLeft ?? 0);
 }
 
 function applyFilter() {
@@ -216,9 +221,12 @@ function deleteColumn() {
   if (!window.confirm(`删除第 ${selectedColumn.value + 1} 列及其全部数据？`)) return;
   if (mutate((rows) => rows.forEach((row) => row.splice(selectedColumn.value, 1)))) selectedColumn.value = 0;
 }
-function sort(descending: boolean) {
-  mutate((rows) => rows.splice(0, rows.length, ...sortTableRows(rows, selectedColumn.value, descending)));
+/** 排序入口只在列筛选面板里（和表格软件一样），点完即按该列重排并关闭面板 */
+function sort(column: number, descending: boolean) {
+  mutate((rows) => rows.splice(0, rows.length, ...sortTableRows(rows, column, descending)));
+  selectedColumn.value = column;
   selectedRow.value = 0;
+  filterOpenColumn.value = null;
 }
 function addSheet() {
   if (!config.value) return;
@@ -392,11 +400,8 @@ function paste(event: ClipboardEvent, row: number, column: number) {
 <template>
   <section class="table-editor" aria-label="表格编辑器">
     <template v-if="config && sheet">
-      <!-- 与表格软件一致的极简工具条：排序、删除，其余操作直接在网格里完成 -->
+      <!-- 极简工具条：只留删除；排序在列筛选面板里，其余操作直接在网格里完成 -->
       <div class="table-editor__bar" aria-label="表格操作">
-        <button type="button" @click="sort(false)">升序</button>
-        <button type="button" @click="sort(true)">降序</button>
-        <span class="table-editor__sep" aria-hidden="true" />
         <button type="button" :disabled="selectedRow === 0 || selectedRow >= dataRows" @click="deleteRow">删除行</button>
         <button type="button" :disabled="selectedColumn >= dataColumns" @click="deleteColumn">删除列</button>
         <span v-if="filteredColumns.length" class="table-editor__bar-note">
@@ -441,8 +446,8 @@ function paste(event: ClipboardEvent, row: number, column: number) {
                   :class="{ 'table-editor__filter-btn--on': filteredColumns.includes(columnIndex) }"
                   :aria-expanded="filterOpenColumn === columnIndex"
                   :aria-label="`筛选 ${columnLabel(columnIndex)} 列`"
-                  title="按本列内容筛选"
-                  @click.stop="openFilter(columnIndex)"
+                  title="按本列内容筛选、排序"
+                  @click.stop="openFilter(columnIndex, $event)"
                 >▾</button>
                 <span
                   class="table-editor__col-grip"
@@ -506,8 +511,18 @@ function paste(event: ClipboardEvent, row: number, column: number) {
         </table>
 
         <!-- 列筛选面板：勾选要显示的取值 -->
-        <div v-if="filterOpenColumn !== null" class="table-editor__filter" role="dialog" aria-label="筛选">
+        <div
+          v-if="filterOpenColumn !== null"
+          class="table-editor__filter"
+          role="dialog"
+          aria-label="筛选"
+          :style="{ left: `${filterLeft}px` }"
+        >
           <p class="table-editor__filter-title">{{ columnLabel(filterOpenColumn) }} 列筛选</p>
+          <div class="table-editor__filter-sort">
+            <button type="button" @click="sort(filterOpenColumn, false)">↑ 升序</button>
+            <button type="button" @click="sort(filterOpenColumn, true)">↓ 降序</button>
+          </div>
           <div class="table-editor__filter-list">
             <label v-for="value in distinctValues(filterOpenColumn)" :key="value" class="table-editor__filter-item">
               <input
@@ -649,6 +664,9 @@ function paste(event: ClipboardEvent, row: number, column: number) {
   left: 3rem; top: 2rem;
 }
 .table-editor__filter-title { margin: 0 0 .4rem; font-size: .75rem; color: var(--iwiki-muted-fg); }
+/* 排序放在筛选面板里，和表格软件的「筛选 → 排序」一致 */
+.table-editor__filter-sort { display: flex; gap: .3rem; padding-bottom: .45rem; margin-bottom: .4rem; border-bottom: 1px solid var(--iwiki-border-subtle, #e5e7eb); }
+.table-editor__filter-sort button { flex: 1; }
 .table-editor__filter-list { max-height: 12rem; overflow: auto; }
 .table-editor__filter-item { display: flex; align-items: center; gap: .4rem; padding: .15rem .2rem; font-size: .8rem; }
 .table-editor__filter-item span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

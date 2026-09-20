@@ -68,6 +68,20 @@ const {
   setLocalCursor
 } = usePageEditor();
 
+/** 简历：直接导出排版好的 A4 矢量 PDF（与阅读端的导出是同一个入口） */
+const resumePdfBusy = ref(false);
+async function exportResume() {
+  resumePdfBusy.value = true;
+  try {
+    const { exportResumePdf } = await import('@/services/resume-pdf');
+    await exportResumePdf(pageConfig.value, title.value || '简历');
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : 'PDF 导出失败，请重试');
+  } finally {
+    resumePdfBusy.value = false;
+  }
+}
+
 /** Markdown 分栏编辑器实例：用于把远端光标定位到源码 textarea */
 const splitEditorRef = ref<{ getTextarea?: () => HTMLTextAreaElement | null } | null>(null);
 
@@ -284,6 +298,9 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <details class="doc-edit__more">
           <summary>⋯ 更多</summary>
           <div class="doc-edit__more-menu">
+            <button v-if="pageType === 'resume'" type="button" :disabled="resumePdfBusy" @click="exportResume">
+              {{ resumePdfBusy ? '正在生成 PDF…' : '导出 A4 PDF' }}
+            </button>
             <button v-if="isDraftNew" type="button" @click="onDiscardNewDraft">删除草稿</button>
             <button v-else-if="!isNew" type="button" class="doc-edit__more-danger" :disabled="deleting" @click="deletePage">
               {{ deleting ? '删除中…' : '删除文档' }}
@@ -333,7 +350,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
             placeholder="开始输入，或粘贴 Markdown…"
           />
           <CanvasEditor v-else-if="pageType === 'canvas'" v-model="pageConfig" />
-          <DiagramEditor v-else-if="pageType === 'diagram'" v-model="pageConfig" />
+          <DiagramEditor v-else-if="pageType === 'diagram'" v-model="pageConfig" v-model:content="content" />
           <TableEditor v-else-if="pageType === 'table'" v-model="pageConfig" v-model:content="content" />
           <SlidesEditor v-else-if="pageType === 'slides'" v-model="pageConfig" v-model:content="content" />
           <ResumeEditor v-else-if="pageType === 'resume'" v-model="pageConfig" />

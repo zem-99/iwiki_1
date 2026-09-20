@@ -30,6 +30,7 @@ import ResumeViewer from '@/components/ResumeViewer.vue';
 import { SlDocViewer } from '@sse/ui';
 import PageTypeBadge from '@/components/PageTypeBadge.vue';
 import PageExportMenu from '@/components/PageExportMenu.vue';
+import { useDiagramGrid } from '@/composables/wiki/useDiagramGrid';
 import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
 
 const {
@@ -209,6 +210,9 @@ async function onToggleFavorite() {
     window.alert(e instanceof Error ? e.message : '操作失败');
   }
 }
+
+/** 流程图：网格显示开关（放在操作栏里，和分享/收藏/导出一行） */
+const { showGrid: showDiagramGrid, toggleGrid: toggleDiagramGrid } = useDiagramGrid();
 
 /** 分享：复制文档链接。编辑者可分享；剪贴板不可用时降级提示 */
 const shareCopied = ref(false);
@@ -499,6 +503,11 @@ const CHILD_INDEX_HEADING = '子文档';
  * 以 DOM 为准可以保证「目录里有的，正文里一定点得到」，并且自动跟随渲染器的 id 规则。
  */
 const tocItems = ref<{ level: number; text: string; id: string }[]>([]);
+/** 是否显示大纲：只有富文档/Markdown 且确实有标题时才占那一列 */
+const hasToc = computed(() => {
+  const type = page.value?.pageType ?? 'doc';
+  return tocItems.value.length > 0 && (type === 'doc' || type === 'md');
+});
 let tocRaf = 0;
 
 function collectToc() {
@@ -568,6 +577,19 @@ const pageTypeLabel = computed(() => {
   const type = page.value?.pageType ?? 'doc';
   return PAGE_TYPE_OPTIONS.find((option) => option.type === type)?.label ?? '富文档';
 });
+/**
+ * 简历导出成排版好的矢量 PDF（不是浏览器打印）；
+ * 其他类型保持原来的打印式导出，pdfExporter 为空即走默认。
+ */
+const pdfExporter = computed(() => {
+  if ((page.value?.pageType ?? '') !== 'resume') return undefined;
+  // 按需加载排版库：pdf-lib + fontkit 有 1MB 左右，不该跟着每个页面一起进首屏
+  return async () => {
+    const { exportResumePdf } = await import('@/services/resume-pdf');
+    await exportResumePdf(page.value?.pageConfig, page.value?.title ?? '简历');
+  };
+});
+
 /** 结构化页面的纯文本导出：取阅读区可见文本，避免导出空文件 */
 const plainTextExport = computed(() => {
   const body = docBodyRef.value?.innerText ?? '';
@@ -909,18 +931,34 @@ function formatReadTime(readAt: string): string {
             >
               {{ pagePinned ? '取消置顶' : '置顶' }}
             </button>
+            <button
+              v-if="page.pageType === 'diagram'"
+              type="button"
+              class="doc-article__fav-btn"
+              :class="{ 'doc-article__fav-btn--on': showDiagramGrid }"
+              :aria-pressed="showDiagramGrid"
+              :title="showDiagramGrid ? '隐藏画布背景网格' : '显示画布背景网格'"
+              @click="toggleDiagramGrid"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <path d="M4 4h16v16H4z" />
+                <path d="M4 10h16M4 16h16M10 4v16M16 4v16" />
+              </svg>
+              {{ showDiagramGrid ? '隐藏网格' : '显示网格' }}
+            </button>
             <!-- 导出：Markdown 源文件 / A4 PDF（结构化成文类型导出纯文本投影） -->
             <PageExportMenu
               :title="page.title"
               :markdown="isMarkdownPage ? page.content : undefined"
               :plain-text="plainTextExport"
               :page-type-label="pageTypeLabel"
+              :pdf-exporter="pdfExporter"
             />
           </div>
         </header>
 
-        <div class="doc-article__body-wrap">
-          <nav v-if="tocItems.length && (!page.pageType || ['doc', 'md'].includes(page.pageType))" class="doc-article__toc" aria-label="文档大纲">
+        <div class="doc-article__body-wrap" :class="{ 'doc-article__body-wrap--single': !hasToc }">
+          <nav v-if="hasToc" class="doc-article__toc" aria-label="文档大纲">
             <button
               type="button"
               class="doc-article__toc-head"
@@ -1355,7 +1393,10 @@ function formatReadTime(readAt: string): string {
 }
 .doc-article__type-placeholder strong { color: var(--iwiki-fg); }
 .doc-article__type-placeholder p { margin: 0; font-size: .8125rem; }
+/* 大纲是有两列的栅格。没有大纲时（结构化类型、或没有标题的文档）必须收成单列，
+   否则正文只占左半边，画布 / 简历 / 表格这类宽内容会被挤到溢出。 */
 .doc-article__body-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 12rem; gap: 2rem; align-items: start; }
+.doc-article__body-wrap--single { grid-template-columns: minmax(0, 1fr); }
 .doc-article__toc { position: sticky; top: 1rem; order: 2; align-self: start; max-height: calc(100vh - 2rem); overflow: auto; padding: .35rem 0; border-left: 1px solid var(--iwiki-border-subtle); }
 .doc-article__toc-head {
   display: flex; align-items: center; justify-content: space-between; gap: .5rem;

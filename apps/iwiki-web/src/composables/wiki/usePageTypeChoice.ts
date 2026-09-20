@@ -31,18 +31,25 @@ const MENU_WIDTH = 214;
 const MENU_HEIGHT = 300;
 
 export function usePageTypeChoice() {
-  function choose(isPersonal: boolean): Promise<PageCreateChoice | null> {
+  /**
+   * 打开类型选择菜单。
+   * anchor 由调用方显式传入（例如侧栏的 + 按钮、右键时的那一行）；
+   * 没有则退回当前焦点元素，再退回最近一次按下指针的位置。
+   * 不能只看 document.activeElement：右键菜单里的项点完就被销毁了，
+   * 拿它的位置会把菜单锚到一个已经不存在的地方。
+   */
+  function choose(isPersonal: boolean, anchor?: HTMLElement | null): Promise<PageCreateChoice | null> {
     resolver?.(null);
     personal.value = isPersonal;
     trackPointer();
 
-    const anchor = document.activeElement instanceof HTMLElement
+    const explicit = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null;
+    const focused = document.activeElement instanceof HTMLElement && document.activeElement.isConnected
       ? document.activeElement.getBoundingClientRect()
       : null;
-    // 优先贴着触发按钮下方；没有可用的焦点元素时用最近一次点击位置
-    const anchorRect = anchor && anchor.width > 0 ? anchor : null;
+    const anchorRect = explicit && explicit.width > 0 ? explicit : focused && focused.width > 0 ? focused : null;
     const baseLeft = anchorRect ? anchorRect.left : lastPointer.x;
-    const baseTop = anchorRect ? anchorRect.bottom + 4 : lastPointer.y + 4;
+    const baseTop = anchorRect ? anchorRect.bottom + 6 : lastPointer.y + 4;
 
     position.value = {
       top: Math.min(Math.max(8, baseTop), Math.max(8, window.innerHeight - MENU_HEIGHT)),
