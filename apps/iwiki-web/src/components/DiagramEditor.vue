@@ -196,8 +196,16 @@ const selectedNode = computed(() => (selectedNodes.value.length === 1 ? nodeMap.
  * 否则鼠标一移开圆点就消失，没法从选中的节点拉线。
  */
 const portNode = computed(() => {
+  const state = interaction.value;
+  // 正在拉线：显示起点节点的连接点，让人看清这条线是从哪儿出去的
+  if (state?.kind === 'connect') return nodeMap.value.get(state.from.node) ?? null;
   const id = hoverNode.value ?? (selectedNodes.value.length === 1 ? selectedNodes.value[0] : null);
   return id ? nodeMap.value.get(id) ?? null : null;
+});
+/** 拉线时高亮出发的那一边 */
+const connectSourceSide = computed(() => {
+  const state = interaction.value;
+  return state?.kind === 'connect' ? state.from.side : null;
 });
 
 /** 选中的那条连线：用来画可拖动的端点与中点把手 */
@@ -261,6 +269,8 @@ const SIDE_DIR: Record<DiagramSide, { x: number; y: number }> = {
 };
 /** 连接点相对节点边框外移的距离（屏幕像素） */
 const portOffset = computed(() => 14 / zoom.value);
+/** 悬停判定的额外余量：指针靠近节点（不必压在上面）就把四个连接点亮出来 */
+const hoverMargin = computed(() => 28 / zoom.value);
 
 function portsOf(node: DiagramNode) {
   return (['top', 'right', 'bottom', 'left'] as DiagramSide[]).map((side) => {
@@ -286,6 +296,24 @@ function hitNode(point: { x: number; y: number }): DiagramNode | null {
     if (pointInNode(point, node)) return node;
   }
   return null;
+}
+
+/** 指针到节点矩形的距离（在节点内为 0）：用于「靠近就算悬停」的判定 */
+function distanceToNode(point: { x: number; y: number }, node: DiagramNode): number {
+  const dx = Math.max(node.x - point.x, 0, point.x - (node.x + node.width));
+  const dy = Math.max(node.y - point.y, 0, point.y - (node.y + node.height));
+  return Math.hypot(dx, dy);
+}
+
+/** 附近的节点（外扩一圈内最近的那个）：指针不用压在节点上也能亮出连接点 */
+function nearestNodeWithin(point: { x: number; y: number }, margin: number): DiagramNode | null {
+  let best: DiagramNode | null = null;
+  let bestDistance = margin;
+  for (const node of config.value.nodes) {
+    const distance = distanceToNode(point, node);
+    if (distance < bestDistance) { bestDistance = distance; best = node; }
+  }
+  return best;
 }
 
 function hitEdge(point: { x: number; y: number }): DiagramEdge | null {
@@ -439,12 +467,14 @@ function onPointerMove(event: PointerEvent) {
       hoverNode.value = node.id;
       return;
     }
-    // 连接点画在节点外面，指针从节点移到圆点会经过一条空隙。
-    // 这段空隙里如果按节点做命中判定就会丢失悬停 → 圆点瞬间消失、根本连不上线。
-    // 因此悬停判定放宽到「节点向外扩一圈」的范围。
+    // 连接点画在节点外面，指针从节点移到圆点会经过一条空隙；
+    // 而且用户希望「靠近节点」就能看见四个圆点，不必压在节点上。
+    // 因此统一按「节点向外扩一圈」判定：先看刚刚悬停的那个，再就近找一个。
+    const margin = portOffset.value + PORT_SIZE.value + hoverMargin.value;
     const current = hoverNode.value ? nodeMap.value.get(hoverNode.value) : null;
-    if (current && pointInNode(point, current, portOffset.value + PORT_SIZE.value)) return;
-    hoverNode.value = null;
+    if (current && pointInNode(point, current, margin)) return;
+    const near = nearestNodeWithin(point, margin);
+    hoverNode.value = near?.id ?? null;
     return;
   }
   const state = interaction.value;
@@ -1279,7 +1309,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
               />
             </template>
 
-            <template v-if="portNode && !interaction">
+            <template v-if="portNode && (!interaction || interaction.kind === 'connect')">
               <!-- 每个连接点两层：外层是更大的透明命中区（好按住），内层是小圆点 -->
               <g v-for="port in portsOf(portNode)" :key="port.side">
                 <circle
@@ -1292,6 +1322,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
                 </circle>
                 <circle
                   class="diagram-editor__port"
+                  :class="{ 'diagram-editor__port--active': connectSourceSide === port.side }"
                   :cx="port.x" :cy="port.y" :r="PORT_SIZE / 2"
                   :stroke-width="1.2 / zoom"
                 />
@@ -1607,6 +1638,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 .diagram-editor__port-hit { fill: transparent; cursor: crosshair; }
 .diagram-editor__port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); pointer-events: none; }
 .diagram-editor__port-hit:hover + .diagram-editor__port { fill: var(--iwiki-primary-soft, #e6ecff); r: 6px; }
+.diagram-editor__port--active { fill: var(--iwiki-primary, #2563eb) !important; r: 6px; }
 .diagram-editor__pending { fill: none; stroke: var(--iwiki-primary, #2563eb); }
 .diagram-editor__marquee { fill: rgb(37 99 235 / 8%); stroke: var(--iwiki-primary, #2563eb); }
 
