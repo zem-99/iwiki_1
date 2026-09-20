@@ -856,3 +856,54 @@
   `ssemarket.cn/iwiki/` 与 `iwiki.ssemarket.cn/` 均返回 200）；
 - 测试环境同版本；
 - 正式环境前端产物已核对：`反转箭头方向`、`resume-sheet__head--photo` 等今日改动都在。
+
+## 三十三、第二十七轮：简历抬头绕开照片 + 联系方式用 Font Awesome 图标（已上 master 并部署正式环境）
+
+验收反馈："还是遮挡了啊，想个办法解决。然后支持自动把 `/root/SSE_Market/iWiki/img` 放进去，类似 [Typst 模板]"
+
+### 1. 联系方式被照片压住（上一轮没修干净）
+
+上一轮只解决了"照片压到第一条分区横线"，但**姓名和联系方式仍然按整页内容宽度居中**，
+右半部分正好落在照片底下——实测线上那份简历里 `1838182314` 直接被照片盖掉一截。
+
+**修法**：有照片时抬头整块留出「照片宽度 + 间距」的安全区，姓名与联系方式在这个安全区里居中：
+
+- 纸面（阅读端 / 编辑端共用）：`.resume-sheet__head--photo` 加 `padding-right: 114px`
+  （= 照片 98px + 间距 16px），窄屏下随照片缩到 88px；照片本身是绝对定位贴内边距外沿，不受影响；
+- PDF：抬头按 `内容宽度 - (照片 74pt + 间距 12pt)` 居中与换行，屏幕与 PDF 用同一套预留量。
+
+### 2. 联系方式图标换成 Font Awesome（含领英、微信）
+
+按验收要求，把 `/root/SSE_Market/iWiki/img/` 里那几个图标放进简历：
+
+- 新增 `assets/resume-icons.ts`：保存**原始 viewBox + 单条 path**，网页与 PDF 共用一份数据
+  （Font Awesome Free 6.4.2，图标 CC BY 4.0、来源 <https://fontawesome.com>，版权归 Fonticons, Inc.）；
+- 新增 `components/ResumeContactIcon.vue`：阅读端与编辑端共用，按图标自己的 viewBox 渲染；
+- 联系方式类型补上**领英**、**微信**（`CONTACT_KINDS` 自动带到编辑器的类型下拉里）；
+  "其他链接"用自绘的线性图标（FA 那套里没有通用链接图标），PDF 里以描边方式绘制；
+- PDF 导出用 `page.drawSvgPath` 把图标画在每条联系方式前面，图标高度 0.78em、与文字中缝对齐。
+
+### 3. 顺带修掉的一个小毛病：分隔点
+
+原来各条联系方式之间是「·」分隔。flex 换行时**分隔点会留在上一行行尾**（右边挂一个孤零零的点），
+而 PDF 的换行是排版引擎算的、没法让点跟着走，屏幕和 PDF 会长得不一样。
+改成只用间距（14px / 10.5pt）分隔，两边一致，也不会再出现孤立的分隔点。
+
+### 实测
+
+- 线上那份简历（谭鑫，3 条联系方式 + 照片）：照片区 x 635–733px，**联系方式最右 619px，留出 16px 空档，重合 0px**；
+  编辑端同样（姓名框 61–619px），悬停联系方式工具条右边界 550px，也不会被照片压住；
+- 在**真实浏览器里**点了「导出 → 导出 PDF（A4）」拿到交付的 PDF（424,609 字节，`application/pdf`）：
+  文字层为 `谭鑫 / 3238499590@qq.com  https://myblog.xindon.top/  1838182314`，
+  三枚图标（信封 / 链接 / 电话）都正常绘制，联系方式整行都在照片左侧；截图 `fix2-resume-reader.png`、`fix2-resume-editor.png`；
+- 本地另用同一份排版代码跑了两份对照 PDF（有照片 / 无照片）+ 7 条联系方式：
+  有照片时联系方式排两行且都避开照片，无照片时姓名仍按整页居中，6 枚图标齐全。
+
+### 部署
+
+- master 提交 `6eeaa85`，release `20260920-151112-6eeaa85`；
+- 测试站 <https://test.iwiki.ssemarket.cn> 已部署并完成上面的验收；
+- 正式站 <https://iwiki.ssemarket.cn>（入口 <https://ssemarket.cn/iwiki/>）已部署：部署前自动备份数据库
+  （181.4M，`backups/20260920-151455-prod-predeploy`），正式 API 健康检查通过、两个入口均 HTTP 200；
+- 正式环境产物已核对：`resume-contact-icon`、`resume-sheet__head--photo{min-height:128px;padding-right:114px}`、
+  Font Awesome 图标路径、`fonts/resume-cjk.ttf`（5.2MB，200）都在。
