@@ -121,6 +121,24 @@ function convertLegacy() {
 /* ---------- 画布尺寸 / 缩放 ---------- */
 const zoom = ref(1);
 const snap = ref(true);
+/** 背景网格显示开关（与阅读端共用同一个偏好） */
+const GRID_KEY = 'iwiki-diagram-grid';
+const showGrid = ref(readGridPref());
+function readGridPref(): boolean {
+  try {
+    return window.localStorage.getItem(GRID_KEY) !== 'off';
+  } catch {
+    return true;
+  }
+}
+function toggleGrid() {
+  showGrid.value = !showGrid.value;
+  try {
+    window.localStorage.setItem(GRID_KEY, showGrid.value ? 'on' : 'off');
+  } catch {
+    /* 忽略 */
+  }
+}
 const stageRef = ref<HTMLElement | null>(null);
 const editorRef = ref<HTMLElement | null>(null);
 /**
@@ -1142,6 +1160,10 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
           <input v-model="snap" type="checkbox" />
           网格吸附
         </label>
+        <label class="diagram-editor__check">
+          <input :checked="showGrid" type="checkbox" @change="toggleGrid" />
+          显示网格
+        </label>
         <span class="diagram-editor__sep" aria-hidden="true" />
         <button type="button" title="缩小" @click="setZoom(zoom / 1.15)">－</button>
         <span class="diagram-editor__zoom">{{ Math.round(zoom * 100) }}%</span>
@@ -1176,7 +1198,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
             :config="config"
             :selected-nodes="selectedNodes"
             :selected-edges="selectedEdges"
-            grid
+            :grid="showGrid"
           />
 
           <!-- 交互层：手柄、连接点、框选、待落连线 -->
