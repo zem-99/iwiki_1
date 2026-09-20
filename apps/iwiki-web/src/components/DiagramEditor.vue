@@ -575,9 +575,10 @@ function onPointerUp(event: PointerEvent) {
     return;
   }
   if (state.kind === 'connect') {
-    const target = hitNode(point);
+    // 判定范围包含节点外的一圈：这样把线拖到目标的圆点（在节点外 14px）上松手也能连上
+    const target = connectTarget(point);
     if (!target) {
-      setNotice('warn', '连线要落在节点上：把圆点拖进目标节点里面再松手。');
+      setNotice('warn', '连线要落在节点上：把线拖到目标节点（或它四边的圆点）上再松手。');
       return;
     }
     const fromId = state.from.node;
@@ -598,7 +599,7 @@ function onPointerUp(event: PointerEvent) {
     return;
   }
   if (state.kind === 'edge-end') {
-    const target = hitNode(point);
+    const target = connectTarget(point);
     const edge = config.value.edges.find((item) => item.id === state.edge);
     if (!target || !edge) {
       setNotice('warn', '连线端点要落在节点上：拖到目标节点里面再松手。');
@@ -1111,11 +1112,30 @@ const connectPreview = computed(() => {
     y2: state.cursor.y,
   };
 });
+/**
+ * 落点判定半径：节点外面这一圈也算「落在节点上」。
+ * 四个连接点就在节点外 14px，只在节点内部判定的话，瞄准端点松手会被判成没落上、连接被取消。
+ */
+const connectSnapMargin = computed(() => portOffset.value + PORT_SIZE.value + 12 / zoom.value);
+
+/** 光标下的目标节点：先看节点内部，再看外面一圈 */
+function connectTarget(point: { x: number; y: number }): DiagramNode | null {
+  return hitNode(point) ?? nearestNodeWithin(point, connectSnapMargin.value);
+}
+
 /** 拉线过程中光标下的目标节点：高亮它的边框并显示四个连接点，让人知道会连到哪 */
 const connectTargetNode = computed(() => {
   const state = interaction.value;
   if (state?.kind !== 'connect') return null;
-  return hitNode(state.cursor);
+  return connectTarget(state.cursor);
+});
+
+/** 会接在目标节点的哪一条边（拖动中实时高亮那一个端点，松手就接这里） */
+const connectTargetSide = computed<DiagramSide | null>(() => {
+  const state = interaction.value;
+  const node = connectTargetNode.value;
+  if (state?.kind !== 'connect' || !node) return null;
+  return nearestSide(node, state.cursor);
 });
 const connectTargetPorts = computed(() => {
   const node = connectTargetNode.value;
@@ -1395,6 +1415,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
                 v-for="port in connectTargetPorts"
                 :key="`tp-${port.side}`"
                 class="diagram-editor__connect-port"
+                :class="{ 'diagram-editor__port--active': connectTargetSide === port.side }"
                 :cx="port.x" :cy="port.y" :r="PORT_SIZE * 0.55"
                 :stroke-width="1.2 / zoom"
               />

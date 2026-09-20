@@ -333,11 +333,12 @@ export function edgeOffsetAxis(fromSide: DiagramSide, toSide: DiagramSide): 'x' 
 
 /** 离得最近的那条边：把连线端点拖到节点上时，用来决定吸附到哪一边 */
 export function nearestSide(node: DiagramNode, point: Point): DiagramSide {
+  const box = visualBounds(node);
   const distances: [DiagramSide, number][] = [
-    ['top', Math.abs(point.y - node.y)],
-    ['bottom', Math.abs(point.y - (node.y + node.height))],
-    ['left', Math.abs(point.x - node.x)],
-    ['right', Math.abs(point.x - (node.x + node.width))],
+    ['top', Math.abs(point.y - box.y)],
+    ['bottom', Math.abs(point.y - (box.y + box.height))],
+    ['left', Math.abs(point.x - box.x)],
+    ['right', Math.abs(point.x - (box.x + box.width))],
   ];
   return distances.sort((a, b) => a[1] - b[1])[0][0];
 }
