@@ -166,7 +166,10 @@ export function useWikiTreeContextMenu(options: {
       }
 
       if (wiki.canEditPage(page)) {
-        items.push({ id: 'create-sub-page', label: '新建子文档', dividerBefore: true });
+        // 只有富文档 / Markdown 能挂子文档（表格、PPT、流程图等是结构化内容，不做层级）
+        if (!page.pageType || page.pageType === 'doc' || page.pageType === 'md') {
+          items.push({ id: 'create-sub-page', label: '新建子文档', dividerBefore: true });
+        }
         items.push({ id: 'rename-page', label: '重命名', dividerBefore: true });
       }
 
@@ -337,6 +340,12 @@ export function useWikiTreeContextMenu(options: {
     }
 
     if (id === 'create-sub-page' && t.spaceId && t.pageId) {
+      const parent = wiki.getPage(t.pageId);
+      if (parent?.pageType && parent.pageType !== 'doc' && parent.pageType !== 'md') {
+        window.alert('只有富文档和 Markdown 文档才能包含子文档。');
+        closeMenu();
+        return;
+      }
       closeMenu();
       await startNewDocument(t.spaceId, t.pageId, 'rich', { anchor: anchorEl.value });
       return;

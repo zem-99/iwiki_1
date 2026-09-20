@@ -282,7 +282,9 @@ function toPageNode(
   }
 ): BranchNode {
   const loadedChildren = wiki.getChildPages(spaceId, p.id);
-  const hasChildren = p.hasChildren ?? loadedChildren.length > 0;
+  // 已加载的子文档优先：服务端的 hasChildren 可能是创建子文档之前的旧值，
+  // 用它（false）压住内存里的真实子节点，新建的子文档就不会出现在目录里。
+  const hasChildren = loadedChildren.length > 0 || p.hasChildren === true;
   return {
     kind: hasChildren ? 'folder' : 'file',
     id: `page-${p.id}`,
@@ -500,6 +502,11 @@ async function onDrop(dragged: BranchNode, target: BranchNode) {
     if (!tid) return;
     const targetPage = wiki.getPage(tid);
     if (!targetPage) return;
+    // 只有富文档 / Markdown 能挂子文档（表格、PPT、流程图等结构化内容不做层级）
+    if (targetPage.pageType && targetPage.pageType !== 'doc' && targetPage.pageType !== 'md') {
+      window.alert('只有富文档和 Markdown 文档才能包含子文档。');
+      return;
+    }
     targetSpaceId = targetPage.spaceId;
     targetParentPageId = targetPage.id;
     targetLabel = targetPage.title;
