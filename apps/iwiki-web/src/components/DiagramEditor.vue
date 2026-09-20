@@ -323,7 +323,8 @@ function onPointerDown(event: PointerEvent) {
     const index = Number(target.getAttribute('data-index') ?? '0');
     const geometry = selectedEdgeGeometry.value;
     const edge = selectedEdge.value;
-    const origin = geometry?.points.slice(1, -1)[index] ?? { x: 0, y: 0 };
+    // 手调过折角时，把手的索引对应 edge.via；自动走线时才对应几何折点表
+    const origin = edge.via?.[index] ?? geometry?.points.slice(1, -1)[index] ?? { x: 0, y: 0 };
     // 第一次拖自动走线的折角时，把当前折点固化成可编辑的折角列表
     if (!edge.via?.length) {
       const via = (geometry?.points.slice(1, -1) ?? []).map((point) => ({ ...point }));
