@@ -122,6 +122,12 @@ function convertLegacy() {
 const zoom = ref(1);
 const snap = ref(true);
 const stageRef = ref<HTMLElement | null>(null);
+const editorRef = ref<HTMLElement | null>(null);
+/**
+ * 快捷键是否归本编辑器管：在画布/面板里点过才算「接管」，
+ * 点回页面其它地方（标题、AI 面板等）就交还给浏览器，避免误删误撤销。
+ */
+const engaged = ref(false);
 
 const PADDING = { right: 260, bottom: 220 };
 const stage = computed(() => {
@@ -565,6 +571,10 @@ function duplicateSelection() {
 function copySelection() {
   clipboard.value = config.value.nodes.filter((node) => selectedNodes.value.includes(node.id)).map((node) => ({ ...node }));
 }
+function cutSelection() {
+  copySelection();
+  deleteSelection();
+}
 
 function pasteClipboard() {
   if (!clipboard.value.length) return;
@@ -659,8 +669,11 @@ function onContextMenu(event: MouseEvent) {
 
 /* ---------- 键盘 ---------- */
 function onKeyDown(event: KeyboardEvent) {
-  const tag = (event.target as HTMLElement | null)?.tagName;
-  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  if (!engaged.value) return;
+  if (editing.value || editingEdge.value) return;
+  const target = event.target as HTMLElement | null;
+  const tag = target?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) return;
   const meta = event.ctrlKey || event.metaKey;
   if (meta && event.key.toLowerCase() === 'z') {
     event.preventDefault();
@@ -670,7 +683,12 @@ function onKeyDown(event: KeyboardEvent) {
   }
   if (meta && event.key.toLowerCase() === 'y') { event.preventDefault(); redo(); return; }
   if (meta && event.key.toLowerCase() === 'c') { copySelection(); return; }
-  if (meta && event.key.toLowerCase() === 'v') { event.preventDefault(); pasteClipboard(); return; }
+  if (meta && event.key.toLowerCase() === 'v') {
+    // 不 preventDefault：让浏览器的 paste 事件先跑（内容来自系统剪贴板，
+    // 跨文档/跨页面复制粘贴都能用）；万一没触发再退回编辑器内部剪贴板。
+    scheduleFallbackPaste();
+    return;
+  }
   if (meta && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelection(); return; }
   if (meta && event.key.toLowerCase() === 'a') {
     event.preventDefault();
@@ -708,6 +726,96 @@ function debounceCommit() {
   commitTimer = setTimeout(() => commit(config.value), 350);
 }
 onBeforeUnmount(() => { if (commitTimer) clearTimeout(commitTimer); });
+
+/* ---------- 剪贴板：走系统剪贴板，Ctrl+C/V 与右键菜单共用 ---------- */
+const CLIPBOARD_TYPE = 'iwiki-diagram-nodes';
+/** Ctrl+V 的兜底：paste 事件没来（没有可粘贴目标等）时用编辑器内部剪贴板 */
+let pasteFallback: ReturnType<typeof setTimeout> | null = null;
+function scheduleFallbackPaste() {
+  if (pasteFallback) clearTimeout(pasteFallback);
+  pasteFallback = setTimeout(() => {
+    pasteFallback = null;
+    pasteClipboard();
+  }, 150);
+}
+
+function clipboardPayload(): string | null {
+  const picked = config.value.nodes.filter((node) => selectedNodes.value.includes(node.id));
+  if (!picked.length) return null;
+  return JSON.stringify({ type: CLIPBOARD_TYPE, nodes: picked });
+}
+
+function onCopy(event: ClipboardEvent) {
+  if (!engaged.value) return;
+  if ((event.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]')) return;
+  const payload = clipboardPayload();
+  if (!payload) return;
+  copySelection();
+  event.clipboardData?.setData('text/plain', payload);
+  event.preventDefault();
+}
+
+function onCut(event: ClipboardEvent) {
+  if (!engaged.value) return;
+  if ((event.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]')) return;
+  const payload = clipboardPayload();
+  if (!payload) return;
+  event.clipboardData?.setData('text/plain', payload);
+  event.preventDefault();
+  deleteSelection();
+}
+
+function pasteNodes(payload: string | null): boolean {
+  if (!payload) return false;
+  try {
+    const parsed = JSON.parse(payload) as { type?: string; nodes?: unknown };
+    if (parsed.type !== CLIPBOARD_TYPE || !Array.isArray(parsed.nodes)) return false;
+    const source = parseDiagramConfig({ version: 2, nodes: parsed.nodes, edges: [] }).nodes;
+    if (!source.length) return false;
+    const idMap = new Map<string, string>();
+    const copies = source.map((node) => {
+      const id = newDiagramId('n');
+      idMap.set(node.id, id);
+      return { ...node, id, x: node.x + 32, y: node.y + 32 };
+    });
+    commit({ ...config.value, nodes: [...config.value.nodes, ...copies] });
+    selectedNodes.value = copies.map((node) => node.id);
+    selectedEdges.value = [];
+    setNotice('info', `已粘贴 ${copies.length} 个节点。`, true);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function onPaste(event: ClipboardEvent) {
+  if (pasteFallback) { clearTimeout(pasteFallback); pasteFallback = null; }
+  if (!engaged.value) return;
+  if ((event.target as HTMLElement | null)?.closest('input, textarea, [contenteditable="true"]')) return;
+  const text = event.clipboardData?.getData('text/plain') ?? null;
+  // 外部复制过来的普通文本不拦，交给浏览器；只有本编辑器自己的结构化内容才接管
+  if (pasteNodes(text)) event.preventDefault();
+}
+
+function onGlobalPointerDown(event: PointerEvent) {
+  engaged.value = Boolean(editorRef.value?.contains(event.target as Node));
+}
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('copy', onCopy);
+  window.addEventListener('cut', onCut);
+  window.addEventListener('paste', onPaste);
+  document.addEventListener('pointerdown', onGlobalPointerDown, true);
+});
+onBeforeUnmount(() => {
+  if (pasteFallback) clearTimeout(pasteFallback);
+  window.removeEventListener('keydown', onKeyDown);
+  window.removeEventListener('copy', onCopy);
+  window.removeEventListener('cut', onCut);
+  window.removeEventListener('paste', onPaste);
+  document.removeEventListener('pointerdown', onGlobalPointerDown, true);
+});
 
 /* ---------- 画布交互：滚轮缩放 ---------- */
 const stageSvgRef = ref<SVGSVGElement | null>(null);
@@ -867,7 +975,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 </script>
 
 <template>
-  <div class="diagram-editor">
+  <div ref="editorRef" class="diagram-editor">
     <!-- 形状面板 -->
     <aside class="diagram-editor__palette" aria-label="形状面板">
       <p class="diagram-editor__palette-hint">拖到画布，或点一下直接添加</p>
@@ -936,7 +1044,6 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
         class="diagram-editor__stage"
         tabindex="0"
         aria-label="流程图画布"
-        @keydown="onKeyDown"
         @wheel="onWheel"
       >
         <svg
@@ -1114,6 +1221,8 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
         >
           <template v-if="menu.node">
             <button type="button" @click="menuEditNode">编辑文字</button>
+            <button type="button" @click="menuRun(copySelection)">复制 (Ctrl+C)</button>
+            <button type="button" @click="menuRun(cutSelection)">剪切 (Ctrl+X)</button>
             <button type="button" @click="menuRun(duplicateSelection)">复制一份</button>
             <button type="button" @click="menuRun(bringToFront)">置于顶层</button>
             <button type="button" @click="menuRun(sendToBack)">置于底层</button>
@@ -1144,7 +1253,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
         {{ config.nodes.length }} 个节点 · {{ config.edges.length }} 条连线
         <span v-if="selectedEdge">（连线已选中：两端圆点换接节点、中间圆点拖位置、右键反转箭头）</span>
         <span v-else-if="selectedCount">（已选中 {{ selectedCount }} 项）</span>
-        <span class="diagram-editor__status-hint">从节点四边的圆点拖出连线 · 双击写文字/标签 · Ctrl+滚轮缩放</span>
+        <span class="diagram-editor__status-hint">Delete 删除 · Ctrl+C/V 复制粘贴 · Ctrl+Z 撤销 · Ctrl+滚轮缩放</span>
       </p>
     </div>
 
