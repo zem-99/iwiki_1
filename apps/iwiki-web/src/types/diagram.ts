@@ -181,13 +181,28 @@ export function nodeCenter(node: DiagramNode): Point {
   return { x: node.x + node.width / 2, y: node.y + node.height / 2 };
 }
 
-/** 锚点：落在形状边界中点，两个方向分量给折线出线用 */
+/**
+ * 图形的实际范围：小人的火柴人是缩在节点框里画的（头/脚/手都留了边距），
+ * 连接点和连线锚点要贴图形而不是贴框，否则看起来就是"飘在图形外面、位置错位"。
+ */
+export function visualBounds(node: DiagramNode): { x: number; y: number; width: number; height: number } {
+  if (node.shape !== 'actor') return { x: node.x, y: node.y, width: node.width, height: node.height };
+  const headR = Math.min(node.width * 0.24, node.height * 0.14);
+  const armX = node.width * 0.36;
+  const centerX = node.x + node.width / 2;
+  const top = node.y + node.height * 0.16 - headR;
+  const bottom = node.y + node.height * 0.88;
+  return { x: centerX - armX, y: top, width: armX * 2, height: bottom - top };
+}
+
+/** 锚点：落在图形边界中点，两个方向分量给折线出线用 */
 export function anchor(node: DiagramNode, side: DiagramSide): Point {
+  const box = visualBounds(node);
   switch (side) {
-    case 'top': return { x: node.x + node.width / 2, y: node.y };
-    case 'bottom': return { x: node.x + node.width / 2, y: node.y + node.height };
-    case 'left': return { x: node.x, y: node.y + node.height / 2 };
-    default: return { x: node.x + node.width, y: node.y + node.height / 2 };
+    case 'top': return { x: box.x + box.width / 2, y: box.y };
+    case 'bottom': return { x: box.x + box.width / 2, y: box.y + box.height };
+    case 'left': return { x: box.x, y: box.y + box.height / 2 };
+    default: return { x: box.x + box.width, y: box.y + box.height / 2 };
   }
 }
 
