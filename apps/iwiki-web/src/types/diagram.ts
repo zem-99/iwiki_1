@@ -1,0 +1,508 @@
+/**
+ * 流程图数据模型：节点 + 连线的可视化画布（不是写 Mermaid 源码）。
+ *
+ * 存的是结构化 JSON（pageConfig 里），Markdown 只是给搜索/导出用的投影：
+ * 一份画布既能被拖动编辑，也能被检索到「A → B」这样的关系。
+ */
+
+export type DiagramShape =
+  | 'rect' | 'roundRect' | 'stadium' | 'circle' | 'ellipse' | 'diamond'
+  | 'parallelogram' | 'hexagon' | 'cylinder' | 'document' | 'note'
+  | 'actor' | 'umlClass' | 'package' | 'text';
+
+export type DiagramSide = 'top' | 'right' | 'bottom' | 'left';
+export type DiagramSideInput = DiagramSide | 'auto';
+export type DiagramEdgeKind = 'arrow' | 'doubleArrow' | 'line' | 'dashedArrow' | 'dashedLine' | 'openArrow';
+
+export interface DiagramNode {
+  id: string;
+  shape: DiagramShape;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+}
+
+export interface DiagramEdge {
+  id: string;
+  from: { node: string; side: DiagramSideInput };
+  to: { node: string; side: DiagramSideInput };
+  kind: DiagramEdgeKind;
+  label: string;
+}
+
+export interface DiagramConfig {
+  version: 2;
+  nodes: DiagramNode[];
+  edges: DiagramEdge[];
+  /** 旧版 Mermaid 源码：转换成画布后仍然留着，搜索结果里不丢老内容 */
+  legacyCode?: string;
+}
+
+export const DIAGRAM_GRID = 8;
+export const NODE_MIN = { width: 40, height: 32 } as const;
+export const NODE_MAX = { width: 600, height: 400 } as const;
+export const DIAGRAM_LIMITS = { nodes: 400, edges: 800, textLength: 2000, labelLength: 200 } as const;
+
+/** 每种形状的默认尺寸与中文名（面板和插入时用同一份） */
+export const SHAPE_META: Record<DiagramShape, { label: string; width: number; height: number }> = {
+  rect: { label: '矩形', width: 148, height: 56 },
+  roundRect: { label: '圆角矩形', width: 148, height: 56 },
+  stadium: { label: '起止', width: 132, height: 48 },
+  circle: { label: '圆形', width: 84, height: 84 },
+  ellipse: { label: '椭圆', width: 140, height: 72 },
+  diamond: { label: '判定', width: 136, height: 84 },
+  parallelogram: { label: '数据', width: 148, height: 56 },
+  hexagon: { label: '准备', width: 148, height: 56 },
+  cylinder: { label: '数据库', width: 112, height: 84 },
+  document: { label: '文档', width: 148, height: 72 },
+  note: { label: '注释', width: 136, height: 72 },
+  actor: { label: '小人', width: 56, height: 78 },
+  umlClass: { label: '类', width: 168, height: 96 },
+  package: { label: '包', width: 160, height: 84 },
+  text: { label: '文本', width: 120, height: 32 },
+};
+
+export const EDGE_META: Record<DiagramEdgeKind, { label: string }> = {
+  arrow: { label: '箭头' },
+  doubleArrow: { label: '双箭头' },
+  line: { label: '直线' },
+  dashedArrow: { label: '虚线箭头' },
+  dashedLine: { label: '虚线' },
+  openArrow: { label: '空心箭头' },
+};
+
+export const SHAPE_GROUPS: { title: string; shapes: DiagramShape[] }[] = [
+  { title: '基本形状', shapes: ['rect', 'roundRect', 'circle', 'ellipse', 'diamond'] },
+  { title: '流程图', shapes: ['stadium', 'parallelogram', 'hexagon', 'cylinder', 'document'] },
+  { title: 'UML / 其他', shapes: ['actor', 'umlClass', 'package', 'note', 'text'] },
+];
+
+export function newDiagramId(prefix: string): string {
+  return `${prefix}-${globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`}`;
+}
+
+export function emptyDiagram(config?: Partial<DiagramConfig>): DiagramConfig {
+  return { version: 2, nodes: [], edges: [], ...config };
+}
+
+const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const clamp = (value: number, min: number, max: number) => Math.min(max, Math.max(min, value));
+
+/** 读取配置：非法结构回退成空画布，旧版 Mermaid 源码原样保留在 legacyCode */
+export function parseDiagramConfig(raw: Record<string, unknown> | undefined): DiagramConfig {
+  const value = raw ?? {};
+  const legacyCode = typeof value.legacyCode === 'string' ? value.legacyCode : typeof value.code === 'string' ? value.code : undefined;
+  if (value.version !== 2) return emptyDiagram(legacyCode ? { legacyCode } : undefined);
+
+  const nodes: DiagramNode[] = Array.isArray(value.nodes)
+    ? (value.nodes as unknown[]).slice(0, DIAGRAM_LIMITS.nodes).flatMap((item) => {
+        if (!record(item) || typeof item.id !== 'string' || !item.id) return [];
+        const shape = (Object.keys(SHAPE_META) as DiagramShape[]).includes(item.shape as DiagramShape)
+          ? (item.shape as DiagramShape)
+          : 'rect';
+        const meta = SHAPE_META[shape];
+        return [{
+          id: item.id,
+          shape,
+          x: Math.round(Number(item.x) || 0),
+          y: Math.round(Number(item.y) || 0),
+          width: clamp(Math.round(Number(item.width) || meta.width), NODE_MIN.width, NODE_MAX.width),
+          height: clamp(Math.round(Number(item.height) || meta.height), NODE_MIN.height, NODE_MAX.height),
+          text: String(item.text ?? '').slice(0, DIAGRAM_LIMITS.textLength),
+        }];
+      })
+    : [];
+
+  const ids = new Set(nodes.map((node) => node.id));
+  const edges: DiagramEdge[] = Array.isArray(value.edges)
+    ? (value.edges as unknown[]).slice(0, DIAGRAM_LIMITS.edges).flatMap((item) => {
+        if (!record(item) || typeof item.id !== 'string') return [];
+        const from = record(item.from) ? item.from : {};
+        const to = record(item.to) ? item.to : {};
+        const fromNode = String(from.node ?? '');
+        const toNode = String(to.node ?? '');
+        if (!ids.has(fromNode) || !ids.has(toNode)) return [];
+        const kind = (Object.keys(EDGE_META) as DiagramEdgeKind[]).includes(item.kind as DiagramEdgeKind)
+          ? (item.kind as DiagramEdgeKind)
+          : 'arrow';
+        const side = (value2: unknown): DiagramSideInput =>
+          value2 === 'top' || value2 === 'right' || value2 === 'bottom' || value2 === 'left' ? value2 : 'auto';
+        return [{
+          id: item.id,
+          from: { node: fromNode, side: side(from.side) },
+          to: { node: toNode, side: side(to.side) },
+          kind,
+          label: String(item.label ?? '').slice(0, DIAGRAM_LIMITS.labelLength),
+        }];
+      })
+    : [];
+
+  return { version: 2, nodes, edges, ...(legacyCode ? { legacyCode } : {}) };
+}
+
+export function isDiagramConfig(raw: Record<string, unknown> | undefined): boolean {
+  return raw?.version === 2 && Array.isArray(raw.nodes);
+}
+
+export function edgeKindMeta(kind: DiagramEdgeKind) {
+  return {
+    dashed: kind === 'dashedArrow' || kind === 'dashedLine',
+    startArrow: kind === 'doubleArrow',
+    endArrow: kind === 'arrow' || kind === 'dashedArrow' || kind === 'openArrow',
+    hollow: kind === 'openArrow',
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* 几何：锚点、自动选边、正交折线                                       */
+/* ------------------------------------------------------------------ */
+export interface Point { x: number; y: number }
+
+export function nodeCenter(node: DiagramNode): Point {
+  return { x: node.x + node.width / 2, y: node.y + node.height / 2 };
+}
+
+/** 锚点：落在形状边界中点，两个方向分量给折线出线用 */
+export function anchor(node: DiagramNode, side: DiagramSide): Point {
+  switch (side) {
+    case 'top': return { x: node.x + node.width / 2, y: node.y };
+    case 'bottom': return { x: node.x + node.width / 2, y: node.y + node.height };
+    case 'left': return { x: node.x, y: node.y + node.height / 2 };
+    default: return { x: node.x + node.width, y: node.y + node.height / 2 };
+  }
+}
+
+const OPPOSITE: Record<DiagramSide, DiagramSide> = { top: 'bottom', bottom: 'top', left: 'right', right: 'left' };
+
+/** 没指定边时按两节点的相对位置自动选，尽量少绕弯 */
+export function autoSide(from: DiagramNode, to: DiagramNode, prefer: 'from' | 'to'): DiagramSide {
+  const a = nodeCenter(from);
+  const b = nodeCenter(to);
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  if (Math.abs(dx) >= Math.abs(dy)) {
+    const horizontal: DiagramSide = dx >= 0 ? 'right' : 'left';
+    return prefer === 'from' ? horizontal : OPPOSITE[horizontal];
+  }
+  const vertical: DiagramSide = dy >= 0 ? 'bottom' : 'top';
+  return prefer === 'from' ? vertical : OPPOSITE[vertical];
+}
+
+const DIR: Record<DiagramSide, Point> = {
+  top: { x: 0, y: -1 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 }, right: { x: 1, y: 0 },
+};
+
+/** 折线转角半径（视觉圆角，不参与命中判定） */
+const CORNER = 7;
+
+function roundedPath(points: Point[]): string {
+  if (points.length < 2) return '';
+  let d = `M ${points[0].x} ${points[0].y}`;
+  for (let i = 1; i < points.length - 1; i += 1) {
+    const prev = points[i - 1];
+    const current = points[i];
+    const next = points[i + 1];
+    const inLength = Math.hypot(current.x - prev.x, current.y - prev.y);
+    const outLength = Math.hypot(next.x - current.x, next.y - current.y);
+    const radius = Math.min(CORNER, inLength / 2, outLength / 2);
+    if (radius < 1) {
+      d += ` L ${current.x} ${current.y}`;
+      continue;
+    }
+    const enter = { x: current.x + ((prev.x - current.x) / inLength) * radius, y: current.y + ((prev.y - current.y) / inLength) * radius };
+    const exit = { x: current.x + ((next.x - current.x) / outLength) * radius, y: current.y + ((next.y - current.y) / outLength) * radius };
+    d += ` L ${enter.x} ${enter.y} Q ${current.x} ${current.y} ${exit.x} ${exit.y}`;
+  }
+  const last = points[points.length - 1];
+  return `${d} L ${last.x} ${last.y}`;
+}
+
+export interface EdgeGeometry { d: string; points: Point[]; mid: Point }
+
+/** 两节点之间的正交折线：先按出线方向走一小段，再直角折到目标 */
+export function edgeGeometry(fromNode: DiagramNode, fromSide: DiagramSide, toNode: DiagramNode, toSide: DiagramSide, stub = 18): EdgeGeometry {
+  const start = anchor(fromNode, fromSide);
+  const end = anchor(toNode, toSide);
+  const p1 = { x: start.x + DIR[fromSide].x * stub, y: start.y + DIR[fromSide].y * stub };
+  const p2 = { x: end.x + DIR[toSide].x * stub, y: end.y + DIR[toSide].y * stub };
+
+  const horizontalFrom = fromSide === 'left' || fromSide === 'right';
+  const horizontalTo = toSide === 'left' || toSide === 'right';
+  const points: Point[] = [start, p1];
+  if (horizontalFrom && horizontalTo) {
+    const midX = Math.round((p1.x + p2.x) / 2);
+    if (Math.abs(p1.y - p2.y) > 1) points.push({ x: midX, y: p1.y }, { x: midX, y: p2.y });
+  } else if (!horizontalFrom && !horizontalTo) {
+    const midY = Math.round((p1.y + p2.y) / 2);
+    if (Math.abs(p1.x - p2.x) > 1) points.push({ x: p1.x, y: midY }, { x: p2.x, y: midY });
+  } else if (horizontalFrom) {
+    points.push({ x: p2.x, y: p1.y });
+  } else {
+    points.push({ x: p1.x, y: p2.y });
+  }
+  points.push(p2, end);
+
+  // 去掉重合点，避免出现 0 长度线段
+  const compact = points.filter((point, index) => index === 0 || Math.abs(point.x - points[index - 1].x) > 0.5 || Math.abs(point.y - points[index - 1].y) > 0.5);
+  const middle = compact[Math.floor(compact.length / 2)];
+  const before = compact[Math.max(0, Math.floor(compact.length / 2) - 1)];
+  const mid = { x: (middle.x + before.x) / 2, y: (middle.y + before.y) / 2 };
+  return { d: roundedPath(compact), points: compact, mid };
+}
+
+/** 自环：从右侧出线绕一圈回到顶部 */
+function selfLoop(node: DiagramNode): EdgeGeometry {
+  const start = anchor(node, 'right');
+  // 贴着画布顶端时改成从下方绕，箭头不会跑到画布外面
+  const above = node.y >= 44;
+  const end = anchor(node, above ? 'top' : 'bottom');
+  const outX = node.x + node.width + 34;
+  const outY = above ? node.y - 34 : node.y + node.height + 34;
+  const points = [start, { x: outX, y: start.y }, { x: outX, y: outY }, { x: end.x, y: outY }, end];
+  return { d: roundedPath(points), points, mid: { x: outX, y: outY } };
+}
+
+/** 一条连线的完整几何：两端节点 + 自动选边 + 自环 */
+export function edgePathFor(edge: DiagramEdge, nodes: Map<string, DiagramNode>): EdgeGeometry | null {
+  const from = nodes.get(edge.from.node);
+  const to = nodes.get(edge.to.node);
+  if (!from || !to) return null;
+  if (from.id === to.id) return selfLoop(from);
+  const fromSide = edge.from.side === 'auto' ? autoSide(from, to, 'from') : edge.from.side;
+  const toSide = edge.to.side === 'auto' ? autoSide(from, to, 'to') : edge.to.side;
+  return edgeGeometry(from, fromSide, to, toSide);
+}
+
+/** 点到折线的距离：用于点选连线 */
+export function distanceToPolyline(point: Point, points: Point[]): number {
+  let best = Number.POSITIVE_INFINITY;
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const lengthSq = dx * dx + dy * dy;
+    const t = lengthSq ? clamp(((point.x - a.x) * dx + (point.y - a.y) * dy) / lengthSq, 0, 1) : 0;
+    best = Math.min(best, Math.hypot(point.x - (a.x + t * dx), point.y - (a.y + t * dy)));
+  }
+  return best;
+}
+
+export function pointInNode(point: Point, node: DiagramNode, padding = 0): boolean {
+  return point.x >= node.x - padding && point.x <= node.x + node.width + padding
+    && point.y >= node.y - padding && point.y <= node.y + node.height + padding;
+}
+
+/* ------------------------------------------------------------------ */
+/* 形状路径：渲染器与导出共用                                          */
+/* ------------------------------------------------------------------ */
+export function shapePath(node: DiagramNode): string {
+  const { x, y, width: w, height: h } = node;
+  switch (node.shape) {
+    case 'roundRect':
+      return `M ${x + 12} ${y} H ${x + w - 12} Q ${x + w} ${y} ${x + w} ${y + 12} V ${y + h - 12} Q ${x + w} ${y + h} ${x + w - 12} ${y + h} H ${x + 12} Q ${x} ${y + h} ${x} ${y + h - 12} V ${y + 12} Q ${x} ${y} ${x + 12} ${y} Z`;
+    case 'stadium': {
+      const r = Math.min(h / 2, w / 2);
+      return `M ${x + r} ${y} H ${x + w - r} A ${r} ${r} 0 0 1 ${x + w - r} ${y + h} H ${x + r} A ${r} ${r} 0 0 1 ${x + r} ${y} Z`;
+    }
+    case 'diamond':
+      return `M ${x + w / 2} ${y} L ${x + w} ${y + h / 2} L ${x + w / 2} ${y + h} L ${x} ${y + h / 2} Z`;
+    case 'parallelogram': {
+      const skew = Math.min(22, w / 5);
+      return `M ${x + skew} ${y} H ${x + w} L ${x + w - skew} ${y + h} H ${x} Z`;
+    }
+    case 'hexagon': {
+      const inset = Math.min(22, w / 5);
+      return `M ${x + inset} ${y} H ${x + w - inset} L ${x + w} ${y + h / 2} L ${x + w - inset} ${y + h} H ${x + inset} L ${x} ${y + h / 2} Z`;
+    }
+    case 'cylinder': {
+      const ry = Math.min(14, h / 5);
+      return `M ${x} ${y + ry} A ${w / 2} ${ry} 0 0 1 ${x + w} ${y + ry} V ${y + h - ry} A ${w / 2} ${ry} 0 0 1 ${x} ${y + h - ry} Z`;
+    }
+    case 'document': {
+      const wave = Math.min(16, h / 4);
+      return `M ${x} ${y} H ${x + w} V ${y + h - wave} C ${x + w * 0.72} ${y + h + wave * 0.35} ${x + w * 0.28} ${y + h - wave * 1.7} ${x} ${y + h - wave * 0.6} Z`;
+    }
+    case 'note': {
+      const fold = Math.min(20, w / 4, h / 4);
+      return `M ${x} ${y} H ${x + w - fold} L ${x + w} ${y + fold} V ${y + h} H ${x} Z`;
+    }
+    case 'package': {
+      const tab = Math.min(46, w / 3);
+      const tabHeight = Math.min(18, h / 4);
+      return `M ${x} ${y} H ${x + tab} V ${y + tabHeight} H ${x + w} V ${y + h} H ${x} Z`;
+    }
+    case 'text':
+      return '';
+    case 'circle':
+    case 'ellipse':
+      return '';
+    default:
+      return `M ${x} ${y} H ${x + w} V ${y + h} H ${x} Z`;
+  }
+}
+
+/** 圆形/椭圆用 <ellipse>，其余用 <path> */
+export function isEllipseShape(shape: DiagramShape): boolean {
+  return shape === 'circle' || shape === 'ellipse';
+}
+
+/* ------------------------------------------------------------------ */
+/* Markdown 投影：搜索、导出、版本对比都靠它                            */
+/* ------------------------------------------------------------------ */
+export function diagramToMarkdown(config: DiagramConfig): string {
+  const byId = new Map(config.nodes.map((node) => [node.id, node]));
+  const label = (node: DiagramNode) => (node.text.trim().split('\n')[0] || SHAPE_META[node.shape].label).replace(/[[\](){}]/g, '');
+  const lines: string[] = ['## 流程图', ''];
+  const connected = new Set<string>();
+  for (const edge of config.edges) {
+    const from = byId.get(edge.from.node);
+    const to = byId.get(edge.to.node);
+    if (!from || !to) continue;
+    connected.add(from.id);
+    connected.add(to.id);
+    const arrow = edge.kind === 'line' || edge.kind === 'dashedLine' ? '—' : '→';
+    const note = edge.label.trim() ? `（${edge.label.trim()}）` : '';
+    lines.push(`- ${label(from)} ${arrow}${note} ${label(to)}`);
+  }
+  const loose = config.nodes.filter((node) => !connected.has(node.id));
+  if (loose.length) {
+    lines.push('', '独立节点：');
+    for (const node of loose) lines.push(`- ${label(node)}`);
+  }
+  if (config.legacyCode?.trim()) lines.push('', '原 Mermaid 源码：', '', '```mermaid', config.legacyCode.trim(), '```');
+  return `${lines.join('\n')}\n`;
+}
+
+/* ------------------------------------------------------------------ */
+/* 旧版 Mermaid 源码 → 画布（尽力而为，认不出来就给空白画布）            */
+/* ------------------------------------------------------------------ */
+interface ParsedMermaid { nodes: { key: string; shape: DiagramShape; text: string }[]; edges: { from: string; to: string; label: string; dashed: boolean }[] }
+
+/** 节点括号写法 → 形状；长括号优先，避免 ( 抢了 ([ 的位置 */
+const MERMAID_PAIRS: [string, string, DiagramShape][] = [
+  ['([', '])', 'stadium'],
+  ['((', '))', 'circle'],
+  ['[[', ']]', 'rect'],
+  ['{{', '}}', 'hexagon'],
+  ['[', ']', 'rect'],
+  ['(', ')', 'roundRect'],
+  ['{', '}', 'diamond'],
+  ['>', ']', 'rect'],
+];
+
+/** 连线写法，按「带标签 → 普通」的顺序匹配，`A -- 是 --> B` 不能被 `--` 抢走 */
+const MERMAID_EDGES: { re: RegExp; dashed?: boolean; label?: boolean }[] = [
+  { re: /^(.+?)\s*--\s*(.+?)\s*-->\s*(.+)$/, label: true },
+  { re: /^(.+?)\s*-\.->\s*\|(.+?)\|\s*(.+)$/, label: true, dashed: true },
+  { re: /^(.+?)\s*-->\s*\|(.+?)\|\s*(.+)$/, label: true },
+  { re: /^(.+?)\s*-\.->\s*(.+)$/, dashed: true },
+  { re: /^(.+?)\s*-{2,}>\s*(.+)$/ },
+  { re: /^(.+?)\s*={2,}>\s*(.+)$/ },
+  { re: /^(.+?)\s*-{2,}\s*(.+)$/ },
+];
+
+export function parseMermaidFlowchart(code: string): ParsedMermaid {
+  const nodes = new Map<string, { key: string; shape: DiagramShape; text: string }>();
+  const edges: ParsedMermaid['edges'] = [];
+
+  const declare = (raw: string): string | null => {
+    const text = raw.trim().replace(/^["']|["']$/g, '');
+    const idMatch = /^([A-Za-z0-9_\u4e00-\u9fa5]+)/.exec(text);
+    if (!idMatch) return null;
+    const key = idMatch[1];
+    let rest = text.slice(key.length).trim();
+    let shape: DiagramShape = 'rect';
+    let label = '';
+    for (const [open, close, kind] of MERMAID_PAIRS) {
+      if (rest.startsWith(open) && rest.endsWith(close) && rest.length >= open.length + close.length) {
+        shape = kind;
+        label = rest.slice(open.length, rest.length - close.length).trim();
+        break;
+      }
+    }
+    const cleaned = (label || key).replace(/^["']|["']$/g, '').replace(/<br\s*\/?>/gi, '\n');
+    if (!nodes.has(key)) nodes.set(key, { key, shape, text: cleaned });
+    return key;
+  };
+
+  for (const rawLine of code.split(/\r?\n/)) {
+    const line = rawLine.trim().replace(/^(flowchart|graph)\s+\w+/i, '').replace(/;+$/, '');
+    if (!line || line.startsWith('%%') || line.startsWith('subgraph') || line === 'end' || line.startsWith('classDef') || line.startsWith('linkStyle') || line.startsWith('style ')) continue;
+    const matched = MERMAID_EDGES.map((rule) => ({ rule, match: rule.re.exec(line) })).find((item) => item.match);
+    if (matched?.match) {
+      const [, left, second, third] = matched.match;
+      const from = declare(left ?? '');
+      const to = declare(matched.rule.label ? (third ?? '') : (second ?? ''));
+      if (from && to) edges.push({ from, to, label: matched.rule.label ? (second ?? '').trim() : '', dashed: !!matched.rule.dashed });
+      continue;
+    }
+    declare(line);
+  }
+  return { nodes: [...nodes.values()], edges };
+}
+
+/** 依 BFS 层次给个初始布局，转换后直接能看 */
+export function mermaidToDiagram(code: string): DiagramConfig {
+  const { nodes, edges } = parseMermaidFlowchart(code);
+  const depth = new Map<string, number>();
+  const outgoing = new Map<string, string[]>();
+  const incoming = new Map<string, number>();
+  for (const node of nodes) { outgoing.set(node.key, []); incoming.set(node.key, 0); }
+  for (const edge of edges) {
+    outgoing.get(edge.from)?.push(edge.to);
+    incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
+  }
+  const queue = nodes.filter((node) => (incoming.get(node.key) ?? 0) === 0).map((node) => node.key);
+  for (const key of queue) depth.set(key, 0);
+  while (queue.length) {
+    const key = queue.shift()!;
+    for (const next of outgoing.get(key) ?? []) {
+      // 已经分过层的节点不再因为回边加深：循环结构否则会被推到很远的列上
+      if (depth.has(next)) continue;
+      depth.set(next, (depth.get(key) ?? 0) + 1);
+      queue.push(next);
+    }
+  }
+
+  const columns = new Map<number, string[]>();
+  for (const node of nodes) {
+    const level = depth.get(node.key) ?? 0;
+    columns.set(level, [...(columns.get(level) ?? []), node.key]);
+  }
+
+  const idByKey = new Map<string, string>();
+  const built: DiagramNode[] = nodes.map((node) => {
+    const level = depth.get(node.key) ?? 0;
+    const index = columns.get(level)!.indexOf(node.key);
+    const meta = SHAPE_META[node.shape];
+    const id = newDiagramId('n');
+    idByKey.set(node.key, id);
+    return {
+      id,
+      shape: node.shape,
+      x: 60 + level * 260,
+      y: 60 + index * 130,
+      width: meta.width,
+      height: meta.height,
+      text: node.text,
+    };
+  });
+
+  const mapped: DiagramEdge[] = edges.flatMap((edge) => {
+    const from = idByKey.get(edge.from);
+    const to = idByKey.get(edge.to);
+    if (!from || !to) return [];
+    return [{
+      id: newDiagramId('e'),
+      from: { node: from, side: 'auto' as const },
+      to: { node: to, side: 'auto' as const },
+      kind: edge.dashed ? 'dashedArrow' as const : 'arrow' as const,
+      label: edge.label,
+    }];
+  });
+
+  return emptyDiagram({ nodes: built, edges: mapped, legacyCode: code });
+}

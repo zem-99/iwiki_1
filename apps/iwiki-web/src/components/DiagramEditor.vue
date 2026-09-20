@@ -1,217 +1,1056 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
-import mermaid from 'mermaid';
+/**
+ * 流程图编辑器：画图拖动，不是写格式化文本。
+ *
+ * 左边的形状面板拖到画布上就得到一个节点；节点四边有连接点，从一个连接点拖到
+ * 另一个节点即成连线；双击节点写文字，双击连线写标签。
+ * 存的是结构化数据（节点 + 连线），Markdown 只是投影，供搜索与导出使用。
+ */
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import DiagramCanvas from '@/components/diagram/DiagramCanvas.vue';
+import ShapePreview from '@/components/diagram/ShapePreview.vue';
+import { wrapLabel } from '@/components/diagram/text-metrics';
+import {
+  DIAGRAM_GRID,
+  DIAGRAM_LIMITS,
+  EDGE_META,
+  NODE_MAX,
+  NODE_MIN,
+  SHAPE_GROUPS,
+  SHAPE_META,
+  anchor,
+  diagramToMarkdown,
+  edgePathFor,
+  emptyDiagram,
+  mermaidToDiagram,
+  newDiagramId,
+  parseDiagramConfig,
+  pointInNode,
+  distanceToPolyline,
+  type DiagramConfig,
+  type DiagramEdge,
+  type DiagramEdgeKind,
+  type DiagramNode,
+  type DiagramShape,
+  type DiagramSide,
+} from '@/types/diagram';
 
 const props = defineProps<{ modelValue?: Record<string, unknown> }>();
-const emit = defineEmits<{ 'update:modelValue': [value: Record<string, unknown>] }>();
+const emit = defineEmits<{
+  'update:modelValue': [value: Record<string, unknown>];
+  'update:content': [value: string];
+}>();
 
-interface DiagramConfig {
-  version: number;
-  code: string;
-}
-
-const DEFAULT_CODE = `flowchart TD
-    开始([开始]) --> 处理[处理数据]
-    处理 --> 判断{是否有效?}
-    判断 -- 是 --> 结束([结束])
-    判断 -- 否 --> 处理`;
-
-function readConfig(raw: Record<string, unknown> | undefined): DiagramConfig {
-  const code = typeof raw?.code === 'string' ? raw.code : '';
-  return { version: 1, code };
-}
-
-const code = ref(readConfig(props.modelValue).code);
-const previewError = ref('');
-const rendering = ref(false);
-let renderTimer: ReturnType<typeof setTimeout> | null = null;
-let renderSeq = 0;
-const host = ref<HTMLElement | null>(null);
-const instanceId = `diagram-${crypto.randomUUID()}`;
-
-mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: 'default', flowchart: { htmlLabels: false } });
-
-async function renderPreview() {
-  const seq = ++renderSeq;
-  const target = host.value;
-  if (!target) return;
-  target.replaceChildren();
-  previewError.value = '';
-  if (!code.value.trim()) { rendering.value = false; return; }
-  rendering.value = true;
-  try {
-    const { svg } = await mermaid.render(`${instanceId}-${seq}`, code.value);
-    if (seq !== renderSeq) return;
-    target.innerHTML = svg;
-    previewError.value = '';
-  } catch (e) {
-    if (seq !== renderSeq) return;
-    previewError.value = e instanceof Error ? e.message.split('\n')[0] : '语法错误';
-  } finally {
-    if (seq === renderSeq) rendering.value = false;
-  }
-}
-
-function onInput(value: string) {
-  code.value = value;
-  ++renderSeq;
-  rendering.value = true;
-  emit('update:modelValue', { version: 1, code: value });
-  if (renderTimer) clearTimeout(renderTimer);
-  renderTimer = setTimeout(renderPreview, 500);
-}
+const config = ref<DiagramConfig>(parseDiagramConfig(props.modelValue));
+const comment = ref('');
 
 watch(
   () => props.modelValue,
   (raw) => {
-    const next = readConfig(raw).code;
-    if (next !== code.value) {
-      code.value = next;
-      void renderPreview();
-    }
-  },
-  { deep: false }
+    const next = parseDiagramConfig(raw);
+    // 自己提交的内容回流时保持引用不变，避免打断拖拽与选中
+    if (JSON.stringify(next) !== JSON.stringify(config.value)) config.value = next;
+  }
 );
 
-const TEMPLATES: { name: string; code: string }[] = [
-  {
-    name: '流程图',
-    code: DEFAULT_CODE,
-  },
-  {
-    name: '时序图',
-    code: `sequenceDiagram
-    用户->>前端: 提交表单
-    前端->>服务端: POST /api/submit
-    服务端-->>前端: 200 OK
-    前端-->>用户: 提示成功`,
-  },
-  {
-    name: '状态图',
-    code: `stateDiagram-v2
-    [*] --> 草稿
-    草稿 --> 审核中: 提交
-    审核中 --> 已发布: 通过
-    审核中 --> 草稿: 驳回
-    已发布 --> [*]`,
-  },
-  {
-    name: '甘特图',
-    code: `gantt
-    title 项目排期
-    dateFormat YYYY-MM-DD
-    section 设计
-    需求梳理 :a1, 2026-09-01, 7d
-    原型设计 :a2, after a1, 5d
-    section 开发
-    接口开发 :b1, after a2, 10d`,
-  },
+/* ---------- 提交 / 撤销 ---------- */
+const history = ref<DiagramConfig[]>([]);
+const future = ref<DiagramConfig[]>([]);
+
+function commit(next: DiagramConfig) {
+  history.value = [...history.value.slice(-49), config.value];
+  future.value = [];
+  config.value = next;
+  emit('update:modelValue', { ...next });
+  emit('update:content', diagramToMarkdown(next));
+}
+function undo() {
+  const previous = history.value[history.value.length - 1];
+  if (!previous) return;
+  history.value = history.value.slice(0, -1);
+  future.value = [...future.value, config.value];
+  config.value = previous;
+  emit('update:modelValue', { ...previous });
+  emit('update:content', diagramToMarkdown(previous));
+}
+function redo() {
+  const next = future.value[future.value.length - 1];
+  if (!next) return;
+  future.value = future.value.slice(0, -1);
+  history.value = [...history.value, config.value];
+  config.value = next;
+  emit('update:modelValue', { ...next });
+  emit('update:content', diagramToMarkdown(next));
+}
+
+/* ---------- 旧版 Mermaid 文档 ---------- */
+const legacyCode = computed(() => config.value.legacyCode ?? '');
+const isLegacy = computed(() => config.value.nodes.length === 0 && config.value.edges.length === 0 && !!legacyCode.value.trim());
+
+function convertLegacy() {
+  if (!legacyCode.value.trim()) return;
+  if (!window.confirm('把这份 Mermaid 源码转换成交互式画布？原源码会保留在文档里。')) return;
+  const converted = mermaidToDiagram(legacyCode.value);
+  if (!converted.nodes.length) {
+    comment.value = '没能从源码里认出节点，已创建空白画布；原源码保留在文档中。';
+    commit(emptyDiagram({ legacyCode: legacyCode.value }));
+    return;
+  }
+  comment.value = '';
+  commit(converted);
+}
+
+/* ---------- 画布尺寸 / 缩放 ---------- */
+const zoom = ref(1);
+const snap = ref(true);
+const stageRef = ref<HTMLElement | null>(null);
+
+const PADDING = { right: 260, bottom: 220 };
+const stage = computed(() => {
+  let width = 520;
+  let height = 380;
+  for (const node of config.value.nodes) {
+    const extra = node.shape === 'actor' ? 20 : 0;
+    width = Math.max(width, node.x + node.width + extra);
+    height = Math.max(height, node.y + node.height + extra);
+  }
+  return { width: width + PADDING.right, height: height + PADDING.bottom };
+});
+
+const snapValue = (value: number) => (snap.value ? Math.round(value / DIAGRAM_GRID) * DIAGRAM_GRID : Math.round(value));
+
+function fit() {
+  const nodes = config.value.nodes;
+  if (!nodes.length) { zoom.value = 1; return; }
+  const maxX = Math.max(...nodes.map((n) => n.x + n.width)) + 80;
+  const maxY = Math.max(...nodes.map((n) => n.y + n.height + (n.shape === 'actor' ? 24 : 0))) + 80;
+  const box = stageRef.value?.getBoundingClientRect();
+  if (!box) return;
+  zoom.value = Math.max(0.3, Math.min(1.4, Math.min(box.width / maxX, box.height / maxY)));
+}
+
+function setZoom(next: number) {
+  zoom.value = Math.max(0.25, Math.min(2, Math.round(next * 100) / 100));
+}
+
+/* ---------- 命中判定与选中 ---------- */
+const selectedNodes = ref<string[]>([]);
+const selectedEdges = ref<string[]>([]);
+const hoverNode = ref<string | null>(null);
+
+const nodeMap = computed(() => new Map(config.value.nodes.map((node) => [node.id, node])));
+const geometries = computed(() => {
+  const map = new Map<string, ReturnType<typeof edgePathFor>>();
+  for (const edge of config.value.edges) map.set(edge.id, edgePathFor(edge, nodeMap.value));
+  return map;
+});
+
+function toCanvas(event: { clientX: number; clientY: number }) {
+  const box = stageSvgRef.value?.getBoundingClientRect();
+  if (!box) return { x: 0, y: 0 };
+  return { x: (event.clientX - box.left) / zoom.value, y: (event.clientY - box.top) / zoom.value };
+}
+
+const HANDLES: { key: string; x: number; y: number }[] = [
+  { key: 'nw', x: 0, y: 0 }, { key: 'n', x: 0.5, y: 0 }, { key: 'ne', x: 1, y: 0 },
+  { key: 'e', x: 1, y: 0.5 }, { key: 'se', x: 1, y: 1 }, { key: 's', x: 0.5, y: 1 },
+  { key: 'sw', x: 0, y: 1 }, { key: 'w', x: 0, y: 0.5 },
 ];
+const handleSize = computed(() => 9 / zoom.value);
+const PORT_SIZE = computed(() => 9 / zoom.value);
+const selectedNode = computed(() => (selectedNodes.value.length === 1 ? nodeMap.value.get(selectedNodes.value[0]) ?? null : null));
+const portNode = computed(() => (hoverNode.value ? nodeMap.value.get(hoverNode.value) ?? null : selectedNode.value));
 
-function useTemplate(code: string) {
-  onInput(code);
-  void nextTick(renderPreview);
+function portsOf(node: DiagramNode) {
+  return (['top', 'right', 'bottom', 'left'] as DiagramSide[]).map((side) => ({ side, ...anchor(node, side) }));
 }
 
-function download(blob: Blob, ext: string) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `diagram-${Date.now()}.${ext}`;
-  a.click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+function hitNode(point: { x: number; y: number }): DiagramNode | null {
+  // 从上往下找，后画的在上层
+  for (let i = config.value.nodes.length - 1; i >= 0; i -= 1) {
+    const node = config.value.nodes[i];
+    if (node.shape === 'actor') {
+      if (pointInNode(point, node)) return node;
+      const label = wrapLabel(node.text, 12, Math.max(24, node.width));
+      if (label.length && point.y > node.y + node.height && point.y < node.y + node.height + 14 + label.length * 15) return node;
+      continue;
+    }
+    if (pointInNode(point, node)) return node;
+  }
+  return null;
 }
 
-async function exportSvg() {
-  const svg = host.value?.querySelector('svg');
-  if (!svg) return;
-  const source = new XMLSerializer().serializeToString(svg);
-  download(new Blob([source], { type: 'image/svg+xml;charset=utf-8' }), 'svg');
+function hitEdge(point: { x: number; y: number }): DiagramEdge | null {
+  for (let i = config.value.edges.length - 1; i >= 0; i -= 1) {
+    const edge = config.value.edges[i];
+    const geometry = geometries.value.get(edge.id);
+    if (geometry && distanceToPolyline(point, geometry.points) < 8 / zoom.value + 4) return edge;
+  }
+  return null;
 }
 
-async function exportPng() {
-  try {
-    await downloadPng();
-  } catch (e) {
-    window.alert(e instanceof Error ? e.message : 'PNG 导出失败');
+/* ---------- 拖拽状态机 ---------- */
+type Interaction =
+  | { kind: 'move'; start: { x: number; y: number }; origins: Map<string, { x: number; y: number }>; moved: boolean }
+  | { kind: 'resize'; handle: string; start: { x: number; y: number }; origin: { x: number; y: number; width: number; height: number }; id: string }
+  | { kind: 'connect'; from: { node: string; side: DiagramSide }; cursor: { x: number; y: number } }
+  | { kind: 'marquee'; start: { x: number; y: number }; cursor: { x: number; y: number } };
+
+const interaction = ref<Interaction | null>(null);
+const editing = ref<{ id: string; text: string } | null>(null);
+const editingEdge = ref<{ id: string; text: string; x: number; y: number } | null>(null);
+const menu = ref<{ x: number; y: number; node?: string; edge?: string } | null>(null);
+const clipboard = ref<DiagramNode[]>([]);
+const editorInput = ref<HTMLTextAreaElement | null>(null);
+
+function onPointerDown(event: PointerEvent) {
+  if (event.button === 2) return;
+  menu.value = null;
+  editing.value = null;
+  editingEdge.value = null;
+  const point = toCanvas(event);
+  const target = event.target as Element;
+
+  // 1) 选中节点上的缩放手柄
+  if (selectedNode.value && target.classList.contains('diagram-editor__handle')) {
+    const handle = target.getAttribute('data-handle') ?? 'se';
+    interaction.value = {
+      kind: 'resize', handle, start: point,
+      origin: { x: selectedNode.value.x, y: selectedNode.value.y, width: selectedNode.value.width, height: selectedNode.value.height },
+      id: selectedNode.value.id,
+    };
+    bindWindow();
+    return;
+  }
+  // 2) 连接点：拉一根线出去
+  if (target.classList.contains('diagram-editor__port')) {
+    const nodeId = target.getAttribute('data-node') ?? '';
+    const side = (target.getAttribute('data-side') ?? 'right') as DiagramSide;
+    interaction.value = { kind: 'connect', from: { node: nodeId, side }, cursor: point };
+    bindWindow();
+    return;
+  }
+
+  const node = hitNode(point);
+  if (node) {
+    if (event.shiftKey) {
+      selectedNodes.value = selectedNodes.value.includes(node.id)
+        ? selectedNodes.value.filter((id) => id !== node.id)
+        : [...selectedNodes.value, node.id];
+    } else if (!selectedNodes.value.includes(node.id)) {
+      selectedNodes.value = [node.id];
+    }
+    selectedEdges.value = [];
+    const origins = new Map<string, { x: number; y: number }>();
+    for (const id of selectedNodes.value) {
+      const item = nodeMap.value.get(id);
+      if (item) origins.set(id, { x: item.x, y: item.y });
+    }
+    interaction.value = { kind: 'move', start: point, origins, moved: false };
+    bindWindow();
+    return;
+  }
+
+  const edge = hitEdge(point);
+  if (edge) {
+    selectedEdges.value = [edge.id];
+    selectedNodes.value = [];
+    return;
+  }
+
+  if (!event.shiftKey) { selectedNodes.value = []; selectedEdges.value = []; }
+  interaction.value = { kind: 'marquee', start: point, cursor: point };
+  bindWindow();
+}
+
+function onPointerMove(event: PointerEvent) {
+  const point = toCanvas(event);
+  if (!interaction.value) {
+    const node = hitNode(point);
+    hoverNode.value = node?.id ?? null;
+    return;
+  }
+  const state = interaction.value;
+  if (state.kind === 'move') {
+    const dx = point.x - state.start.x;
+    const dy = point.y - state.start.y;
+    if (Math.abs(dx) > 1 || Math.abs(dy) > 1) state.moved = true;
+    config.value = {
+      ...config.value,
+      nodes: config.value.nodes.map((node) => {
+        const origin = state.origins.get(node.id);
+        return origin ? { ...node, x: snapValue(origin.x + dx), y: snapValue(origin.y + dy) } : node;
+      }),
+    };
+    return;
+  }
+  if (state.kind === 'resize') {
+    const node = nodeMap.value.get(state.id);
+    if (!node) return;
+    const dx = point.x - state.start.x;
+    const dy = point.y - state.start.y;
+    const origin = state.origin;
+    let { x, y, width, height } = origin;
+    if (state.handle.includes('e')) width = origin.width + dx;
+    if (state.handle.includes('s')) height = origin.height + dy;
+    if (state.handle.includes('w')) { width = origin.width - dx; x = origin.x + dx; }
+    if (state.handle.includes('n')) { height = origin.height - dy; y = origin.y + dy; }
+    width = Math.min(NODE_MAX.width, Math.max(NODE_MIN.width, snapValue(width)));
+    height = Math.min(NODE_MAX.height, Math.max(NODE_MIN.height, snapValue(height)));
+    if (state.handle.includes('w')) x = origin.x + origin.width - width;
+    if (state.handle.includes('n')) y = origin.y + origin.height - height;
+    config.value = {
+      ...config.value,
+      nodes: config.value.nodes.map((item) => (item.id === state.id ? { ...item, x: snapValue(x), y: snapValue(y), width, height } : item)),
+    };
+    return;
+  }
+  if (state.kind === 'connect' || state.kind === 'marquee') {
+    state.cursor = point;
+    interaction.value = { ...state };
   }
 }
 
-async function downloadPng() {
-  const svg = host.value?.querySelector('svg');
-  if (!svg) return;
-  const rect = svg.getBoundingClientRect();
+function onPointerUp(event: PointerEvent) {
+  const state = interaction.value;
+  interaction.value = null;
+  unbindWindow();
+  if (!state) return;
+  const point = toCanvas(event);
+
+  if (state.kind === 'move') {
+    if (state.moved) commit(config.value);
+    return;
+  }
+  if (state.kind === 'resize') {
+    commit(config.value);
+    return;
+  }
+  if (state.kind === 'connect') {
+    const target = hitNode(point);
+    if (!target) return;
+    const fromId = state.from.node;
+    if (config.value.edges.length >= DIAGRAM_LIMITS.edges) {
+      comment.value = `连线数量已达上限（${DIAGRAM_LIMITS.edges} 条）。`;
+      return;
+    }
+    const edge: DiagramEdge = {
+      id: newDiagramId('e'),
+      from: { node: fromId, side: fromId === target.id ? 'right' : state.from.side },
+      to: { node: target.id, side: fromId === target.id ? 'top' : 'auto' },
+      kind: connector.value,
+      label: '',
+    };
+    commit({ ...config.value, edges: [...config.value.edges, edge] });
+    selectedEdges.value = [edge.id];
+    selectedNodes.value = [];
+    return;
+  }
+  if (state.kind === 'marquee') {
+    const box = {
+      x1: Math.min(state.start.x, point.x), x2: Math.max(state.start.x, point.x),
+      y1: Math.min(state.start.y, point.y), y2: Math.max(state.start.y, point.y),
+    };
+    if (box.x2 - box.x1 < 4 && box.y2 - box.y1 < 4) return;
+    selectedNodes.value = config.value.nodes
+      .filter((node) => node.x < box.x2 && node.x + node.width > box.x1 && node.y < box.y2 && node.y + node.height > box.y1)
+      .map((node) => node.id);
+  }
+}
+
+function bindWindow() {
+  window.addEventListener('pointermove', onPointerMove);
+  window.addEventListener('pointerup', onPointerUp);
+}
+function unbindWindow() {
+  window.removeEventListener('pointermove', onPointerMove);
+  window.removeEventListener('pointerup', onPointerUp);
+}
+onBeforeUnmount(unbindWindow);
+
+/* ---------- 增删改 ---------- */
+const connector = ref<DiagramEdgeKind>('arrow');
+const paletteDrag = ref<{ shape: DiagramShape; x: number; y: number } | null>(null);
+
+function addNode(shape: DiagramShape, at: { x: number; y: number }) {
+  if (config.value.nodes.length >= DIAGRAM_LIMITS.nodes) {
+    comment.value = `节点数量已达上限（${DIAGRAM_LIMITS.nodes} 个）。`;
+    return;
+  }
+  const meta = SHAPE_META[shape];
+  const node: DiagramNode = {
+    id: newDiagramId('n'),
+    shape,
+    x: snapValue(Math.max(0, at.x - meta.width / 2)),
+    y: snapValue(Math.max(0, at.y - meta.height / 2)),
+    width: meta.width,
+    height: meta.height,
+    text: '',
+  };
+  comment.value = '';
+  commit({ ...config.value, nodes: [...config.value.nodes, node] });
+  selectedNodes.value = [node.id];
+  selectedEdges.value = [];
+  void nextTick(() => startEditing(node));
+}
+
+function onPaletteDown(shape: DiagramShape, event: PointerEvent) {
+  event.preventDefault();
+  paletteDrag.value = { shape, x: event.clientX, y: event.clientY };
+  const move = (moveEvent: PointerEvent) => {
+    if (paletteDrag.value) paletteDrag.value = { ...paletteDrag.value, x: moveEvent.clientX, y: moveEvent.clientY };
+  };
+  const up = (upEvent: PointerEvent) => {
+    window.removeEventListener('pointermove', move);
+    window.removeEventListener('pointerup', up);
+    const box = stageRef.value?.getBoundingClientRect();
+    const dragged = Math.hypot(upEvent.clientX - event.clientX, upEvent.clientY - event.clientY) > 6;
+    const inside = box && upEvent.clientX > box.left && upEvent.clientX < box.right && upEvent.clientY > box.top && upEvent.clientY < box.bottom;
+    paletteDrag.value = null;
+    if (dragged && inside) {
+      const relative = { clientX: upEvent.clientX, clientY: upEvent.clientY };
+      addNode(shape, toCanvas(relative));
+      return;
+    }
+    if (!dragged && box) {
+      const relative = { clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 };
+      addNode(shape, toCanvas(relative));
+    }
+  };
+  window.addEventListener('pointermove', move);
+  window.addEventListener('pointerup', up);
+}
+
+function deleteSelection() {
+  if (!selectedNodes.value.length && !selectedEdges.value.length) return;
+  const nodes = new Set(selectedNodes.value);
+  const edges = new Set(selectedEdges.value);
+  comment.value = '';
+  commit({
+    ...config.value,
+    nodes: config.value.nodes.filter((node) => !nodes.has(node.id)),
+    edges: config.value.edges.filter((edge) => !edges.has(edge.id) && !nodes.has(edge.from.node) && !nodes.has(edge.to.node)),
+  });
+  selectedNodes.value = [];
+  selectedEdges.value = [];
+}
+
+function duplicateSelection() {
+  const picked = config.value.nodes.filter((node) => selectedNodes.value.includes(node.id));
+  if (!picked.length) return;
+  const idMap = new Map<string, string>();
+  const copies = picked.map((node) => {
+    const id = newDiagramId('n');
+    idMap.set(node.id, id);
+    return { ...node, id, x: node.x + 24, y: node.y + 24 };
+  });
+  commit({ ...config.value, nodes: [...config.value.nodes, ...copies] });
+  selectedNodes.value = copies.map((node) => node.id);
+}
+
+function copySelection() {
+  clipboard.value = config.value.nodes.filter((node) => selectedNodes.value.includes(node.id)).map((node) => ({ ...node }));
+}
+
+function pasteClipboard() {
+  if (!clipboard.value.length) return;
+  const idMap = new Map<string, string>();
+  const copies = clipboard.value.map((node) => {
+    const id = newDiagramId('n');
+    idMap.set(node.id, id);
+    return { ...node, id, x: node.x + 32, y: node.y + 32 };
+  });
+  commit({ ...config.value, nodes: [...config.value.nodes, ...copies] });
+  selectedNodes.value = copies.map((node) => node.id);
+}
+
+function bringToFront() {
+  if (!selectedNodes.value.length) return;
+  const picked = config.value.nodes.filter((node) => selectedNodes.value.includes(node.id));
+  commit({ ...config.value, nodes: [...config.value.nodes.filter((node) => !selectedNodes.value.includes(node.id)), ...picked] });
+}
+function sendToBack() {
+  if (!selectedNodes.value.length) return;
+  const picked = config.value.nodes.filter((node) => selectedNodes.value.includes(node.id));
+  commit({ ...config.value, nodes: [...picked, ...config.value.nodes.filter((node) => !selectedNodes.value.includes(node.id))] });
+}
+
+function setEdgeKind(kind: DiagramEdgeKind) {
+  if (!selectedEdges.value.length) return;
+  commit({ ...config.value, edges: config.value.edges.map((edge) => (selectedEdges.value.includes(edge.id) ? { ...edge, kind } : edge)) });
+}
+
+/* ---------- 文字编辑 ---------- */
+function startEditing(node: DiagramNode) {
+  selectedNodes.value = [node.id];
+  selectedEdges.value = [];
+  editing.value = { id: node.id, text: node.text };
+  void nextTick(() => editorInput.value?.focus());
+}
+
+function commitEditing() {
+  const state = editing.value;
+  editing.value = null;
+  if (!state) return;
+  const node = nodeMap.value.get(state.id);
+  if (!node || node.text === state.text) return;
+  commit({ ...config.value, nodes: config.value.nodes.map((item) => (item.id === state.id ? { ...item, text: state.text.slice(0, DIAGRAM_LIMITS.textLength) } : item)) });
+}
+
+function startEdgeEditing(edge: DiagramEdge) {
+  const geometry = geometries.value.get(edge.id);
+  if (!geometry) return;
+  editingEdge.value = { id: edge.id, text: edge.label, x: geometry.mid.x, y: geometry.mid.y };
+}
+
+function commitEdgeEditing() {
+  const state = editingEdge.value;
+  editingEdge.value = null;
+  if (!state) return;
+  const edge = config.value.edges.find((item) => item.id === state.id);
+  if (!edge || edge.label === state.text) return;
+  commit({ ...config.value, edges: config.value.edges.map((item) => (item.id === state.id ? { ...item, label: state.text.slice(0, DIAGRAM_LIMITS.labelLength) } : item)) });
+}
+
+function onDoubleClick(event: MouseEvent) {
+  if (!editing.value) {
+    const point = toCanvas(event);
+    const node = hitNode(point);
+    if (node) {
+      startEditing(node);
+      return;
+    }
+    const edge = hitEdge(point);
+    if (edge) startEdgeEditing(edge);
+  }
+}
+
+/* ---------- 右键菜单 ---------- */
+function onContextMenu(event: MouseEvent) {
+  event.preventDefault();
+  const point = toCanvas(event);
+  const node = hitNode(point);
+  const edge = node ? null : hitEdge(point);
+  if (node) {
+    if (!selectedNodes.value.includes(node.id)) {
+      selectedNodes.value = [node.id];
+      selectedEdges.value = [];
+    }
+  } else if (edge) {
+    selectedEdges.value = [edge.id];
+    selectedNodes.value = [];
+  }
+  menu.value = { x: event.clientX, y: event.clientY, node: node?.id, edge: edge?.id };
+}
+
+/* ---------- 键盘 ---------- */
+function onKeyDown(event: KeyboardEvent) {
+  const tag = (event.target as HTMLElement | null)?.tagName;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+  const meta = event.ctrlKey || event.metaKey;
+  if (meta && event.key.toLowerCase() === 'z') {
+    event.preventDefault();
+    if (event.shiftKey) redo();
+    else undo();
+    return;
+  }
+  if (meta && event.key.toLowerCase() === 'y') { event.preventDefault(); redo(); return; }
+  if (meta && event.key.toLowerCase() === 'c') { copySelection(); return; }
+  if (meta && event.key.toLowerCase() === 'v') { event.preventDefault(); pasteClipboard(); return; }
+  if (meta && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelection(); return; }
+  if (meta && event.key.toLowerCase() === 'a') {
+    event.preventDefault();
+    selectedNodes.value = config.value.nodes.map((node) => node.id);
+    return;
+  }
+  if (event.key === 'Delete' || event.key === 'Backspace') {
+    event.preventDefault();
+    deleteSelection();
+    return;
+  }
+  if (event.key === 'Escape') {
+    selectedNodes.value = [];
+    selectedEdges.value = [];
+    menu.value = null;
+    return;
+  }
+  if (event.key.startsWith('Arrow') && selectedNodes.value.length) {
+    event.preventDefault();
+    const step = event.shiftKey ? DIAGRAM_GRID * 4 : snap.value ? DIAGRAM_GRID : 1;
+    const dx = event.key === 'ArrowLeft' ? -step : event.key === 'ArrowRight' ? step : 0;
+    const dy = event.key === 'ArrowUp' ? -step : event.key === 'ArrowDown' ? step : 0;
+    config.value = {
+      ...config.value,
+      nodes: config.value.nodes.map((node) =>
+        selectedNodes.value.includes(node.id) ? { ...node, x: Math.max(0, node.x + dx), y: Math.max(0, node.y + dy) } : node),
+    };
+    debounceCommit();
+  }
+}
+
+let commitTimer: ReturnType<typeof setTimeout> | null = null;
+function debounceCommit() {
+  if (commitTimer) clearTimeout(commitTimer);
+  commitTimer = setTimeout(() => commit(config.value), 350);
+}
+onBeforeUnmount(() => { if (commitTimer) clearTimeout(commitTimer); });
+
+/* ---------- 画布交互：滚轮缩放 ---------- */
+const stageSvgRef = ref<SVGSVGElement | null>(null);
+function onWheel(event: WheelEvent) {
+  if (!event.ctrlKey && !event.metaKey) return;
+  event.preventDefault();
+  const box = stageSvgRef.value?.getBoundingClientRect();
+  const before = zoom.value;
+  setZoom(zoom.value * (event.deltaY < 0 ? 1.1 : 0.9));
+  if (!box || before === zoom.value) return;
+  // 以光标为锚点缩放：滚动位置按比例换算
+  const host = stageRef.value;
+  if (!host) return;
+  const ratio = zoom.value / before;
+  host.scrollLeft = (host.scrollLeft + event.clientX - box.left) * ratio - (event.clientX - box.left);
+  host.scrollTop = (host.scrollTop + event.clientY - box.top) * ratio - (event.clientY - box.top);
+}
+
+/* ---------- 导出 ---------- */
+function download(blob: Blob, extension: string) {
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = `diagram-${Date.now()}.${extension}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
+function exportSvg() {
+  const source = stageSvgRef.value?.querySelector('svg');
+  if (!source) return;
+  const clone = source.cloneNode(true) as SVGSVGElement;
+  clone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
+  clone.setAttribute('width', String(stage.value.width));
+  clone.setAttribute('height', String(stage.value.height));
+  clone.setAttribute('viewBox', `0 0 ${stage.value.width} ${stage.value.height}`);
+  clone.querySelector('.diagram-canvas__grid')?.remove();
+  const background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+  background.setAttribute('width', String(stage.value.width));
+  background.setAttribute('height', String(stage.value.height));
+  background.setAttribute('fill', '#ffffff');
+  clone.insertBefore(background, clone.firstChild);
+  download(new Blob([new XMLSerializer().serializeToString(clone)], { type: 'image/svg+xml;charset=utf-8' }), 'svg');
+}
+
+async function exportPng() {
+  const source = stageSvgRef.value?.querySelector('svg');
+  if (!source) return;
   const scale = 2;
-  const width = Math.max(1, Math.round(rect.width));
-  const height = Math.max(1, Math.round(rect.height));
-  const copy = svg.cloneNode(true) as SVGSVGElement;
-  copy.setAttribute('width', String(width));
-  copy.setAttribute('height', String(height));
-  const source = new XMLSerializer().serializeToString(copy);
-  const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(source)}`;
-  const img = new Image();
+  const clone = source.cloneNode(true) as SVGSVGElement;
+  clone.setAttribute('width', String(stage.value.width));
+  clone.setAttribute('height', String(stage.value.height));
+  clone.setAttribute('viewBox', `0 0 ${stage.value.width} ${stage.value.height}`);
+  clone.querySelector('.diagram-canvas__grid')?.remove();
+  const serialized = new XMLSerializer().serializeToString(clone);
+  const image = new Image();
   await new Promise<void>((resolve, reject) => {
-    img.onload = () => resolve();
-    img.onerror = () => reject(new Error('SVG 渲染失败'));
-    img.src = url;
+    image.onload = () => resolve();
+    image.onerror = () => reject(new Error('图形渲染失败'));
+    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(serialized)}`;
   });
   const canvas = document.createElement('canvas');
-  canvas.width = width * scale;
-  canvas.height = height * scale;
+  canvas.width = Math.max(1, Math.round(stage.value.width * scale));
+  canvas.height = Math.max(1, Math.round(stage.value.height * scale));
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
   ctx.fillStyle = '#ffffff';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  canvas.toBlob((blob) => {
-    if (blob) download(blob, 'png');
-  }, 'image/png');
+  ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+  canvas.toBlob((blob) => { if (blob) download(blob, 'png'); }, 'image/png');
 }
 
-onMounted(() => { void renderPreview(); });
-onBeforeUnmount(() => {
-  ++renderSeq;
-  if (renderTimer) clearTimeout(renderTimer);
+/** 拖拽中的视觉反馈：待落连线 / 框选矩形（在模板里做联合类型窄化不可靠，这里先算好） */
+const connectPreview = computed(() => {
+  const state = interaction.value;
+  if (state?.kind !== 'connect') return null;
+  const node = nodeMap.value.get(state.from.node);
+  if (!node) return null;
+  const start = anchor(node, state.from.side);
+  return { x1: start.x, y1: start.y, x2: state.cursor.x, y2: state.cursor.y };
 });
+const marqueeBox = computed(() => {
+  const state = interaction.value;
+  if (state?.kind !== 'marquee') return null;
+  return {
+    x: Math.min(state.start.x, state.cursor.x),
+    y: Math.min(state.start.y, state.cursor.y),
+    width: Math.abs(state.cursor.x - state.start.x),
+    height: Math.abs(state.cursor.y - state.start.y),
+  };
+});
+
+/* ---------- 右键菜单动作 ---------- */
+function currentEdgeKind(): DiagramEdgeKind {
+  return config.value.edges.find((edge) => edge.id === menu.value?.edge)?.kind ?? 'arrow';
+}
+function menuEditNode() {
+  const id = menu.value?.node;
+  menu.value = null;
+  const node = id ? nodeMap.value.get(id) : null;
+  if (node) startEditing(node);
+}
+function selectAllNodes() {
+  selectedNodes.value = config.value.nodes.map((node) => node.id);
+}
+function menuRun(action: () => void) {
+  menu.value = null;
+  action();
+}
+
+/* ---------- 空状态 / 提示 ---------- */
+const isEmpty = computed(() => !config.value.nodes.length && !isLegacy.value);
+const selectedCount = computed(() => selectedNodes.value.length + selectedEdges.value.length);
+
+onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 </script>
 
 <template>
   <div class="diagram-editor">
-    <aside class="diagram-editor__tools">
-      <strong>模板</strong>
-      <button v-for="t in TEMPLATES" :key="t.name" type="button" @click="useTemplate(t.code)">{{ t.name }}</button>
-      <strong class="diagram-editor__gap">导出</strong>
-      <button type="button" :disabled="rendering || !!previewError || !code.trim()" @click="exportSvg">导出 SVG</button>
-      <button type="button" :disabled="rendering || !!previewError || !code.trim()" @click="exportPng">导出 PNG</button>
+    <!-- 形状面板 -->
+    <aside class="diagram-editor__palette" aria-label="形状面板">
+      <p class="diagram-editor__palette-hint">拖到画布，或点一下直接添加</p>
+      <section v-for="group in SHAPE_GROUPS" :key="group.title">
+        <h4>{{ group.title }}</h4>
+        <div class="diagram-editor__shapes">
+          <button
+            v-for="shape in group.shapes"
+            :key="shape"
+            type="button"
+            :title="SHAPE_META[shape].label"
+            @pointerdown="onPaletteDown(shape, $event)"
+          >
+            <ShapePreview :shape="shape" />
+            <span>{{ SHAPE_META[shape].label }}</span>
+          </button>
+        </div>
+      </section>
+      <section>
+        <h4>连接线</h4>
+        <div class="diagram-editor__connectors">
+          <button
+            v-for="(meta, kind) in EDGE_META"
+            :key="kind"
+            type="button"
+            :class="{ 'is-active': connector === kind }"
+            :title="meta.label"
+            @click="connector = kind as DiagramEdgeKind"
+          >{{ meta.label }}</button>
+        </div>
+        <p class="diagram-editor__palette-note">选中连线后可切换线型</p>
+      </section>
     </aside>
-    <div class="diagram-editor__code">
-      <textarea
-        :value="code"
-        spellcheck="false"
-        aria-label="Mermaid 源码"
-        placeholder="输入 Mermaid 语法，例如 flowchart TD"
-        @input="onInput(($event.target as HTMLTextAreaElement).value)"
-      />
+
+    <!-- 画布 -->
+    <div class="diagram-editor__main">
+      <div class="diagram-editor__bar" aria-label="画布工具">
+        <button type="button" title="撤销 (Ctrl+Z)" :disabled="!history.length" @click="undo">撤销</button>
+        <button type="button" title="重做 (Ctrl+Shift+Z)" :disabled="!future.length" @click="redo">重做</button>
+        <span class="diagram-editor__sep" aria-hidden="true" />
+        <button type="button" :disabled="!selectedCount" @click="duplicateSelection">复制一份</button>
+        <button type="button" :disabled="!selectedCount" @click="deleteSelection">删除</button>
+        <span class="diagram-editor__sep" aria-hidden="true" />
+        <label class="diagram-editor__check">
+          <input v-model="snap" type="checkbox" />
+          网格吸附
+        </label>
+        <span class="diagram-editor__sep" aria-hidden="true" />
+        <button type="button" title="缩小" @click="setZoom(zoom / 1.15)">－</button>
+        <span class="diagram-editor__zoom">{{ Math.round(zoom * 100) }}%</span>
+        <button type="button" title="放大" @click="setZoom(zoom * 1.15)">＋</button>
+        <button type="button" @click="fit">适应</button>
+        <span class="diagram-editor__sep" aria-hidden="true" />
+        <button type="button" :disabled="!config.nodes.length" @click="exportSvg">导出 SVG</button>
+        <button type="button" :disabled="!config.nodes.length" @click="exportPng">导出 PNG</button>
+      </div>
+
+      <p v-if="comment" class="diagram-editor__comment">{{ comment }}</p>
+
+      <div
+        ref="stageRef"
+        class="diagram-editor__stage"
+        tabindex="0"
+        aria-label="流程图画布"
+        @keydown="onKeyDown"
+        @wheel="onWheel"
+      >
+        <svg
+          ref="stageSvgRef"
+          class="diagram-editor__svg"
+          :width="stage.width * zoom"
+          :height="stage.height * zoom"
+          :viewBox="`0 0 ${stage.width} ${stage.height}`"
+          @pointerdown="onPointerDown"
+          @pointermove="onPointerMove"
+          @dblclick="onDoubleClick"
+          @contextmenu="onContextMenu"
+        >
+          <DiagramCanvas
+            :config="config"
+            :selected-nodes="selectedNodes"
+            :selected-edges="selectedEdges"
+            grid
+          />
+
+          <!-- 交互层：手柄、连接点、框选、待落连线 -->
+          <g class="diagram-editor__overlay">
+            <template v-if="selectedNode">
+              <rect
+                class="diagram-editor__selection"
+                :x="selectedNode.x" :y="selectedNode.y"
+                :width="selectedNode.width" :height="selectedNode.height"
+                :stroke-width="1.4 / zoom"
+                fill="none"
+              />
+              <rect
+                v-for="handle in HANDLES"
+                :key="handle.key"
+                class="diagram-editor__handle"
+                :data-handle="handle.key"
+                :x="selectedNode.x + selectedNode.width * handle.x - handleSize / 2"
+                :y="selectedNode.y + selectedNode.height * handle.y - handleSize / 2"
+                :width="handleSize" :height="handleSize"
+                :stroke-width="1 / zoom"
+              />
+            </template>
+
+            <template v-if="portNode && !interaction">
+              <circle
+                v-for="port in portsOf(portNode)"
+                :key="port.side"
+                class="diagram-editor__port"
+                :data-node="portNode.id"
+                :data-side="port.side"
+                :cx="port.x" :cy="port.y" :r="PORT_SIZE / 2"
+                :stroke-width="1.2 / zoom"
+              />
+            </template>
+
+            <path
+              v-if="connectPreview"
+              class="diagram-editor__pending"
+              :d="`M ${connectPreview.x1} ${connectPreview.y1} L ${connectPreview.x2} ${connectPreview.y2}`"
+              :stroke-width="1.6 / zoom"
+              stroke-dasharray="6 4"
+            />
+
+            <rect
+              v-if="marqueeBox"
+              class="diagram-editor__marquee"
+              :x="marqueeBox.x" :y="marqueeBox.y"
+              :width="marqueeBox.width" :height="marqueeBox.height"
+              :stroke-width="1 / zoom"
+            />
+          </g>
+        </svg>
+
+        <!-- 节点文字编辑：贴在节点上，字号随缩放走 -->
+        <textarea
+          v-if="editing"
+          ref="editorInput"
+          v-model="editing.text"
+          class="diagram-editor__text-input"
+          :style="{
+            left: `${(nodeMap.get(editing.id)?.x ?? 0) * zoom}px`,
+            top: `${(nodeMap.get(editing.id)?.y ?? 0) * zoom}px`,
+            width: `${(nodeMap.get(editing.id)?.width ?? 80) * zoom}px`,
+            height: `${Math.max((nodeMap.get(editing.id)?.height ?? 40), 44) * zoom}px`,
+            fontSize: `${13 * zoom}px`,
+          }"
+          @blur="commitEditing"
+          @keydown.enter.exact.prevent="commitEditing"
+          @keydown.esc="editing = null"
+        />
+
+        <!-- 连线标签编辑 -->
+        <input
+          v-if="editingEdge"
+          v-model="editingEdge.text"
+          class="diagram-editor__label-input"
+          :style="{ left: `${editingEdge.x * zoom}px`, top: `${editingEdge.y * zoom}px` }"
+          placeholder="连线文字"
+          @blur="commitEdgeEditing"
+          @keydown.enter.prevent="commitEdgeEditing"
+          @keydown.esc="editingEdge = null"
+        />
+
+        <div v-if="isEmpty" class="diagram-editor__empty">
+          <h3>画一张流程图</h3>
+          <p>从左侧把形状拖进来，拖动节点四边的圆点连到另一个节点即成箭头。</p>
+        </div>
+
+        <!-- 旧版 Mermaid 文档：保留源码，可一键转成画布 -->
+        <div v-else-if="isLegacy" class="diagram-editor__legacy">
+          <h3>这是旧版 Mermaid 源码文档</h3>
+          <p>源码会继续保存在文档里；点下面的按钮把它转成可拖拽的画布。</p>
+          <pre>{{ legacyCode }}</pre>
+          <div class="diagram-editor__legacy-actions">
+            <button type="button" class="diagram-editor__primary" @click="convertLegacy">转换为画布</button>
+            <button type="button" @click="commit(emptyDiagram({ legacyCode: legacyCode }))">清空并新建画布</button>
+          </div>
+        </div>
+
+        <!-- 右键菜单（挂到 body 上，避免祖先 transform 让 fixed 定位跑偏） -->
+        <Teleport to="body">
+        <div
+          v-if="menu"
+          class="diagram-editor__menu"
+          :style="{ left: `${menu.x}px`, top: `${menu.y}px` }"
+          @pointerdown.stop
+        >
+          <template v-if="menu.node">
+            <button type="button" @click="menuEditNode">编辑文字</button>
+            <button type="button" @click="menuRun(duplicateSelection)">复制一份</button>
+            <button type="button" @click="menuRun(bringToFront)">置于顶层</button>
+            <button type="button" @click="menuRun(sendToBack)">置于底层</button>
+            <button type="button" class="is-danger" @click="menuRun(deleteSelection)">删除</button>
+          </template>
+          <template v-else-if="menu.edge">
+            <button
+              v-for="(meta, kind) in EDGE_META"
+              :key="kind"
+              type="button"
+              :class="{ 'is-active': currentEdgeKind() === kind }"
+              @click="menuRun(() => setEdgeKind(kind as DiagramEdgeKind))"
+            >{{ meta.label }}</button>
+            <button type="button" class="is-danger" @click="menuRun(deleteSelection)">删除连线</button>
+          </template>
+          <template v-else>
+            <button type="button" :disabled="!clipboard.length" @click="menuRun(pasteClipboard)">粘贴</button>
+            <button type="button" @click="menuRun(selectAllNodes)">全选</button>
+          </template>
+        </div>
+        </Teleport>
+      </div>
+
+      <p class="diagram-editor__status">
+        {{ config.nodes.length }} 个节点 · {{ config.edges.length }} 条连线
+        <span v-if="selectedCount">（已选中 {{ selectedCount }} 项）</span>
+        <span class="diagram-editor__status-hint">双击节点写文字，双击连线写标签，Ctrl+滚轮缩放</span>
+      </p>
     </div>
-    <div class="diagram-editor__preview">
-      <div v-if="previewError" class="diagram-editor__error">语法错误：{{ previewError }}</div>
-      <div ref="host" class="diagram-editor__host" />
-    </div>
+
+    <!-- 拖动形状时的跟随预览 -->
+    <Teleport to="body">
+      <div
+        v-if="paletteDrag"
+        class="diagram-editor__ghost"
+        :style="{ left: `${paletteDrag.x}px`, top: `${paletteDrag.y}px` }"
+      >
+        <ShapePreview :shape="paletteDrag.shape" />
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
-.diagram-editor { display: flex; min-height: 0; height: 100%; background: #fff; }
-.diagram-editor__tools { display: flex; flex-direction: column; gap: .35rem; width: 8.5rem; flex: 0 0 8.5rem; padding: 1rem .75rem; border-right: 1px solid #dbe2ea; background: #fff; overflow: auto; }
-.diagram-editor__tools strong { font-size: .75rem; color: #475569; }
-.diagram-editor__gap { margin-top: .6rem; }
-.diagram-editor__tools button { padding: .4rem .5rem; border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; text-align: left; font: inherit; font-size: .75rem; cursor: pointer; }
-.diagram-editor__tools button:hover:not(:disabled) { border-color: #6366f1; background: #eef2ff; }
-.diagram-editor__tools button:disabled { opacity: .5; cursor: not-allowed; }
-.diagram-editor__code { flex: 1 1 40%; min-width: 0; display: flex; border-right: 1px solid #e5e7eb; }
-.diagram-editor__code textarea { flex: 1; min-height: 0; padding: 1rem; border: 0; outline: none; resize: none; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .8rem; line-height: 1.6; color: #1f2937; background: #f8fafc; }
-.diagram-editor__preview { flex: 1 1 60%; min-width: 0; overflow: auto; padding: 1.5rem; position: relative; }
-.diagram-editor__host { display: flex; align-items: center; justify-content: center; min-height: 100%; }
-.diagram-editor__host :deep(svg) { max-width: 100%; height: auto; }
-.diagram-editor__error { position: sticky; top: 0; margin-bottom: .75rem; padding: .5rem .75rem; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: .78rem; }
+.diagram-editor { display: flex; height: 100%; min-height: 0; background: #fff; color: var(--iwiki-fg, #111827); }
+
+/* ---------- 形状面板 ---------- */
+.diagram-editor__palette {
+  flex: 0 0 12.5rem; width: 12.5rem; overflow: auto;
+  padding: .75rem .6rem 1.5rem; border-right: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  background: var(--iwiki-muted, #f8fafc);
+}
+.diagram-editor__palette h4 { margin: .7rem 0 .35rem; font-size: .72rem; font-weight: 600; color: var(--iwiki-muted-fg, #64748b); }
+.diagram-editor__palette-hint { margin: 0; font-size: .7rem; color: var(--iwiki-muted-fg, #94a3b8); }
+.diagram-editor__shapes { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; }
+.diagram-editor__shapes button {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  padding: .35rem .2rem; border: 1px solid var(--iwiki-border-subtle, #e2e8f0); border-radius: 6px;
+  background: #fff; color: inherit; font: inherit; font-size: .66rem; cursor: grab; touch-action: none;
+}
+.diagram-editor__shapes button:hover { border-color: var(--iwiki-primary, #2563eb); color: var(--iwiki-primary, #2563eb); }
+.diagram-editor__connectors { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; }
+.diagram-editor__connectors button,
+.diagram-editor button {
+  padding: .3rem .45rem; border: 1px solid var(--iwiki-border-subtle, #e2e8f0); border-radius: 5px;
+  background: #fff; color: inherit; font: inherit; font-size: .72rem; cursor: pointer;
+}
+.diagram-editor__connectors button:hover,
+.diagram-editor button:hover:not(:disabled) { border-color: var(--iwiki-primary, #2563eb); color: var(--iwiki-primary, #2563eb); }
+.diagram-editor__connectors button.is-active { border-color: var(--iwiki-primary, #2563eb); background: var(--iwiki-primary-soft, #e6ecff); color: var(--iwiki-primary, #2563eb); font-weight: 600; }
+.diagram-editor button:disabled { opacity: .45; cursor: not-allowed; }
+.diagram-editor__palette-note { margin: .35rem 0 0; font-size: .66rem; color: var(--iwiki-muted-fg, #94a3b8); }
+
+/* ---------- 工具栏 ---------- */
+.diagram-editor__main { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.diagram-editor__bar {
+  display: flex; align-items: center; flex-wrap: wrap; gap: .3rem; flex-shrink: 0;
+  padding: .4rem .6rem; border-bottom: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+}
+.diagram-editor__sep { width: 1px; height: 1rem; background: var(--iwiki-border-subtle, #e5e7eb); }
+.diagram-editor__check { display: inline-flex; align-items: center; gap: .25rem; font-size: .72rem; }
+.diagram-editor__zoom { min-width: 2.6rem; text-align: center; font-size: .72rem; font-variant-numeric: tabular-nums; }
+.diagram-editor__comment { margin: 0; padding: .4rem .75rem; background: #fffbeb; border-bottom: 1px solid #fde68a; color: #92400e; font-size: .76rem; }
+
+/* ---------- 画布 ---------- */
+.diagram-editor__stage { position: relative; flex: 1; min-height: 0; overflow: auto; background: #fff; }
+.diagram-editor__stage:focus-visible { outline: 2px solid var(--iwiki-primary, #2563eb); outline-offset: -2px; }
+.diagram-editor__svg { display: block; touch-action: none; }
+.diagram-editor__selection { stroke: var(--iwiki-primary, #2563eb); stroke-dasharray: 5 4; }
+.diagram-editor__handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: pointer; }
+.diagram-editor__port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: crosshair; }
+.diagram-editor__pending { fill: none; stroke: var(--iwiki-primary, #2563eb); }
+.diagram-editor__marquee { fill: rgb(37 99 235 / 8%); stroke: var(--iwiki-primary, #2563eb); }
+
+.diagram-editor__text-input,
+.diagram-editor__label-input {
+  position: absolute; z-index: 5; box-sizing: border-box;
+  border: 1px solid var(--iwiki-primary, #2563eb); border-radius: 4px;
+  background: #fff; color: inherit; font-family: inherit; text-align: center;
+  padding: .2rem .3rem; resize: none; outline: none;
+}
+.diagram-editor__label-input { width: 9rem; font-size: .75rem; text-align: left; }
+
+.diagram-editor__empty,
+.diagram-editor__legacy {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  width: min(34rem, 88%); padding: 1.1rem 1.3rem; border-radius: 10px;
+  border: 1px dashed var(--iwiki-border-subtle, #cbd5e1); background: rgb(255 255 255 / 94%);
+  text-align: center;
+}
+.diagram-editor__empty h3,
+.diagram-editor__legacy h3 { margin: 0 0 .35rem; font-size: .95rem; }
+.diagram-editor__empty p,
+.diagram-editor__legacy p { margin: 0; color: var(--iwiki-muted-fg, #64748b); font-size: .78rem; }
+.diagram-editor__legacy { text-align: left; }
+.diagram-editor__legacy pre {
+  max-height: 12rem; overflow: auto; margin: .6rem 0; padding: .5rem .6rem;
+  border-radius: 6px; background: #f8fafc; border: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .72rem; white-space: pre-wrap;
+}
+.diagram-editor__legacy-actions { display: flex; gap: .4rem; justify-content: flex-end; }
+.diagram-editor__primary { border-color: var(--iwiki-primary, #2563eb) !important; background: var(--iwiki-primary, #2563eb) !important; color: #fff !important; }
+
+.diagram-editor__menu {
+  position: fixed; z-index: 40; display: flex; flex-direction: column; min-width: 9rem; padding: .25rem;
+  border: 1px solid var(--iwiki-border-subtle, #e2e8f0); border-radius: 8px; background: #fff;
+  box-shadow: 0 10px 26px rgb(15 23 42 / 16%);
+}
+.diagram-editor__menu button { border: 0; background: transparent; text-align: left; font-size: .78rem; padding: .38rem .5rem; }
+.diagram-editor__menu button:hover { background: var(--iwiki-primary-soft, #eef2ff); }
+.diagram-editor__menu button.is-active { color: var(--iwiki-primary, #2563eb); font-weight: 600; }
+.diagram-editor__menu button.is-danger { color: #b42318; }
+
+.diagram-editor__status {
+  display: flex; gap: .6rem; align-items: center; flex-shrink: 0;
+  margin: 0; padding: .35rem .75rem; border-top: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  color: var(--iwiki-muted-fg, #64748b); font-size: .72rem;
+}
+.diagram-editor__status-hint { margin-left: auto; color: var(--iwiki-muted-fg, #94a3b8); }
+
+.diagram-editor__ghost {
+  position: fixed; z-index: 60; transform: translate(-50%, -50%); pointer-events: none;
+  padding: .2rem; border: 1px solid var(--iwiki-primary, #2563eb); border-radius: 6px; background: #fff;
+  box-shadow: 0 8px 20px rgb(15 23 42 / 18%);
+}
 </style>

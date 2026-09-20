@@ -568,6 +568,19 @@ const pageTypeLabel = computed(() => {
   const type = page.value?.pageType ?? 'doc';
   return PAGE_TYPE_OPTIONS.find((option) => option.type === type)?.label ?? '富文档';
 });
+/**
+ * 简历导出成排版好的矢量 PDF（不是浏览器打印）；
+ * 其他类型保持原来的打印式导出，pdfExporter 为空即走默认。
+ */
+const pdfExporter = computed(() => {
+  if ((page.value?.pageType ?? '') !== 'resume') return undefined;
+  // 按需加载排版库：pdf-lib + fontkit 有 1MB 左右，不该跟着每个页面一起进首屏
+  return async () => {
+    const { exportResumePdf } = await import('@/services/resume-pdf');
+    await exportResumePdf(page.value?.pageConfig, page.value?.title ?? '简历');
+  };
+});
+
 /** 结构化页面的纯文本导出：取阅读区可见文本，避免导出空文件 */
 const plainTextExport = computed(() => {
   const body = docBodyRef.value?.innerText ?? '';
@@ -915,6 +928,7 @@ function formatReadTime(readAt: string): string {
               :markdown="isMarkdownPage ? page.content : undefined"
               :plain-text="plainTextExport"
               :page-type-label="pageTypeLabel"
+              :pdf-exporter="pdfExporter"
             />
           </div>
         </header>

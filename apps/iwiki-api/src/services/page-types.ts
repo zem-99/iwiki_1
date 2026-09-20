@@ -48,7 +48,8 @@ export function normalizePageConfig(type: PageType, value: unknown): PageConfig 
       ...config,
     };
   }
-  if (type === 'diagram') return { version: 1, source: '', ...config };
+  // 流程图默认给一张空画布（节点 + 连线）；旧版 Mermaid 配置里的 code 会原样保留
+  if (type === 'diagram') return { version: 2, nodes: [], edges: [], ...config };
   if (type === 'table') return { version: 1, sheets: [{ id: 'sheet-1', name: 'Sheet 1', rows: [] }], ...config };
   // 新建 PPT 默认给出封面页，避免打开就是空列表
   if (type === 'slides') return {
