@@ -1120,6 +1120,9 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
             <button type="button" class="is-danger" @click="menuRun(deleteSelection)">删除</button>
           </template>
           <template v-else-if="menu.edge">
+            <button type="button" @click="menuRun(reverseSelectedEdge)">反转箭头方向</button>
+            <button type="button" @click="menuRun(resetEdgeRoute)">恢复自动走线</button>
+            <span class="diagram-editor__menu-sep" aria-hidden="true"></span>
             <button
               v-for="(meta, kind) in EDGE_META"
               :key="kind"
@@ -1277,6 +1280,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 .diagram-editor__menu button:hover { background: var(--iwiki-primary-soft, #eef2ff); }
 .diagram-editor__menu button.is-active { color: var(--iwiki-primary, #2563eb); font-weight: 600; }
 .diagram-editor__menu button.is-danger { color: #b42318; }
+.diagram-editor__menu-sep { height: 1px; margin: .25rem .35rem; background: var(--iwiki-border-subtle, #e5e7eb); }
 
 .diagram-editor__status {
   display: flex; gap: .6rem; align-items: center; flex-shrink: 0;
