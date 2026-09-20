@@ -8,6 +8,7 @@
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DiagramCanvas from '@/components/diagram/DiagramCanvas.vue';
+import EdgePreview from '@/components/diagram/EdgePreview.vue';
 import ShapePreview from '@/components/diagram/ShapePreview.vue';
 import { wrapLabel } from '@/components/diagram/text-metrics';
 import {
@@ -42,7 +43,17 @@ const emit = defineEmits<{
 }>();
 
 const config = ref<DiagramConfig>(parseDiagramConfig(props.modelValue));
-const comment = ref('');
+
+/** 画布上方的横幅：info = 操作提示（自动消失），warn = 需要留意的限制 */
+interface Notice { kind: 'info' | 'warn'; text: string }
+const notice = ref<Notice | null>(null);
+let noticeTimer: ReturnType<typeof setTimeout> | null = null;
+function setNotice(kind: Notice['kind'], text: string, autoHide = false) {
+  if (noticeTimer) clearTimeout(noticeTimer);
+  notice.value = text ? { kind, text } : null;
+  if (text && autoHide) noticeTimer = setTimeout(() => { notice.value = null; }, 4000);
+}
+onBeforeUnmount(() => { if (noticeTimer) clearTimeout(noticeTimer); });
 
 watch(
   () => props.modelValue,
@@ -92,11 +103,11 @@ function convertLegacy() {
   if (!window.confirm('把这份 Mermaid 源码转换成交互式画布？原源码会保留在文档里。')) return;
   const converted = mermaidToDiagram(legacyCode.value);
   if (!converted.nodes.length) {
-    comment.value = '没能从源码里认出节点，已创建空白画布；原源码保留在文档中。';
+    setNotice('warn', '没能从源码里认出节点，已创建空白画布；原源码保留在文档中。');
     commit(emptyDiagram({ legacyCode: legacyCode.value }));
     return;
   }
-  comment.value = '';
+  setNotice('info', '');
   commit(converted);
   void nextTick(fit);
 }
@@ -227,7 +238,7 @@ function onPointerDown(event: PointerEvent) {
     return;
   }
   // 2) 连接点：拉一根线出去
-  if (target.classList.contains('diagram-editor__port')) {
+  if (target.classList.contains('diagram-editor__port-hit')) {
     const nodeId = target.getAttribute('data-node') ?? '';
     const side = (target.getAttribute('data-side') ?? 'right') as DiagramSide;
     interaction.value = { kind: 'connect', from: { node: nodeId, side }, cursor: point };
@@ -332,10 +343,13 @@ function onPointerUp(event: PointerEvent) {
   }
   if (state.kind === 'connect') {
     const target = hitNode(point);
-    if (!target) return;
+    if (!target) {
+      setNotice('warn', '连线要落在节点上：把圆点拖进目标节点里面再松手。');
+      return;
+    }
     const fromId = state.from.node;
     if (config.value.edges.length >= DIAGRAM_LIMITS.edges) {
-      comment.value = `连线数量已达上限（${DIAGRAM_LIMITS.edges} 条）。`;
+      setNotice('warn', `连线数量已达上限（${DIAGRAM_LIMITS.edges} 条）。`);
       return;
     }
     const edge: DiagramEdge = {
@@ -384,11 +398,15 @@ onBeforeUnmount(unbindWindow);
 
 /* ---------- 增删改 ---------- */
 const connector = ref<DiagramEdgeKind>('arrow');
+function pickConnector(kind: DiagramEdgeKind) {
+  connector.value = kind;
+  setNotice('info', `已选「${EDGE_META[kind].label}」：把鼠标移到节点上，从四边的小圆点拖到目标节点松手即可。`, true);
+}
 const paletteDrag = ref<{ shape: DiagramShape; x: number; y: number } | null>(null);
 
 function addNode(shape: DiagramShape, at: { x: number; y: number }) {
   if (config.value.nodes.length >= DIAGRAM_LIMITS.nodes) {
-    comment.value = `节点数量已达上限（${DIAGRAM_LIMITS.nodes} 个）。`;
+    setNotice('warn', `节点数量已达上限（${DIAGRAM_LIMITS.nodes} 个）。`);
     return;
   }
   const meta = SHAPE_META[shape];
@@ -401,7 +419,7 @@ function addNode(shape: DiagramShape, at: { x: number; y: number }) {
     height: meta.height,
     text: '',
   };
-  comment.value = '';
+  setNotice('info', '');
   commit({ ...config.value, nodes: [...config.value.nodes, node] });
   selectedNodes.value = [node.id];
   selectedEdges.value = [];
@@ -439,7 +457,7 @@ function deleteSelection() {
   if (!selectedNodes.value.length && !selectedEdges.value.length) return;
   const nodes = new Set(selectedNodes.value);
   const edges = new Set(selectedEdges.value);
-  comment.value = '';
+  setNotice('info', '');
   commit({
     ...config.value,
     nodes: config.value.nodes.filter((node) => !nodes.has(node.id)),
@@ -722,6 +740,25 @@ function menuRun(action: () => void) {
 
 /* ---------- 空状态 / 提示 ---------- */
 const isEmpty = computed(() => !config.value.nodes.length && !isLegacy.value);
+const HINT_KEY = 'iwiki-diagram-connect-hint';
+const hintDismissed = ref(readHintFlag());
+/** 连出第一条线之前一直给操作提示，之后自动收起 */
+const showHint = computed(() => !hintDismissed.value && config.value.nodes.length > 0 && !config.value.edges.length && !isLegacy.value);
+function readHintFlag(): boolean {
+  try {
+    return window.localStorage.getItem(HINT_KEY) === 'off';
+  } catch {
+    return true;
+  }
+}
+function dismissHint() {
+  hintDismissed.value = true;
+  try {
+    window.localStorage.setItem(HINT_KEY, 'off');
+  } catch {
+    /* 隐私模式下写不了，忽略 */
+  }
+}
 const selectedCount = computed(() => selectedNodes.value.length + selectedEdges.value.length);
 
 onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
@@ -748,18 +785,22 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
         </div>
       </section>
       <section>
-        <h4>连接线</h4>
+        <h4>连线样式</h4>
+        <p class="diagram-editor__palette-note">先选样式，再从节点四边的小圆点拖到另一个节点</p>
         <div class="diagram-editor__connectors">
           <button
             v-for="(meta, kind) in EDGE_META"
             :key="kind"
             type="button"
             :class="{ 'is-active': connector === kind }"
-            :title="meta.label"
-            @click="connector = kind as DiagramEdgeKind"
-          >{{ meta.label }}</button>
+            :title="`${meta.label}：从节点四边的小圆点拖到目标节点`"
+            @click="pickConnector(kind as DiagramEdgeKind)"
+          >
+            <EdgePreview :kind="kind as DiagramEdgeKind" />
+            <span>{{ meta.label }}</span>
+          </button>
         </div>
-        <p class="diagram-editor__palette-note">选中连线后可切换线型</p>
+        <p class="diagram-editor__palette-note">选中已有连线也能在这里换样式</p>
       </section>
     </aside>
 
@@ -786,7 +827,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
         <button type="button" :disabled="!config.nodes.length" @click="exportPng">导出 PNG</button>
       </div>
 
-      <p v-if="comment" class="diagram-editor__comment">{{ comment }}</p>
+      <p v-if="notice" class="diagram-editor__notice" :class="`is-${notice.kind}`" role="status">{{ notice.text }}</p>
 
       <div
         ref="stageRef"
@@ -837,15 +878,22 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
             </template>
 
             <template v-if="portNode && !interaction">
-              <circle
-                v-for="port in portsOf(portNode)"
-                :key="port.side"
-                class="diagram-editor__port"
-                :data-node="portNode.id"
-                :data-side="port.side"
-                :cx="port.x" :cy="port.y" :r="PORT_SIZE / 2"
-                :stroke-width="1.2 / zoom"
-              />
+              <!-- 每个连接点两层：外层是更大的透明命中区（好按住），内层是小圆点 -->
+              <g v-for="port in portsOf(portNode)" :key="port.side">
+                <circle
+                  class="diagram-editor__port-hit"
+                  :data-node="portNode.id"
+                  :data-side="port.side"
+                  :cx="port.x" :cy="port.y" :r="PORT_SIZE * 1.1"
+                >
+                  <title>从这里拖到另一个节点即可连线</title>
+                </circle>
+                <circle
+                  class="diagram-editor__port"
+                  :cx="port.x" :cy="port.y" :r="PORT_SIZE / 2"
+                  :stroke-width="1.2 / zoom"
+                />
+              </g>
             </template>
 
             <path
@@ -895,6 +943,13 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
           @keydown.enter.prevent="commitEdgeEditing"
           @keydown.esc="editingEdge = null"
         />
+
+        <div v-if="showHint" class="diagram-editor__hint">
+          <span>
+            <strong>怎么连线：</strong>把鼠标移到节点上 → 四边出现小圆点 → 按住圆点拖到另一个节点松手。双击节点写文字，双击连线写标签。
+          </span>
+          <button type="button" @click="dismissHint">知道了</button>
+        </div>
 
         <div v-if="isEmpty" class="diagram-editor__empty">
           <h3>画一张流程图</h3>
@@ -948,7 +1003,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
       <p class="diagram-editor__status">
         {{ config.nodes.length }} 个节点 · {{ config.edges.length }} 条连线
         <span v-if="selectedCount">（已选中 {{ selectedCount }} 项）</span>
-        <span class="diagram-editor__status-hint">双击节点写文字，双击连线写标签，Ctrl+滚轮缩放</span>
+        <span class="diagram-editor__status-hint">从节点四边的圆点拖出连线 · 双击写文字/标签 · Ctrl+滚轮缩放</span>
       </p>
     </div>
 
@@ -984,6 +1039,13 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 }
 .diagram-editor__shapes button:hover { border-color: var(--iwiki-primary, #2563eb); color: var(--iwiki-primary, #2563eb); }
 .diagram-editor__connectors { display: grid; grid-template-columns: 1fr 1fr; gap: .3rem; }
+.diagram-editor__connectors button {
+  display: flex; flex-direction: column; align-items: center; gap: 2px;
+  color: #475569;
+}
+.diagram-editor__connectors button span { font-size: .68rem; }
+.diagram-editor__connectors button:hover { color: var(--iwiki-primary, #2563eb); }
+.diagram-editor__connectors button.is-active { color: var(--iwiki-primary, #2563eb); }
 .diagram-editor__connectors button,
 .diagram-editor button {
   padding: .3rem .45rem; border: 1px solid var(--iwiki-border-subtle, #e2e8f0); border-radius: 5px;
@@ -1004,7 +1066,9 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 .diagram-editor__sep { width: 1px; height: 1rem; background: var(--iwiki-border-subtle, #e5e7eb); }
 .diagram-editor__check { display: inline-flex; align-items: center; gap: .25rem; font-size: .72rem; }
 .diagram-editor__zoom { min-width: 2.6rem; text-align: center; font-size: .72rem; font-variant-numeric: tabular-nums; }
-.diagram-editor__comment { margin: 0; padding: .4rem .75rem; background: #fffbeb; border-bottom: 1px solid #fde68a; color: #92400e; font-size: .76rem; }
+.diagram-editor__notice { margin: 0; padding: .4rem .75rem; border-bottom: 1px solid transparent; font-size: .76rem; }
+.diagram-editor__notice.is-info { background: #eff6ff; border-bottom-color: #bfdbfe; color: #1e40af; }
+.diagram-editor__notice.is-warn { background: #fffbeb; border-bottom-color: #fde68a; color: #92400e; }
 
 /* ---------- 画布 ---------- */
 .diagram-editor__stage { position: relative; flex: 1; min-height: 0; overflow: auto; background: #fff; }
@@ -1016,7 +1080,9 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 .diagram-editor__marquee { pointer-events: none; }
 .diagram-editor__selection { stroke: var(--iwiki-primary, #2563eb); stroke-dasharray: 5 4; }
 .diagram-editor__handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: pointer; }
-.diagram-editor__port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: crosshair; }
+.diagram-editor__port-hit { fill: transparent; cursor: crosshair; }
+.diagram-editor__port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); pointer-events: none; }
+.diagram-editor__port-hit:hover + .diagram-editor__port { fill: var(--iwiki-primary-soft, #e6ecff); r: 6px; }
 .diagram-editor__pending { fill: none; stroke: var(--iwiki-primary, #2563eb); }
 .diagram-editor__marquee { fill: rgb(37 99 235 / 8%); stroke: var(--iwiki-primary, #2563eb); }
 
@@ -1028,6 +1094,19 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
   padding: .2rem .3rem; resize: none; outline: none;
 }
 .diagram-editor__label-input { width: 9rem; font-size: .75rem; text-align: left; }
+
+.diagram-editor__hint {
+  position: absolute; left: .6rem; right: .6rem; top: .6rem; z-index: 4;
+  display: flex; align-items: center; gap: .6rem;
+  padding: .45rem .7rem; border: 1px solid #bfdbfe; border-radius: 8px;
+  background: #eff6ff; color: #1e40af; font-size: .76rem; line-height: 1.45;
+}
+.diagram-editor__hint span { flex: 1; }
+.diagram-editor__hint button {
+  flex: 0 0 auto; padding: .25rem .55rem; border: 1px solid #93c5fd; border-radius: 5px;
+  background: #fff; color: #1e40af; font: inherit; font-size: .72rem; cursor: pointer;
+}
+.diagram-editor__hint button:hover { border-color: #1e40af; }
 
 .diagram-editor__empty,
 .diagram-editor__legacy {
