@@ -72,10 +72,19 @@ function moveItem(sectionIndex: number, itemIndex: number, delta: number) {
   patchSection(sectionIndex, { items });
 }
 
-/** 「条目」还能再写一段正文；按钮切换这段正文的有无 */
+/** 「条目」还能再写一段正文：没写过的条目不要显示空的「补充说明」占位 */
+const expanded = ref<string[]>([]);
+function showEntryText(entryId: string, text: string | undefined): boolean {
+  return Boolean(text) || expanded.value.includes(entryId);
+}
 function toggleEntryText(sectionIndex: number, itemIndex: number) {
   const entry = config.value.sections[sectionIndex].items[itemIndex];
-  patchItem(sectionIndex, itemIndex, { text: entry.text === undefined ? '' : undefined });
+  if (showEntryText(entry.id, entry.text)) {
+    expanded.value = expanded.value.filter((id) => id !== entry.id);
+    if (entry.text) patchItem(sectionIndex, itemIndex, { text: '' });
+    return;
+  }
+  expanded.value = [...expanded.value, entry.id];
 }
 
 function patchContact(index: number, patch: Record<string, string>) {
@@ -266,7 +275,7 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
                   />
                 </p>
                 <textarea
-                  v-if="entry.text !== undefined"
+                  v-if="showEntryText(entry.id, entry.text)"
                   class="resume-sheet__text resume-edit__input resume-edit__textarea"
                   rows="1"
                   :value="entry.text"
@@ -315,7 +324,7 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
                   <option v-for="item in ITEM_TYPES" :key="item.value" :value="item.value">{{ item.label }}</option>
                 </select>
                 <button v-if="entry.type === 'item'" type="button" class="resume-edit__mini" title="补充说明" @click="toggleEntryText(sectionIndex, itemIndex)">
-                  {{ entry.text === undefined ? '＋正文' : '－正文' }}
+                  {{ showEntryText(entry.id, entry.text) ? '－正文' : '＋正文' }}
                 </button>
                 <button type="button" class="resume-edit__mini" title="上移" :disabled="itemIndex === 0" @click="moveItem(sectionIndex, itemIndex, -1)">↑</button>
                 <button type="button" class="resume-edit__mini" title="下移" :disabled="itemIndex === section.items.length - 1" @click="moveItem(sectionIndex, itemIndex, 1)">↓</button>
