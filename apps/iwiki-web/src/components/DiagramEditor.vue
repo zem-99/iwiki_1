@@ -320,20 +320,26 @@ function onPointerDown(event: PointerEvent) {
     return;
   }
   if (target.classList.contains('diagram-editor__edge-corner-hit') && selectedEdge.value) {
-    const index = Number(target.getAttribute('data-index') ?? '0');
-    const geometry = selectedEdgeGeometry.value;
     const edge = selectedEdge.value;
-    // 手调过折角时，把手的索引对应 edge.via；自动走线时才对应几何折点表
-    const origin = edge.via?.[index] ?? geometry?.points.slice(1, -1)[index] ?? { x: 0, y: 0 };
-    // 第一次拖自动走线的折角时，把当前折点固化成可编辑的折角列表
+    // 把手列表就是画出来的那一份（手调过 = edge.via；自动走线 = 检测到的拐点），
+    // 索引按「离指针最近」来配对，不依赖 DOM 上的 data-index，避免对不上号。
+    const list = selectedEdgeCorners.value.map((corner) => ({ ...corner.point }));
+    if (!list.length) return;
+    let index = 0;
+    let best = Number.POSITIVE_INFINITY;
+    list.forEach((item, i) => {
+      const distance = Math.hypot(item.x - point.x, item.y - point.y);
+      if (distance < best) { best = distance; index = i; }
+    });
+    const origin = { ...list[index] };
+    // 第一次拖：把当前折点固化成可编辑的折角列表（自动走线的那一折不再自动居中）
     if (!edge.via?.length) {
-      const via = (geometry?.points.slice(1, -1) ?? []).map((point) => ({ ...point }));
       config.value = {
         ...config.value,
-        edges: config.value.edges.map((item) => (item.id === edge.id ? { ...item, offset: 0, via } : item)),
+        edges: config.value.edges.map((item) => (item.id === edge.id ? { ...item, offset: 0, via: list } : item)),
       };
     }
-    interaction.value = { kind: 'edge-via', edge: edge.id, index, start: point, origin: { ...origin } };
+    interaction.value = { kind: 'edge-via', edge: edge.id, index, start: point, origin };
     bindWindow();
     return;
   }
