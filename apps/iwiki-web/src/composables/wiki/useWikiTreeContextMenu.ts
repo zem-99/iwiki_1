@@ -29,6 +29,22 @@ export function useWikiTreeContextMenu(options: {
   /** 无 parent = 管理员新建顶级共享空间 */
   const createSpaceAsRoot = ref(false);
 
+  /** 打开「新建子空间」弹窗（侧栏「+」菜单也会用） */
+  function openCreateSubSpace(parentId: string) {
+    createSpaceAsRoot.value = false;
+    createSpaceParentId.value = parentId;
+    newSpaceName.value = '';
+    showCreateSpace.value = true;
+  }
+
+  /** 打开「新建顶级知识库」弹窗 */
+  function openCreateRootSpace() {
+    createSpaceAsRoot.value = true;
+    createSpaceParentId.value = null;
+    newSpaceName.value = '';
+    showCreateSpace.value = true;
+  }
+
   const showRenameSpace = ref(false);
   const renameSpaceId = ref('');
   const renameSpaceName = ref('');
@@ -150,7 +166,10 @@ export function useWikiTreeContextMenu(options: {
       }
 
       if (wiki.canEditPage(page)) {
-        items.push({ id: 'create-sub-page', label: '新建子文档', dividerBefore: true });
+        // 只有富文档 / Markdown 能挂子文档（表格、PPT、流程图等是结构化内容，不做层级）
+        if (!page.pageType || page.pageType === 'doc' || page.pageType === 'md') {
+          items.push({ id: 'create-sub-page', label: '新建子文档', dividerBefore: true });
+        }
         items.push({ id: 'rename-page', label: '重命名', dividerBefore: true });
       }
 
@@ -316,13 +335,19 @@ export function useWikiTreeContextMenu(options: {
 
     if (id === 'create-page' && t.spaceId) {
       closeMenu();
-      await startNewDocument(t.spaceId, null, 'rich', anchorEl.value);
+      await startNewDocument(t.spaceId, null, 'rich', { anchor: anchorEl.value });
       return;
     }
 
     if (id === 'create-sub-page' && t.spaceId && t.pageId) {
+      const parent = wiki.getPage(t.pageId);
+      if (parent?.pageType && parent.pageType !== 'doc' && parent.pageType !== 'md') {
+        window.alert('只有富文档和 Markdown 文档才能包含子文档。');
+        closeMenu();
+        return;
+      }
       closeMenu();
-      await startNewDocument(t.spaceId, t.pageId, 'rich', anchorEl.value);
+      await startNewDocument(t.spaceId, t.pageId, 'rich', { anchor: anchorEl.value });
       return;
     }
 
@@ -488,6 +513,8 @@ export function useWikiTreeContextMenu(options: {
     closeMenu,
     handleMenuSelect,
     showCreateSpace,
+    openCreateSubSpace,
+    openCreateRootSpace,
     newSpaceName,
     createSpaceParentLabel,
     createSpaceAsRoot,

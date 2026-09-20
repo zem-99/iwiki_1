@@ -9,6 +9,7 @@ import WikiTreeBranch, { type BranchNode } from '@/components/WikiTreeBranch.vue
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
 import { useWikiTreeContextMenu } from '@/composables/wiki/useWikiTreeContextMenu';
+import type { PageCreateAction } from '@/composables/wiki/usePageTypeChoice';
 import type { TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
 const route = useRoute();
@@ -26,6 +27,8 @@ const {
   closeMenu,
   handleMenuSelect,
   showCreateSpace,
+  openCreateSubSpace,
+  openCreateRootSpace,
   newSpaceName,
   submitCreateSpace,
   createSpaceParentLabel,
@@ -279,7 +282,9 @@ function toPageNode(
   }
 ): BranchNode {
   const loadedChildren = wiki.getChildPages(spaceId, p.id);
-  const hasChildren = p.hasChildren ?? loadedChildren.length > 0;
+  // 已加载的子文档优先：服务端的 hasChildren 可能是创建子文档之前的旧值，
+  // 用它（false）压住内存里的真实子节点，新建的子文档就不会出现在目录里。
+  const hasChildren = loadedChildren.length > 0 || p.hasChildren === true;
   return {
     kind: hasChildren ? 'folder' : 'file',
     id: `page-${p.id}`,
@@ -497,6 +502,11 @@ async function onDrop(dragged: BranchNode, target: BranchNode) {
     if (!tid) return;
     const targetPage = wiki.getPage(tid);
     if (!targetPage) return;
+    // 只有富文档 / Markdown 能挂子文档（表格、PPT、流程图等结构化内容不做层级）
+    if (targetPage.pageType && targetPage.pageType !== 'doc' && targetPage.pageType !== 'md') {
+      window.alert('只有富文档和 Markdown 文档才能包含子文档。');
+      return;
+    }
     targetSpaceId = targetPage.spaceId;
     targetParentPageId = targetPage.id;
     targetLabel = targetPage.title;
@@ -606,9 +616,23 @@ function goKnowledgeHome() {
 
 async function onHeadAdd(e: MouseEvent) {
   const space = scopedRoot.value;
-  if (!isHome.value && space && wiki.canCreatePageInSpace(space)) {
+  if (isHome.value) {
+    // 主页的「+」直接开建顶级知识库（原来只有一个单项菜单，点了还要再点一次）
+    openCreateRootSpace();
+    return;
+  }
+  if (space && wiki.canCreatePageInSpace(space)) {
+    // 「+」菜单里只放「新建子空间」：顶级知识库在知识库主页（/spaces）创建即可
+    const actions: PageCreateAction[] = [];
+    if (wiki.canCreateSubSpace(space)) {
+      actions.push({ id: 'sub-space', label: '新建子空间', description: '在当前知识库里再分一层目录' });
+    }
     // 菜单贴着「+」弹出（右键那条路径用的是被点的那一行）
-    await startNewDocument(space.id, null, 'rich', e.currentTarget as HTMLElement);
+    const action = await startNewDocument(space.id, null, 'rich', {
+      anchor: e.currentTarget as HTMLElement,
+      actions,
+    });
+    if (action === 'sub-space') openCreateSubSpace(space.id);
     return;
   }
   openMenu(e, rootContextTarget());

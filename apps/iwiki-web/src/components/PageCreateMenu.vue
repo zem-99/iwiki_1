@@ -37,6 +37,10 @@ let previousFocus: HTMLElement | null = null;
 function pick(type: PageType, collabMode: CollabMode) {
   choice.finish({ type, collabMode: choice.personal.value ? 'normal' : collabMode });
 }
+/** 空间类操作（新建子空间 / 新建知识库）：交给调用方执行 */
+function runAction(id: string) {
+  choice.finish({ action: id });
+}
 function close() {
   choice.finish(null);
 }
@@ -101,6 +105,27 @@ onBeforeUnmount(close);
             <span class="create-menu__text">
               <span class="create-menu__label">{{ option.label }}</span>
               <span class="create-menu__desc">{{ option.description }}</span>
+            </span>
+          </button>
+        </section>
+
+        <section v-if="choice.actions.value.length" class="create-menu__group">
+          <p class="create-menu__group-title">空间</p>
+          <button
+            v-for="action in choice.actions.value"
+            :key="action.id"
+            type="button"
+            role="menuitem"
+            @click="runAction(action.id)"
+          >
+            <span class="create-menu__icon create-menu__icon--space" aria-hidden="true">
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3.5 6.5a2 2 0 0 1 2-2h3.2l1.8 2.2h8a2 2 0 0 1 2 2v8.8a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z" />
+              </svg>
+            </span>
+            <span class="create-menu__text">
+              <span class="create-menu__label">{{ action.label }}</span>
+              <span class="create-menu__desc">{{ action.description }}</span>
             </span>
           </button>
         </section>
@@ -187,6 +212,7 @@ onBeforeUnmount(close);
   background: var(--iwiki-muted, #f6f7f9);
   color: #475569;
 }
+.create-menu__icon--space { color: #b45309; border-color: color-mix(in srgb, #f59e0b 40%, transparent); background: #fffbeb; }
 .create-menu__icon--shared { color: var(--iwiki-primary, #2563eb); border-color: color-mix(in srgb, var(--iwiki-primary, #2563eb) 35%, transparent); background: var(--iwiki-primary-soft, #eef2ff); }
 .create-menu__text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
 .create-menu__label { font-size: 0.8125rem; line-height: 1.3; }
