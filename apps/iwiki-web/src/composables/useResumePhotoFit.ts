@@ -8,16 +8,17 @@ import { computed, onBeforeUnmount, onMounted, ref, type CSSProperties, type Ref
  * 照片底边离第一条分区横线很远，看起来头顶被撑开了。
  *
  * 这里按抬头文字的实际高度给照片定尺寸：
- *   - 显示高度 = 文字块高度 × 1.5，夹在 84~128px（照片底边只比文字低一点点）；
- *   - 显示宽度 = 高度 × 原图宽高比（不拉伸、不裁切），最宽 112px；
+ *   - 显示高度 = 文字块高度 × 2，夹在 104~132px（单行联系方式约 104px，两行到顶 132px，
+ *     大致就是「姓名 + 联系方式」那一块的高度再高一点点，不会小到看着像缩略图）；
+ *   - 显示宽度 = 高度 × 原图宽高比（不拉伸、不裁切），最宽 120px；
  *   - 宽高比在图片 load 后从 naturalWidth/naturalHeight 取；编辑器没照片时按 3:4 估。
  *
  * 尺寸通过 CSS 变量交给样式（--resume-photo-h / -w），阅读端、编辑端共用。
  */
-const RATIO = 1.5;
-const MIN_HEIGHT = 84;
-const MAX_HEIGHT = 128;
-const MAX_WIDTH = 112;
+const RATIO = 2;
+const MIN_HEIGHT = 104;
+const MAX_HEIGHT = 132;
+const MAX_WIDTH = 120;
 /** 3:4：证件照最常见比例，没有照片（编辑器占位框）时用它 */
 const DEFAULT_ASPECT = 0.75;
 

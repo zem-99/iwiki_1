@@ -392,8 +392,8 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
 .resume-edit__photo {
   /* 尺寸跟阅读端的照片一致，由 useResumePhotoFit 算好（见 resume-sheet.css 的变量） */
   position: absolute; right: 0; top: 0;
-  width: calc(var(--resume-photo-w, 98px) * var(--resume-photo-scale, 1));
-  height: calc(var(--resume-photo-h, 128px) * var(--resume-photo-scale, 1));
+  width: calc(var(--resume-photo-w, 78px) * var(--resume-photo-scale, 1));
+  height: calc(var(--resume-photo-h, 104px) * var(--resume-photo-scale, 1));
 }
 .resume-edit__photo img { width: 100%; height: 100%; object-fit: cover; }
 .resume-edit__photo--empty {

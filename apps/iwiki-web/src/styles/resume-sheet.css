@@ -55,16 +55,16 @@
  * --resume-photo-scale 不写内联，留给窄屏媒体查询做整体缩放。
  */
 .resume-sheet .resume-sheet__head--photo {
-  --resume-photo-w: 98px;
-  --resume-photo-h: 128px;
+  --resume-photo-w: 78px;
+  --resume-photo-h: 104px;
   --resume-photo-scale: 1;
   min-height: calc(var(--resume-photo-h) * var(--resume-photo-scale));
   padding-right: calc(var(--resume-photo-w) * var(--resume-photo-scale) + 16px);
 }
 .resume-sheet .resume-sheet__photo {
   position: absolute; right: 0; top: 0;
-  width: calc(var(--resume-photo-w, 98px) * var(--resume-photo-scale, 1));
-  height: calc(var(--resume-photo-h, 128px) * var(--resume-photo-scale, 1));
+  width: calc(var(--resume-photo-w, 78px) * var(--resume-photo-scale, 1));
+  height: calc(var(--resume-photo-h, 104px) * var(--resume-photo-scale, 1));
   object-fit: cover;
   background: #f1f5f9;
 }

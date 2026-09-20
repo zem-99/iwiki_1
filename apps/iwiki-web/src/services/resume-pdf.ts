@@ -247,13 +247,13 @@ function headTextHeight(lines: number): number {
 }
 
 /**
- * 照片尺寸：高度 = 抬头文字高度 × 1.5（夹在 84~128px），宽度按原图宽高比、最宽 112px。
+ * 照片尺寸：高度 = 抬头文字高度 × 2（夹在 104~132px），宽度按原图宽高比、最宽 120px。
  * 与纸上 useResumePhotoFit 的规则一一对应，屏幕和 PDF 才长得一样。
  */
 function fitPhoto(image: PDFImage, lines: number) {
   const aspect = image.height > 0 ? image.width / image.height : 0.75;
-  const height = Math.min(128 / (4 / 3), Math.max(84 / (4 / 3), headTextHeight(lines) * 1.5));
-  const width = Math.min(height * aspect, 112 / (4 / 3));
+  const height = Math.min(132 / (4 / 3), Math.max(104 / (4 / 3), headTextHeight(lines) * 2));
+  const width = Math.min(height * aspect, 120 / (4 / 3));
   return { width, height: width / aspect };
 }
 
