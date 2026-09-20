@@ -191,10 +191,14 @@ const edgeDotRadius = computed(() => 7.5 / zoom.value);
 const edgeHitRadius = computed(() => 13 / zoom.value);
 const selectedNode = computed(() => (selectedNodes.value.length === 1 ? nodeMap.value.get(selectedNodes.value[0]) ?? null : null));
 /**
- * 显示连接点的节点：只认悬停，不再回落到「选中节点」。
- * 选中节点的边框被八个缩放手柄占着，再叠四个连接点就会互相抢事件（表现为拖不动缩放手柄）。
+ * 显示连接点的节点：悬停的，或当前选中的那个。
+ * 连接点已经外移到边框之外，和缩放手柄不再重叠，所以选中态也一并显示——
+ * 否则鼠标一移开圆点就消失，没法从选中的节点拉线。
  */
-const portNode = computed(() => (hoverNode.value ? nodeMap.value.get(hoverNode.value) ?? null : null));
+const portNode = computed(() => {
+  const id = hoverNode.value ?? (selectedNodes.value.length === 1 ? selectedNodes.value[0] : null);
+  return id ? nodeMap.value.get(id) ?? null : null;
+});
 
 /** 选中的那条连线：用来画可拖动的端点与中点把手 */
 const selectedEdge = computed(() => (selectedEdges.value.length === 1 ? config.value.edges.find((edge) => edge.id === selectedEdges.value[0]) ?? null : null));
@@ -435,9 +439,11 @@ function onPointerMove(event: PointerEvent) {
       hoverNode.value = node.id;
       return;
     }
-    // 指针移到连接点上时保持悬停：圆点画在节点外面，按节点做命中判定会让它自己消失
+    // 连接点画在节点外面，指针从节点移到圆点会经过一条空隙。
+    // 这段空隙里如果按节点做命中判定就会丢失悬停 → 圆点瞬间消失、根本连不上线。
+    // 因此悬停判定放宽到「节点向外扩一圈」的范围。
     const current = hoverNode.value ? nodeMap.value.get(hoverNode.value) : null;
-    if (current && portsOf(current).some((port) => Math.hypot(port.x - point.x, port.y - point.y) <= PORT_SIZE.value)) return;
+    if (current && pointInNode(point, current, portOffset.value + PORT_SIZE.value)) return;
     hoverNode.value = null;
     return;
   }
