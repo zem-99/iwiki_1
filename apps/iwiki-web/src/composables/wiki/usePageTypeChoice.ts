@@ -2,11 +2,16 @@ import { ref } from 'vue';
 import type { PageType, CollabMode } from '@/stores/wiki';
 
 export type PageCreateChoice = { type: PageType; collabMode: CollabMode };
+/** 菜单里除「文档类型」之外的操作（新建子空间 / 新建知识库等） */
+export interface PageCreateAction { id: string; label: string; description: string }
+export type PageCreateResult = PageCreateChoice | { action: string };
 
 const visible = ref(false);
 const personal = ref(false);
 const position = ref({ top: 80, left: 100 });
-let resolver: ((choice: PageCreateChoice | null) => void) | null = null;
+/** 本次菜单要显示的空间类操作（由调用方按权限给） */
+const actions = ref<PageCreateAction[]>([]);
+let resolver: ((choice: PageCreateResult | null) => void) | null = null;
 
 /**
  * 记录最近一次指针按下的位置作为菜单锚点。
@@ -38,9 +43,14 @@ export function usePageTypeChoice() {
    * 不能只看 document.activeElement：右键菜单里的项点完就被销毁了，
    * 拿它的位置会把菜单锚到一个已经不存在的地方。
    */
-  function choose(isPersonal: boolean, anchor?: HTMLElement | null): Promise<PageCreateChoice | null> {
+  function choose(
+    isPersonal: boolean,
+    anchor?: HTMLElement | null,
+    extraActions: PageCreateAction[] = []
+  ): Promise<PageCreateResult | null> {
     resolver?.(null);
     personal.value = isPersonal;
+    actions.value = extraActions;
     trackPointer();
 
     const explicit = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : null;
@@ -59,12 +69,12 @@ export function usePageTypeChoice() {
     return new Promise((resolve) => { resolver = resolve; });
   }
 
-  function finish(choice: PageCreateChoice | null) {
+  function finish(choice: PageCreateResult | null) {
     visible.value = false;
     const resolve = resolver;
     resolver = null;
     resolve?.(choice);
   }
 
-  return { visible, personal, position, choose, finish };
+  return { visible, personal, position, actions, choose, finish };
 }

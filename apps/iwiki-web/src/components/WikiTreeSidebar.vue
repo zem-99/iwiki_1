@@ -9,6 +9,7 @@ import WikiTreeBranch, { type BranchNode } from '@/components/WikiTreeBranch.vue
 import WikiTreeContextMenu from '@/components/WikiTreeContextMenu.vue';
 import SpaceQuotaDialog from '@/components/SpaceQuotaDialog.vue';
 import { useWikiTreeContextMenu } from '@/composables/wiki/useWikiTreeContextMenu';
+import type { PageCreateAction } from '@/composables/wiki/usePageTypeChoice';
 import type { TreeContextTarget } from '@/composables/wiki/tree-context-types';
 
 const route = useRoute();
@@ -26,6 +27,8 @@ const {
   closeMenu,
   handleMenuSelect,
   showCreateSpace,
+  openCreateSubSpace,
+  openCreateRootSpace,
   newSpaceName,
   submitCreateSpace,
   createSpaceParentLabel,
@@ -607,8 +610,21 @@ function goKnowledgeHome() {
 async function onHeadAdd(e: MouseEvent) {
   const space = scopedRoot.value;
   if (!isHome.value && space && wiki.canCreatePageInSpace(space)) {
+    // 除了文档类型，「+」菜单里也放空间操作：新建子空间 / 新建知识库
+    const actions: PageCreateAction[] = [];
+    if (wiki.canCreateSubSpace(space)) {
+      actions.push({ id: 'sub-space', label: '新建子空间', description: '在当前知识库里再分一层目录' });
+    }
+    if (wiki.isPlatformAdmin) {
+      actions.push({ id: 'root-space', label: '新建共享知识库', description: '创建一个独立的顶级知识库' });
+    }
     // 菜单贴着「+」弹出（右键那条路径用的是被点的那一行）
-    await startNewDocument(space.id, null, 'rich', e.currentTarget as HTMLElement);
+    const action = await startNewDocument(space.id, null, 'rich', {
+      anchor: e.currentTarget as HTMLElement,
+      actions,
+    });
+    if (action === 'sub-space') openCreateSubSpace(space.id);
+    else if (action === 'root-space') openCreateRootSpace();
     return;
   }
   openMenu(e, rootContextTarget());

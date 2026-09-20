@@ -29,6 +29,22 @@ export function useWikiTreeContextMenu(options: {
   /** 无 parent = 管理员新建顶级共享空间 */
   const createSpaceAsRoot = ref(false);
 
+  /** 打开「新建子空间」弹窗（侧栏「+」菜单也会用） */
+  function openCreateSubSpace(parentId: string) {
+    createSpaceAsRoot.value = false;
+    createSpaceParentId.value = parentId;
+    newSpaceName.value = '';
+    showCreateSpace.value = true;
+  }
+
+  /** 打开「新建顶级知识库」弹窗 */
+  function openCreateRootSpace() {
+    createSpaceAsRoot.value = true;
+    createSpaceParentId.value = null;
+    newSpaceName.value = '';
+    showCreateSpace.value = true;
+  }
+
   const showRenameSpace = ref(false);
   const renameSpaceId = ref('');
   const renameSpaceName = ref('');
@@ -316,13 +332,13 @@ export function useWikiTreeContextMenu(options: {
 
     if (id === 'create-page' && t.spaceId) {
       closeMenu();
-      await startNewDocument(t.spaceId, null, 'rich', anchorEl.value);
+      await startNewDocument(t.spaceId, null, 'rich', { anchor: anchorEl.value });
       return;
     }
 
     if (id === 'create-sub-page' && t.spaceId && t.pageId) {
       closeMenu();
-      await startNewDocument(t.spaceId, t.pageId, 'rich', anchorEl.value);
+      await startNewDocument(t.spaceId, t.pageId, 'rich', { anchor: anchorEl.value });
       return;
     }
 
@@ -488,6 +504,8 @@ export function useWikiTreeContextMenu(options: {
     closeMenu,
     handleMenuSelect,
     showCreateSpace,
+    openCreateSubSpace,
+    openCreateRootSpace,
     newSpaceName,
     createSpaceParentLabel,
     createSpaceAsRoot,
