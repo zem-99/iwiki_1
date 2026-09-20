@@ -8,8 +8,10 @@
  * 分区顺序、分区名都由用户决定，不再写死「教育 / 实习 / 项目 / 技能」四块。
  */
 
+import type { ResumeIconKey } from '@/assets/resume-icons';
+
 export type ResumeTemplate = 'single' | 'double' | 'academic';
-export type ResumeContactKind = 'home' | 'email' | 'phone' | 'github' | 'link';
+export type ResumeContactKind = 'home' | 'email' | 'phone' | 'github' | 'linkedin' | 'weixin' | 'link';
 
 export interface ResumeContact {
   id: string;
@@ -57,8 +59,21 @@ export const CONTACT_KINDS: { kind: ResumeContactKind; label: string }[] = [
   { kind: 'email', label: '邮箱' },
   { kind: 'phone', label: '电话' },
   { kind: 'github', label: 'GitHub' },
+  { kind: 'linkedin', label: '领英' },
+  { kind: 'weixin', label: '微信' },
   { kind: 'link', label: '其他链接' },
 ];
+
+/** 联系方式类型 → 图标（Font Awesome 那套 + 通用链接） */
+export const CONTACT_ICON_KEY: Record<ResumeContactKind, ResumeIconKey> = {
+  home: 'home',
+  email: 'envelope',
+  phone: 'phone',
+  github: 'github',
+  linkedin: 'linkedin',
+  weixin: 'weixin',
+  link: 'link',
+};
 
 export function newId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;

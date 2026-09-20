@@ -10,7 +10,8 @@
  */
 import fontkit from '@pdf-lib/fontkit';
 import { PDFDocument, type PDFFont, type PDFImage, type PDFPage, rgb } from 'pdf-lib';
-import { parseResumeConfig, type ResumeConfig } from '@/types/resume';
+import { RESUME_ICONS, type ResumeIconKey } from '@/assets/resume-icons';
+import { CONTACT_ICON_KEY, parseResumeConfig, type ResumeConfig } from '@/types/resume';
 
 /** A4 尺寸（pt） */
 const PAGE = { width: 595.28, height: 841.89 };
@@ -30,6 +31,8 @@ const SIZE = {
 const INK = rgb(0.06, 0.09, 0.16); // #111827
 const SOFT_INK = rgb(0.22, 0.25, 0.31); // #374151
 const PHOTO = { width: 74, height: 96 };
+/** 有照片时抬头要绕开右上角：照片宽度 + 间距（与 resume-sheet.css 的 16px 对应） */
+const PHOTO_GAP = 12;
 
 /** 字体只按需拉取一次；中文字体较大，放在 public 里懒加载，不占首屏包体 */
 const FONT_URL = `${import.meta.env.BASE_URL}fonts/resume-cjk.ttf`;
@@ -166,8 +169,32 @@ class ResumeWriter {
     this.draw(value, right - this.width(value, size), y, size, color, bold);
   }
 
-  drawCentered(value: string, y: number, size: number, color = INK, bold = false) {
-    this.draw(value, (PAGE.width - this.width(value, size)) / 2, y, size, color, bold);
+  /**
+   * 居中：默认按整页内容宽度居中；有照片时把左边距到 (内容宽度 - reserve) 这一段当成可用区，
+   * 于是姓名和联系方式都落在照片左边的安全区里，不会从照片底下穿过去。
+   */
+  drawCentered(value: string, y: number, size: number, color = INK, bold = false, reserve = 0) {
+    const box = CONTENT_WIDTH - reserve;
+    this.draw(value, MARGIN.left + (box - this.width(value, size)) / 2, y, size, color, bold);
+  }
+
+  /**
+   * 画一枚联系方式图标。SVG 的坐标系原点在左上、y 向下，pdf-lib 会把它翻转过来，
+   * 所以这里给的 (x, y) 是图标外框的左上角。
+   */
+  icon(key: ResumeIconKey, x: number, top: number, height: number, color = SOFT_INK) {
+    const glyph = RESUME_ICONS[key] ?? RESUME_ICONS.link;
+    const width = (height * glyph.viewBox[0]) / glyph.viewBox[1];
+    this.page.drawSvgPath(glyph.d, {
+      x,
+      y: top,
+      scale: height / glyph.viewBox[1],
+      // 描边图标：线宽也是 viewBox 单位，pdf-lib 会跟路径一起缩放
+      ...(glyph.stroke
+        ? { borderColor: color, borderWidth: glyph.strokeWidth ?? 1.6 }
+        : { color }),
+    });
+    return width;
   }
 
   get cursor(): number {
@@ -212,22 +239,65 @@ class ResumeWriter {
 /* ------------------------------------------------------------------ */
 function writeHeader(writer: ResumeWriter, resume: ResumeConfig, photo: PDFImage | null) {
   const top = writer.cursor;
+  // 有照片时抬头右边这段要空出来给照片，姓名和联系方式只在左边的安全区里居中
+  const reserve = photo ? PHOTO.width + PHOTO_GAP : 0;
   if (photo) writer.photo(photo);
 
   const name = writer.text(resume.profile.name) || '未命名简历';
-  writer.drawCentered(name, top - SIZE.name, SIZE.name, INK, true);
+  writer.drawCentered(name, top - SIZE.name, SIZE.name, INK, true, reserve);
 
-  const contacts = resume.contacts
-    .map((contact) => writer.text(contact.text).trim())
-    .filter(Boolean)
-    .join('   ·   ');
+  const units = resume.contacts
+    .map((contact) => ({
+      text: writer.text(contact.text).trim(),
+      icon: (CONTACT_ICON_KEY[contact.kind] ?? 'link') as ResumeIconKey,
+    }))
+    .filter((unit) => unit.text);
+
   let used = 0;
-  if (contacts) {
-    for (const line of writer.wrap(contacts, SIZE.contact, CONTENT_WIDTH)) {
-      writer.drawCentered(line, top - SIZE.name - 15 - used, SIZE.contact, SOFT_INK);
+  if (units.length) {
+    const box = CONTENT_WIDTH - reserve;
+    const iconHeight = SIZE.contact * 0.78;
+    const iconGap = 3.4;
+    // 各条联系方式之间只留间距（与 resume-sheet.css 的 14px 对应），不画分隔点
+    const sepWidth = 10.5;
+
+    const measured = units.map((unit) => {
+      const glyph = RESUME_ICONS[unit.icon] ?? RESUME_ICONS.link;
+      const iconWidth = (iconHeight * glyph.viewBox[0]) / glyph.viewBox[1];
+      return { ...unit, iconWidth, width: iconWidth + iconGap + writer.width(unit.text, SIZE.contact) };
+    });
+
+    const lines: (typeof measured)[] = [];
+    let line: typeof measured = [];
+    let lineWidth = 0;
+    for (const item of measured) {
+      const extra = (line.length ? sepWidth : 0) + item.width;
+      if (line.length && lineWidth + extra > box) {
+        lines.push(line);
+        line = [];
+        lineWidth = 0;
+      }
+      lineWidth += (line.length ? sepWidth : 0) + item.width;
+      line.push(item);
+    }
+    if (line.length) lines.push(line);
+
+    for (const row of lines) {
+      const width = row.reduce((sum, item, index) => sum + item.width + (index ? sepWidth : 0), 0);
+      let x = MARGIN.left + (box - width) / 2;
+      // 图标的竖直位置：和文字的中缝对齐（略高于基线）
+      const baseline = top - SIZE.name - 15 - used;
+      row.forEach((item, index) => {
+        if (index) x += sepWidth;
+        writer.icon(item.icon, x, baseline + SIZE.contact * 0.7, iconHeight);
+        x += item.iconWidth + iconGap;
+        writer.draw(item.text, x, baseline, SIZE.contact, SOFT_INK);
+        x += writer.width(item.text, SIZE.contact);
+      });
       used += SIZE.contact + 3.4;
     }
   }
+
   // 有照片时抬头至少要留出照片的高度，没照片就别留空
   const headerHeight = SIZE.name + 15 + used + 12;
   writer.advance(photo ? Math.max(PHOTO.height + 14, headerHeight) : headerHeight);

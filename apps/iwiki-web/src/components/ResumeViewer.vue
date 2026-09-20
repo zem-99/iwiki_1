@@ -1,20 +1,13 @@
 <script setup lang="ts">
 /** 简历阅读端：一张 A4 纸，版式与导出的 PDF 完全一致 */
 import { computed } from 'vue';
-import { parseResumeConfig, type ResumeContactKind } from '@/types/resume';
+import { parseResumeConfig } from '@/types/resume';
+import ResumeContactIcon from '@/components/ResumeContactIcon.vue';
 import '@/styles/resume-sheet.css';
 
 const props = defineProps<{ config?: Record<string, unknown> }>();
 const resume = computed(() => parseResumeConfig(props.config));
 
-/** 联系方式图标：与模板里的 icon 字段对应，用同一套线性图标 */
-const CONTACT_ICON: Record<ResumeContactKind, string[]> = {
-  home: ['M3 10.5 12 3l9 7.5', 'M5.5 9.5V20h13V9.5'],
-  email: ['M3 6h18v12H3z', 'm3 7 9 6 9-6'],
-  phone: ['M6.5 3.5h3l1.5 4-2 1.5a11 11 0 0 0 5 5l1.5-2 4 1.5v3a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 4.5 5.7 2 2 0 0 1 6.5 3.5z'],
-  github: ['M9 19c-4 1.3-4-2.2-5.5-2.7M15 21v-3.5c0-1 .1-1.4-.5-2 2.3-.3 4.5-1.2 4.5-5A4 4 0 0 0 17.9 7a3.7 3.7 0 0 0-.1-2.8s-1.1-.3-3.5 1.3a9.4 9.4 0 0 0-5 0C6.9 3.9 5.8 4.2 5.8 4.2A3.7 3.7 0 0 0 5.7 7 4 4 0 0 0 4.5 10c0 3.8 2.2 4.7 4.5 5-.6.6-.6 1.2-.5 2V21'],
-  link: ['M10 13a5 5 0 0 0 7 0l2-2a5 5 0 0 0-7-7l-1 1', 'M14 11a5 5 0 0 0-7 0l-2 2a5 5 0 0 0 7 7l1-1'],
-};
 const contacts = computed(() => resume.value.contacts.filter((contact) => contact.text.trim()));
 </script>
 
@@ -25,7 +18,6 @@ const contacts = computed(() => resume.value.contacts.filter((contact) => contac
       <h1 class="resume-sheet__name">{{ resume.profile.name || '未命名简历' }}</h1>
       <p v-if="contacts.length" class="resume-sheet__contacts">
         <template v-for="(contact, index) in contacts" :key="contact.id">
-          <span v-if="index" class="resume-sheet__dot" aria-hidden="true">·</span>
           <a
             v-if="contact.href"
             class="resume-sheet__contact"
@@ -33,15 +25,11 @@ const contacts = computed(() => resume.value.contacts.filter((contact) => contac
             target="_blank"
             rel="noopener noreferrer"
           >
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-              <path v-for="(d, i) in CONTACT_ICON[contact.kind]" :key="i" :d="d" />
-            </svg>
+            <ResumeContactIcon :kind="contact.kind" />
             {{ contact.text }}
           </a>
           <span v-else class="resume-sheet__contact">
-            <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true">
-              <path v-for="(d, i) in CONTACT_ICON[contact.kind]" :key="i" :d="d" />
-            </svg>
+            <ResumeContactIcon :kind="contact.kind" />
             {{ contact.text }}
           </span>
         </template>

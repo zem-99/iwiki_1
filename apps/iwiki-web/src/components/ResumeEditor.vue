@@ -18,6 +18,7 @@ import {
   type ResumeContactKind,
   type ResumeItemType,
 } from '@/types/resume';
+import ResumeContactIcon from '@/components/ResumeContactIcon.vue';
 import '@/styles/resume-sheet.css';
 
 const props = defineProps<{ modelValue?: Record<string, unknown> }>();
@@ -187,10 +188,9 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
           />
 
           <p v-if="config.contacts.some((contact) => contact.text.trim())" class="resume-sheet__contacts">
-            <template v-for="(contact, index) in config.contacts.filter((item) => item.text.trim())" :key="contact.id">
-              <span v-if="index" class="resume-sheet__dot" aria-hidden="true">·</span>
-              <span class="resume-sheet__contact">{{ contact.text }}</span>
-            </template>
+            <span v-for="contact in config.contacts.filter((item) => item.text.trim())" :key="contact.id" class="resume-sheet__contact">
+              <ResumeContactIcon :kind="contact.kind" />{{ contact.text }}
+            </span>
           </p>
           <p v-else class="resume-edit__placeholder">在下方填写邮箱、电话等联系方式</p>
 
