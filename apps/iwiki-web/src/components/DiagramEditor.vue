@@ -286,11 +286,20 @@ type Interaction =
   | { kind: 'edge-via'; edge: string; index: number; start: Point; origin: Point };
 
 const interaction = ref<Interaction | null>(null);
-const editing = ref<{ id: string; text: string } | null>(null);
+interface EditingState {
+  id: string;
+  /** 普通形状：整段文字；类图用 title/body 两个字段 */
+  text: string;
+  isClass?: boolean;
+  title?: string;
+  body?: string;
+}
+const editing = ref<EditingState | null>(null);
 const editingEdge = ref<{ id: string; text: string; x: number; y: number } | null>(null);
 const menu = ref<{ x: number; y: number; node?: string; edge?: string } | null>(null);
 const clipboard = ref<DiagramNode[]>([]);
-const editorInput = ref<HTMLTextAreaElement | null>(null);
+const editorInput = ref<HTMLInputElement | HTMLTextAreaElement | null>(null);
+const editBoxRef = ref<HTMLElement | null>(null);
 
 function onPointerDown(event: PointerEvent) {
   if (event.button === 2) return;
@@ -712,17 +721,47 @@ function setEdgeKind(kind: DiagramEdgeKind) {
 function startEditing(node: DiagramNode) {
   selectedNodes.value = [node.id];
   selectedEdges.value = [];
+  if (node.shape === 'umlClass') {
+    // 类图分两栏：第一行是类名（标题栏），其余每行一个属性/方法（正文区）
+    const [title = '', ...rest] = node.text.split('\n');
+    editing.value = { id: node.id, text: node.text, isClass: true, title, body: rest.join('\n') };
+    void nextTick(() => editorInput.value?.focus());
+    return;
+  }
   editing.value = { id: node.id, text: node.text };
   void nextTick(() => editorInput.value?.focus());
+}
+
+/** 类图编辑框：标题占标题栏高度，正文铺在下面 */
+const editingClassNode = computed(() => {
+  const state = editing.value;
+  if (!state?.isClass) return null;
+  return nodeMap.value.get(state.id) ?? null;
+});
+const classTitleHeight = 26;
+
+/** 类图正文输入框（标题按回车跳过来） */
+const classBodyRef = ref<HTMLTextAreaElement | null>(null);
+function focusClassBody() {
+  classBodyRef.value?.focus();
+}
+/** 焦点还在编辑框内就不提交，只有点出去才落库 */
+function onEditBlur(event: FocusEvent) {
+  const next = event.relatedTarget as Node | null;
+  if (next && editBoxRef.value?.contains(next)) return;
+  commitEditing();
 }
 
 function commitEditing() {
   const state = editing.value;
   editing.value = null;
   if (!state) return;
+  const next = state.isClass
+    ? [state.title ?? '', (state.body ?? '').replace(/\s+$/, '')].filter((part, index) => index === 0 || part).join('\n')
+    : state.text;
   const node = nodeMap.value.get(state.id);
-  if (!node || node.text === state.text) return;
-  commit({ ...config.value, nodes: config.value.nodes.map((item) => (item.id === state.id ? { ...item, text: state.text.slice(0, DIAGRAM_LIMITS.textLength) } : item)) });
+  if (!node || node.text === next) return;
+  commit({ ...config.value, nodes: config.value.nodes.map((item) => (item.id === state.id ? { ...item, text: next.slice(0, DIAGRAM_LIMITS.textLength) } : item)) });
 }
 
 function startEdgeEditing(edge: DiagramEdge) {
@@ -1318,12 +1357,46 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
           </g>
         </svg>
 
-        <!-- 节点文字编辑：贴在节点上，字号随缩放走 -->
+        <!-- 类图：标题栏 + 正文区分开编辑，正文每行一个属性/方法 -->
+        <div
+          v-if="editing?.isClass && editingClassNode"
+          ref="editBoxRef"
+          class="diagram-editor__class-input"
+          :style="{
+            left: `${editingClassNode.x * zoom}px`,
+            top: `${editingClassNode.y * zoom}px`,
+            width: `${editingClassNode.width * zoom}px`,
+            height: `${editingClassNode.height * zoom}px`,
+            fontSize: `${13 * zoom}px`,
+          }"
+        >
+          <input
+            ref="editorInput"
+            v-model="editing.title"
+            class="diagram-editor__class-title"
+            :style="{ height: `${classTitleHeight * zoom}px` }"
+            placeholder="类名"
+            @keydown.enter.prevent="focusClassBody"
+            @keydown.esc="editing = null"
+            @blur="onEditBlur"
+          />
+          <textarea
+            ref="classBodyRef"
+            v-model="editing.body"
+            class="diagram-editor__class-body"
+            placeholder="每行一个属性或方法，例如：&#10;+ name: string&#10;+ save(): void"
+            @keydown.esc="editing = null"
+            @blur="onEditBlur"
+          />
+        </div>
+
+        <!-- 其余形状：整段文字编辑 -->
         <textarea
-          v-if="editing"
+          v-else-if="editing"
           ref="editorInput"
           v-model="editing.text"
           class="diagram-editor__text-input"
+          :class="{ 'diagram-editor__text-input--left': ['note', 'text'].includes(nodeMap.get(editing.id)?.shape ?? '') }"
           :style="{
             left: `${(nodeMap.get(editing.id)?.x ?? 0) * zoom}px`,
             top: `${(nodeMap.get(editing.id)?.y ?? 0) * zoom}px`,
@@ -1331,7 +1404,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
             height: `${Math.max((nodeMap.get(editing.id)?.height ?? 40), 44) * zoom}px`,
             fontSize: `${13 * zoom}px`,
           }"
-          @blur="commitEditing"
+          @blur="onEditBlur"
           @keydown.enter.exact.prevent="commitEditing"
           @keydown.esc="editing = null"
         />
@@ -1350,7 +1423,7 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 
         <div v-if="showHint" class="diagram-editor__hint">
           <span>
-            <strong>怎么连线：</strong>把鼠标移到节点上 → 四边出现小圆点 → 按住圆点拖到另一个节点松手。选中一条线后：两端圆点可换接节点、中间圆点可拖走线位置、右键可反转箭头方向。
+            <strong>怎么连线：</strong>把鼠标移到节点上 → 四边出现小圆点 → 按住圆点拖到另一个节点松手。选中一条线后：两端圆点可换接节点、中间圆点可拖走线位置、右键可反转箭头方向。类图的正文区在双击后单独编辑，每行一个属性或方法。
           </span>
           <button type="button" @click="dismissHint">知道了</button>
         </div>
@@ -1514,6 +1587,28 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
   padding: .2rem .3rem; resize: none; outline: none;
 }
 .diagram-editor__label-input { width: 9rem; font-size: .75rem; text-align: left; }
+.diagram-editor__text-input--left { text-align: left; }
+
+/* 类图编辑框：上面标题栏、下面正文区，和画出来的样子对得上 */
+.diagram-editor__class-input {
+  position: absolute; z-index: 5; box-sizing: border-box;
+  display: flex; flex-direction: column;
+  border: 1px solid var(--iwiki-primary, #2563eb); border-radius: 4px;
+  background: #fff; overflow: hidden;
+}
+.diagram-editor__class-title {
+  flex: 0 0 auto; box-sizing: border-box; width: 100%;
+  border: 0; border-bottom: 1px solid var(--iwiki-primary, #2563eb);
+  background: #f8fafc; color: inherit; font: inherit; font-weight: 700; text-align: center;
+  padding: 0 .35rem; outline: none;
+}
+.diagram-editor__class-body {
+  flex: 1 1 auto; box-sizing: border-box; width: 100%; min-height: 0;
+  border: 0; background: transparent; color: inherit; font: inherit;
+  padding: .3rem .4rem; resize: none; outline: none; line-height: 1.25;
+}
+.diagram-editor__class-title::placeholder,
+.diagram-editor__class-body::placeholder { color: #b6bec9; }
 
 .diagram-editor__hint {
   position: absolute; left: .6rem; right: .6rem; top: .6rem; z-index: 4;
