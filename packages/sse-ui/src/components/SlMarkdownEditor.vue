@@ -11,6 +11,7 @@ import {
   plainTextToEditableHtml,
 } from '../markdown/md-html';
 import { handleCodeCopyClick } from '../utils/code-copy';
+import { parseVideoReference } from '../markdown/video-embed';
 import {
   alignMarkdownToDom,
   collectDomText,
@@ -576,6 +577,27 @@ function insertTable() {
   if (td) {
     if (!td.innerHTML.trim()) td.innerHTML = '<br>';
     placeCaretInside(td, false);
+  }
+  emitFromDom();
+}
+
+function insertVideo() {
+  const input = window.prompt('输入集市视频 ID 或链接，例如 8 或 https://ssemarket.cn/video/8');
+  if (input === null) return;
+
+  const videoID = parseVideoReference(input);
+  if (!videoID) {
+    window.alert('视频引用无效，请输入集市视频 ID 或链接');
+    return;
+  }
+
+  focusEditor();
+  const card = insertHtmlAtCaret(markdownToEditableHtml(`{{video:${videoID}}}`));
+  if (card) {
+    const paragraph = document.createElement('p');
+    paragraph.innerHTML = '<br>';
+    card.after(paragraph);
+    placeCaretInside(paragraph, false);
   }
   emitFromDom();
 }
@@ -1231,6 +1253,7 @@ onBeforeUnmount(() => {
           编号
         </button>
         <button type="button" class="sl-live__tool" title="插入表格" @click="insertTable">表格</button>
+        <button type="button" class="sl-live__tool" title="插入集市视频" @click="insertVideo">视频</button>
         <button
           v-if="uploadImage"
           type="button"
@@ -1567,6 +1590,37 @@ onBeforeUnmount(() => {
   padding: 0.12em 0.4em;
   border-radius: 5px;
   border: 1px solid #e2e8f0;
+}
+.sl-live__editor :deep(.sl-md-video-card) {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  gap: 0.7rem;
+  margin: 1rem 0;
+  padding: 0.85rem;
+  border: 1px solid var(--sl-border-subtle, #e8eef5);
+  border-radius: 0.65rem;
+  background: #f8fafc;
+  color: var(--sl-text-primary, #18181b);
+  user-select: none;
+}
+.sl-live__editor :deep(.sl-md-video-card__icon) {
+  display: grid;
+  place-items: center;
+  width: 2rem;
+  height: 2rem;
+  border-radius: 999px;
+  background: #0f172a;
+  color: #f8fafc;
+  font-size: 0.7rem;
+}
+.sl-live__editor :deep(.sl-md-video-card__body) {
+  display: grid;
+  gap: 0.15rem;
+  line-height: 1.35;
+}
+.sl-live__editor :deep(.sl-md-video-card__body small) {
+  color: #64748b;
 }
 
 /* 高级代码块：行号 + 宽松行距 */
