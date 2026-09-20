@@ -1021,3 +1021,60 @@ font-style: italic; margin: 0 0 1rem }` 这种「类 + 元素」的选择器，�
   正式 API 健康检查通过、两个入口均 HTTP 200；
 - 正式产物已核对：`resume-sheet__contact` 预览、`.resume-sheet.resume-sheet h1` 重置段、
   照片变量缺省 78×104、`embed/video/` 内嵌模块都在。
+
+## 三十六、第三十轮：富文本与 PPT 支持粘贴图片（自动上传 + 百分比进度条）（已部署正式环境）
+
+验收要求："实现粘贴图片：在富文本、markdown、PPT 支持粘贴图片（自动上传，有百分比进度条表示进度）。"
+
+现状盘点：Markdown 的两个编辑器（`SlMarkdownEditor` / `SlMarkdownSplitEditor`）此前已有粘贴上传 + 进度条，
+本轮补的是另外两处——**富文本块编辑器完全没有图片能力**（Tiptap schema 里连图片节点都没有，
+粘贴截图会被浏览器当二进制丢掉），**PPT 只是纯文本表单**（标题 + 要点 + 备注，没有图片概念）。
+
+### 1. 富文本（SlBlockEditor）
+
+- 引入 `@tiptap/extension-image@3.31.3`（与现有 `@tiptap/*` 同版本），编辑器与只读渲染器
+  `SlDocViewer` **同时注册**——两边 schema 一致，图片节点才能存进 `docJson`、发布后也渲染得出来；
+- 三条进入方式走同一个上传函数：**粘贴**（`handlePaste` 里先看剪贴板有没有图片文件）、
+  **拖入**（`handleDrop`，插到鼠标落点）、**点工具栏「插图」选文件**；
+- 传参用上层已有的 `uploadImage(file, onProgress)`，逐张串行；单张失败只提示、不影响后面的图；
+- **发起上传时就记下插入位置**：上传耗时里用户可能点到别处，回来插在记下的位置（多张依次往后排），
+  不会插到新光标处；
+- 进度条与 Markdown 编辑器同一套观感（细条 + `图片上传中 42%`，带 `role="progressbar"`），失败给红条；
+- PageEditView 把已有的带进度 `uploadImage` 传给块编辑器；正文图片按版心宽度自适应。
+
+### 2. PPT（SlidesEditor / SlidesViewer）
+
+- 页面数据加 `images: string[]`（`types/slides.ts` 补 `parseSlides`，旧数据没有该字段也能直接用）；
+- 编辑页支持粘贴 / 拖入 / 「＋ 图片」，同一套进度条；图片以缩略图排在正文下方，可单张移除；
+  **上传期间切页也会落到发起上传的那一页**；
+- 阅读端按页渲染图片，演示与「导出 PDF」都带着（打印样式保留图片、隐藏删除按钮）；
+- 每页的 Markdown 投影里写入 `![](url)`，图片因此也能被检索、被导出。
+
+### 3. 实测（测试站）
+
+- **富文本**：新建富文档，连粘 3 张图（8px / 32px / 1200×800 噪点大图，最后一张被前端压成 webp 1200 宽），
+  工具栏显示「插图」、正文里 3 张图都在；**发布后阅读端（SlDocViewer）同样渲染出 3 张**，
+  页面 `docJson` 与 Markdown 投影都写入了 `![alt](url)`；
+- **Markdown**：新建 md 文档粘贴图片，进度条依次显示 **0 → 20 → 40 → 60 → 80 → 完成**，
+  光标处写入 `![](https://…/uploads/files/….png)`；
+- **PPT**：粘贴后缩略图出现在画布下方（进度同样是 0/20/40/60/80），发布后阅读端 `SlidesViewer`
+  渲染出该图；Markdown 投影为 `## 粘贴图片验收\n\n在右侧画布粘贴图片\n\n![](url)`；
+- 验收文档：`验收-粘贴图片-富文本`、`验收-粘贴图片-PPT`（都在 E2E 空间）；
+  截图 `paste-richtext.png`、`paste-ppt-editor.png`。
+
+> 验证手法备注：本地网络几十毫秒就传完，进度条一闪而过；测试时在页面里把 `XMLHttpRequest.send`
+> 延后 1.5s 并补发几个合成的 `progress` 事件，用来确认百分比确实在跟着涨（只影响那次测试的页面）。
+
+### 4. 部署
+
+- master 提交 `2316399`，release `20260920-183001-2316399`；
+- 测试站已部署并完成上面的验收；正式站已部署（部署前自动备份数据库），
+  正式 API 健康检查通过、两个入口均 HTTP 200；
+- 正式产物已核对：`图片上传中`、`sl-block__upload-bar`、`slides-editor__upload-bar`、
+  `slide-form__images` 与 Tiptap 图片扩展（`allowBase64` 配置）都在。
+
+### 5. 已知小事（不影响使用）
+
+`sse-ui` 的 `src/markdown/video-embed.test.ts`（另一条分支带进来的 node:test 用例，4 项全过）
+在 `npx vue-tsc` 下报一条 happy-dom 的 `Window` 类型不匹配，`pack:prod` 走的是 `vite build` 不受影响，
+留待原作者那边顺手修。
