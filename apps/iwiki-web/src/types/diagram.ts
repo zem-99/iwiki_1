@@ -444,9 +444,13 @@ export function parseMermaidFlowchart(code: string): ParsedMermaid {
   return { nodes: [...nodes.values()], edges };
 }
 
-/** 依 BFS 层次给个初始布局，转换后直接能看 */
+/** 依 BFS 层次给个初始布局，转换后直接能看（尊重源码里的方向，回边绕开正向连线） */
 export function mermaidToDiagram(code: string): DiagramConfig {
   const { nodes, edges } = parseMermaidFlowchart(code);
+  const direction = (/^\s*(?:flowchart|graph)\s+(TD|TB|BT|LR|RL)/im.exec(code)?.[1] ?? 'TD').toUpperCase();
+  const vertical = direction !== 'LR' && direction !== 'RL';
+  const reversed = direction === 'BT' || direction === 'RL';
+
   const depth = new Map<string, number>();
   const outgoing = new Map<string, string[]>();
   const incoming = new Map<string, number>();
@@ -455,50 +459,70 @@ export function mermaidToDiagram(code: string): DiagramConfig {
     outgoing.get(edge.from)?.push(edge.to);
     incoming.set(edge.to, (incoming.get(edge.to) ?? 0) + 1);
   }
-  const queue = nodes.filter((node) => (incoming.get(node.key) ?? 0) === 0).map((node) => node.key);
-  for (const key of queue) depth.set(key, 0);
-  while (queue.length) {
-    const key = queue.shift()!;
-    for (const next of outgoing.get(key) ?? []) {
-      // 已经分过层的节点不再因为回边加深：循环结构否则会被推到很远的列上
-      if (depth.has(next)) continue;
-      depth.set(next, (depth.get(key) ?? 0) + 1);
-      queue.push(next);
+  const queue: string[] = [];
+  for (const node of nodes) {
+    if ((incoming.get(node.key) ?? 0) === 0) {
+      depth.set(node.key, 0);
+      queue.push(node.key);
     }
   }
-
-  const columns = new Map<number, string[]>();
-  for (const node of nodes) {
-    const level = depth.get(node.key) ?? 0;
-    columns.set(level, [...(columns.get(level) ?? []), node.key]);
+  for (;;) {
+    while (queue.length) {
+      const key = queue.shift()!;
+      for (const next of outgoing.get(key) ?? []) {
+        // 已经分过层的节点不再因为回边加深：循环结构否则会被推到很远的列上
+        if (depth.has(next)) continue;
+        depth.set(next, (depth.get(key) ?? 0) + 1);
+        queue.push(next);
+      }
+    }
+    // 全是环（没有入度为 0 的节点）时按出现顺序补一个种子，否则所有节点会挤在同一层
+    const missing = nodes.find((node) => !depth.has(node.key));
+    if (!missing) break;
+    depth.set(missing.key, 0);
+    queue.push(missing.key);
   }
 
+  const maxLevel = nodes.reduce((max, node) => Math.max(max, depth.get(node.key) ?? 0), 0);
+  const levelOf = new Map<string, number>();
+  const rows = new Map<number, string[]>();
+  for (const node of nodes) {
+    const raw = depth.get(node.key) ?? 0;
+    const level = reversed ? maxLevel - raw : raw;
+    levelOf.set(node.key, raw);
+    rows.set(level, [...(rows.get(level) ?? []), node.key]);
+  }
+
+  const [stepX, stepY] = vertical ? [210, 150] : [260, 130];
   const idByKey = new Map<string, string>();
   const built: DiagramNode[] = nodes.map((node) => {
-    const level = depth.get(node.key) ?? 0;
-    const index = columns.get(level)!.indexOf(node.key);
+    const level = reversed ? maxLevel - (depth.get(node.key) ?? 0) : depth.get(node.key) ?? 0;
+    const index = rows.get(level)!.indexOf(node.key);
     const meta = SHAPE_META[node.shape];
     const id = newDiagramId('n');
     idByKey.set(node.key, id);
     return {
       id,
       shape: node.shape,
-      x: 60 + level * 260,
-      y: 60 + index * 130,
+      x: 60 + (vertical ? index * stepX : level * stepX),
+      y: 60 + (vertical ? level * stepY : index * stepY),
       width: meta.width,
       height: meta.height,
       text: node.text,
     };
   });
 
+  // 回边（指向同级或更前面的节点）从侧面绕过去，避免和正向连线叠在一起
+  const backSides = vertical ? { from: 'left' as const, to: 'left' as const } : { from: 'bottom' as const, to: 'bottom' as const };
   const mapped: DiagramEdge[] = edges.flatMap((edge) => {
     const from = idByKey.get(edge.from);
     const to = idByKey.get(edge.to);
     if (!from || !to) return [];
+    const isBack = (levelOf.get(edge.to) ?? 0) <= (levelOf.get(edge.from) ?? 0);
     return [{
       id: newDiagramId('e'),
-      from: { node: from, side: 'auto' as const },
-      to: { node: to, side: 'auto' as const },
+      from: { node: from, side: isBack ? backSides.from : ('auto' as const) },
+      to: { node: to, side: isBack ? backSides.to : ('auto' as const) },
       kind: edge.dashed ? 'dashedArrow' as const : 'arrow' as const,
       label: edge.label,
     }];

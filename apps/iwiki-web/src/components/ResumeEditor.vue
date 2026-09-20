@@ -427,9 +427,11 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
 .resume-edit__entry { position: relative; }
 .resume-edit__entry p { display: flex; align-items: baseline; gap: 6px; }
 .resume-edit__entry p.resume-sheet__bullet { display: flex; align-items: flex-start; }
-.resume-edit__input--strong { flex: 1; min-width: 0; font-weight: 700; }
-.resume-edit__input--right { flex: 0 0 auto; width: 12rem; text-align: right; }
-.resume-edit__input--label { flex: 0 0 auto; width: auto; max-width: 11rem; font-weight: 700; color: #0f172a; }
+/* 弹性输入框要显式给 flex：input 默认约 20 字符宽，长内容会被悄悄截断 */
+.resume-edit__entry p .resume-edit__input { flex: 1 1 auto; min-width: 0; }
+.resume-edit__input--strong { font-weight: 700; }
+.resume-edit__entry p .resume-edit__input--right { flex: 0 0 auto; width: 12rem; text-align: right; }
+.resume-edit__entry p .resume-edit__input--label { flex: 0 0 auto; width: auto; max-width: 11rem; font-weight: 700; color: #0f172a; }
 .resume-edit__colon { color: #0f172a; }
 .resume-edit__entry .resume-edit__textarea { flex: 1; min-width: 0; }
 

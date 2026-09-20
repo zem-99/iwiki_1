@@ -98,6 +98,7 @@ function convertLegacy() {
   }
   comment.value = '';
   commit(converted);
+  void nextTick(fit);
 }
 
 /* ---------- 画布尺寸 / 缩放 ---------- */
@@ -205,6 +206,9 @@ const editorInput = ref<HTMLTextAreaElement | null>(null);
 
 function onPointerDown(event: PointerEvent) {
   if (event.button === 2) return;
+  // 不阻止默认行为的话，浏览器会在 SVG 文字上开始划选并把指针序列 cancel 掉，
+  // 拖拽会中途失效（收不到 pointerup）
+  event.preventDefault();
   menu.value = null;
   editing.value = null;
   editingEdge.value = null;
@@ -358,13 +362,23 @@ function onPointerUp(event: PointerEvent) {
   }
 }
 
+function onPointerCancel() {
+  const state = interaction.value;
+  interaction.value = null;
+  unbindWindow();
+  if (!state) return;
+  // 拖拽被打断时保留已经拖到的位置，直接落库
+  if ((state.kind === 'move' && state.moved) || state.kind === 'resize') commit(config.value);
+}
 function bindWindow() {
   window.addEventListener('pointermove', onPointerMove);
   window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerCancel);
 }
 function unbindWindow() {
   window.removeEventListener('pointermove', onPointerMove);
   window.removeEventListener('pointerup', onPointerUp);
+  window.removeEventListener('pointercancel', onPointerCancel);
 }
 onBeforeUnmount(unbindWindow);
 
@@ -995,7 +1009,11 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 /* ---------- 画布 ---------- */
 .diagram-editor__stage { position: relative; flex: 1; min-height: 0; overflow: auto; background: #fff; }
 .diagram-editor__stage:focus-visible { outline: 2px solid var(--iwiki-primary, #2563eb); outline-offset: -2px; }
-.diagram-editor__svg { display: block; touch-action: none; }
+.diagram-editor__svg { display: block; touch-action: none; user-select: none; }
+/* 装饰层（选框/待落连线/框选）不接指针，避免挡住节点与连接点 */
+.diagram-editor__selection,
+.diagram-editor__pending,
+.diagram-editor__marquee { pointer-events: none; }
 .diagram-editor__selection { stroke: var(--iwiki-primary, #2563eb); stroke-dasharray: 5 4; }
 .diagram-editor__handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: pointer; }
 .diagram-editor__port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: crosshair; }

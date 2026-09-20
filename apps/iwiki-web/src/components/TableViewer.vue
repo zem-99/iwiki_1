@@ -15,11 +15,21 @@ watch(sheets, (items) => { if (!items.some((item) => item.id === activeId.value)
 
 /** 与编辑器里的行标头宽度保持一致，读起来才是同一张表 */
 const ROW_HEAD_WIDTH = 44;
-const columns = computed(() => Array.from({ length: sheet.value?.rows[0]?.length ?? 0 }, (_, index) => index));
+/** 和编辑器一样铺开：数据没占满时也要有整张网格，空格子就是空的 */
+const MIN_VISIBLE_COLUMNS = 8;
+const MIN_VISIBLE_ROWS = 14;
+
+const dataColumns = computed(() => sheet.value?.rows[0]?.length ?? 0);
+const dataRows = computed(() => sheet.value?.rows.length ?? 0);
+const columns = computed(() => Array.from({ length: Math.max(dataColumns.value, MIN_VISIBLE_COLUMNS) }, (_, index) => index));
+const rows = computed(() => Array.from({ length: Math.max(dataRows.value, MIN_VISIBLE_ROWS) }, (_, index) => index));
 const widthOf = (index: number) => sheet.value?.columnWidths?.[index] ?? COLUMN_WIDTH.default;
 const heightOf = (index: number) => sheet.value?.rowHeights?.[index] ?? ROW_HEIGHT.default;
 const gridWidth = computed(() => ROW_HEAD_WIDTH + columns.value.reduce((sum, index) => sum + widthOf(index), 0));
 const hasContent = computed(() => (sheet.value?.rows ?? []).some((row) => row.some((cell) => cell.trim().length > 0)));
+function cellAt(row: number, column: number): string {
+  return sheet.value?.rows[row]?.[column] ?? '';
+}
 
 /** 列标：A、B…Z、AA…（与编辑器一致） */
 function columnLabel(index: number): string {
@@ -52,14 +62,14 @@ function columnLabel(index: number): string {
             </tr>
           </thead>
           <tbody>
-            <tr v-for="(row, rowIndex) in sheet.rows" :key="rowIndex">
+            <tr v-for="rowIndex in rows" :key="rowIndex">
               <th
                 scope="row"
                 class="table-viewer__row-head"
                 :style="{ height: `${heightOf(rowIndex)}px` }"
               >{{ rowIndex + 1 }}</th>
               <td
-                v-for="(cell, columnIndex) in row"
+                v-for="columnIndex in columns"
                 :key="columnIndex"
                 :class="{ 'table-viewer__cell--head-row': rowIndex === 0 }"
                 :style="{
@@ -67,7 +77,7 @@ function columnLabel(index: number): string {
                   minWidth: `${widthOf(columnIndex)}px`,
                   height: `${heightOf(rowIndex)}px`,
                 }"
-              >{{ cell }}</td>
+              >{{ cellAt(rowIndex, columnIndex) }}</td>
             </tr>
           </tbody>
         </table>
@@ -81,7 +91,7 @@ function columnLabel(index: number): string {
           :aria-pressed="item.id === sheet.id"
           @click="activeId = item.id"
         >{{ item.name }}</button>
-        <span class="table-viewer__note">{{ sheet.rows.length - 1 }} 行 × {{ columns.length }} 列</span>
+        <span class="table-viewer__note">{{ dataRows - 1 }} 行 × {{ dataColumns }} 列</span>
       </div>
       <p v-if="!hasContent" class="table-viewer__hint">这张表还没有填写内容。</p>
     </template>
