@@ -6,33 +6,18 @@
 import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import mermaid from 'mermaid';
 import DiagramCanvas from '@/components/diagram/DiagramCanvas.vue';
+import { useDiagramGrid } from '@/composables/wiki/useDiagramGrid';
 import { DIAGRAM_FONT } from '@/components/diagram/text-metrics';
 import { emptyDiagram, parseDiagramConfig } from '@/types/diagram';
 
 const props = defineProps<{ config?: Record<string, unknown> }>();
 
+/** 网格开关在阅读页的操作栏上（与分享/收藏/导出同一行），这里只读同一个偏好 */
+const { showGrid } = useDiagramGrid();
+
 const parsed = computed(() => (props.config ? parseDiagramConfig(props.config) : emptyDiagram()));
 const hasNodes = computed(() => parsed.value.nodes.length > 0);
 const legacyCode = computed(() => parsed.value.legacyCode ?? '');
-
-/* 网格：有人觉得带网格更好看、有人觉得干扰，给个开关并记住选择 */
-const GRID_KEY = 'iwiki-diagram-grid';
-const showGrid = ref(readGridPref());
-function readGridPref(): boolean {
-  try {
-    return window.localStorage.getItem(GRID_KEY) !== 'off';
-  } catch {
-    return false;
-  }
-}
-function toggleGrid() {
-  showGrid.value = !showGrid.value;
-  try {
-    window.localStorage.setItem(GRID_KEY, showGrid.value ? 'on' : 'off');
-  } catch {
-    /* 隐私模式下写不了，忽略 */
-  }
-}
 
 /** 画布尺寸按内容外扩一圈，导出的图形不会贴边 */
 const size = computed(() => {
@@ -73,21 +58,6 @@ onBeforeUnmount(() => { ++renderSeq; });
   <div class="diagram-viewer">
     <!-- 可视化画布 -->
     <template v-if="hasNodes">
-      <div class="diagram-viewer__bar">
-        <button
-          type="button"
-          class="diagram-viewer__grid-toggle"
-          :aria-pressed="showGrid"
-          :title="showGrid ? '隐藏背景网格' : '显示背景网格'"
-          @click="toggleGrid"
-        >
-          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
-            <path d="M4 4h16v16H4z" />
-            <path d="M4 10h16M4 16h16M10 4v16M16 4v16" />
-          </svg>
-          {{ showGrid ? '隐藏网格' : '显示网格' }}
-        </button>
-      </div>
       <svg
         class="diagram-viewer__svg"
         :width="size.width"
@@ -117,15 +87,6 @@ onBeforeUnmount(() => { ++renderSeq; });
 
 <style scoped>
 .diagram-viewer { width: 100%; overflow: auto; }
-.diagram-viewer__bar { display: flex; justify-content: flex-end; padding: 0 .25rem .35rem; }
-.diagram-viewer__grid-toggle {
-  display: inline-flex; align-items: center; gap: .3rem;
-  padding: .28rem .55rem; border: 1px solid var(--iwiki-border-subtle, #e5e7eb); border-radius: 6px;
-  background: var(--iwiki-card, #fff); color: var(--iwiki-muted-fg, #64748b);
-  font: inherit; font-size: .72rem; cursor: pointer;
-}
-.diagram-viewer__grid-toggle[aria-pressed="true"] { color: var(--iwiki-primary, #2563eb); border-color: color-mix(in srgb, var(--iwiki-primary, #2563eb) 35%, transparent); }
-.diagram-viewer__grid-toggle:hover { color: var(--iwiki-primary, #2563eb); }
 .diagram-viewer__svg { display: block; max-width: 100%; height: auto; margin: .5rem auto; }
 .diagram-viewer__mermaid { display: flex; justify-content: center; padding: 1rem 0; }
 .diagram-viewer__mermaid :deep(svg) { max-width: 100%; height: auto; }

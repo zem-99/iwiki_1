@@ -30,6 +30,7 @@ import ResumeViewer from '@/components/ResumeViewer.vue';
 import { SlDocViewer } from '@sse/ui';
 import PageTypeBadge from '@/components/PageTypeBadge.vue';
 import PageExportMenu from '@/components/PageExportMenu.vue';
+import { useDiagramGrid } from '@/composables/wiki/useDiagramGrid';
 import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
 
 const {
@@ -209,6 +210,9 @@ async function onToggleFavorite() {
     window.alert(e instanceof Error ? e.message : '操作失败');
   }
 }
+
+/** 流程图：网格显示开关（放在操作栏里，和分享/收藏/导出一行） */
+const { showGrid: showDiagramGrid, toggleGrid: toggleDiagramGrid } = useDiagramGrid();
 
 /** 分享：复制文档链接。编辑者可分享；剪贴板不可用时降级提示 */
 const shareCopied = ref(false);
@@ -921,6 +925,21 @@ function formatReadTime(readAt: string): string {
               @click="onTogglePinned"
             >
               {{ pagePinned ? '取消置顶' : '置顶' }}
+            </button>
+            <button
+              v-if="page.pageType === 'diagram'"
+              type="button"
+              class="doc-article__fav-btn"
+              :class="{ 'doc-article__fav-btn--on': showDiagramGrid }"
+              :aria-pressed="showDiagramGrid"
+              :title="showDiagramGrid ? '隐藏画布背景网格' : '显示画布背景网格'"
+              @click="toggleDiagramGrid"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true">
+                <path d="M4 4h16v16H4z" />
+                <path d="M4 10h16M4 16h16M10 4v16M16 4v16" />
+              </svg>
+              {{ showDiagramGrid ? '隐藏网格' : '显示网格' }}
             </button>
             <!-- 导出：Markdown 源文件 / A4 PDF（结构化成文类型导出纯文本投影） -->
             <PageExportMenu

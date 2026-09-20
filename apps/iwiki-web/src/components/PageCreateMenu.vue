@@ -15,6 +15,7 @@ const menu = ref<HTMLElement | null>(null);
 const GROUPS: { title: string; types: PageType[] }[] = [
   { title: '文档', types: ['doc', 'md'] },
   { title: '结构化内容', types: ['table', 'slides', 'diagram', 'resume'] },
+  { title: '其他', types: ['canvas'] },
 ];
 /** 支持多人实时协作的类型：富文本、表格、PPT、流程图 */
 const SHARED_TYPES: PageType[] = ['doc', 'table', 'slides', 'diagram'];

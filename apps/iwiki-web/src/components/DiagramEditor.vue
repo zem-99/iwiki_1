@@ -9,6 +9,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import DiagramCanvas from '@/components/diagram/DiagramCanvas.vue';
 import EdgePreview from '@/components/diagram/EdgePreview.vue';
+import { useDiagramGrid } from '@/composables/wiki/useDiagramGrid';
 import ShapePreview from '@/components/diagram/ShapePreview.vue';
 import { wrapLabel } from '@/components/diagram/text-metrics';
 import {
@@ -49,6 +50,8 @@ const emit = defineEmits<{
 }>();
 
 const config = ref<DiagramConfig>(parseDiagramConfig(props.modelValue));
+/** 网格显示开关：与阅读页共用同一个偏好 */
+const { showGrid, toggleGrid } = useDiagramGrid();
 
 /** 画布上方的横幅：info = 操作提示（自动消失），warn = 需要留意的限制 */
 interface Notice { kind: 'info' | 'warn'; text: string }
@@ -121,24 +124,7 @@ function convertLegacy() {
 /* ---------- 画布尺寸 / 缩放 ---------- */
 const zoom = ref(1);
 const snap = ref(true);
-/** 背景网格显示开关（与阅读端共用同一个偏好） */
-const GRID_KEY = 'iwiki-diagram-grid';
-const showGrid = ref(readGridPref());
-function readGridPref(): boolean {
-  try {
-    return window.localStorage.getItem(GRID_KEY) !== 'off';
-  } catch {
-    return true;
-  }
-}
-function toggleGrid() {
-  showGrid.value = !showGrid.value;
-  try {
-    window.localStorage.setItem(GRID_KEY, showGrid.value ? 'on' : 'off');
-  } catch {
-    /* 忽略 */
-  }
-}
+
 const stageRef = ref<HTMLElement | null>(null);
 const editorRef = ref<HTMLElement | null>(null);
 /**
