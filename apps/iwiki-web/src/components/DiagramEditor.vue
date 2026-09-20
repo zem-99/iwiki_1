@@ -1088,6 +1088,16 @@ function dismissHint() {
 const selectedCount = computed(() => selectedNodes.value.length + selectedEdges.value.length);
 
 onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
+
+// TEMP-DEBUG：把内部状态挂到 window 上，便于浏览器里排查拖拽问题（验收后删除）
+(window as unknown as Record<string, unknown>).__dg = {
+  get config() { return config.value; },
+  get interaction() { return interaction.value; },
+  get selection() { return { nodes: [...selectedNodes.value], edges: [...selectedEdges.value] }; },
+  get corners() { return selectedEdgeCorners.value; },
+  get geometry() { return selectedEdgeGeometry.value; },
+  get selectedEdge() { return selectedEdge.value; },
+};
 </script>
 
 <template>
