@@ -18,6 +18,8 @@
 }
 
 .resume-sheet__head { position: relative; text-align: center; }
+/* 照片是绝对定位在抬头右上的，抬头必须留出它的高度，否则会压到第一个分区的横线 */
+.resume-sheet__head--photo { min-height: 128px; }
 .resume-sheet__photo {
   position: absolute; right: 0; top: 0;
   width: 98px; height: 128px; object-fit: cover;
