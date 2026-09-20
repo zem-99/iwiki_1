@@ -13,6 +13,7 @@ import TableRow from '@tiptap/extension-table-row';
 import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
+import Image from '@tiptap/extension-image';
 import { common, createLowlight } from 'lowlight';
 
 const props = defineProps<{ doc: Record<string, unknown> }>();
@@ -32,6 +33,8 @@ function mount() {
     extensions: [
       StarterKit.configure({ codeBlock: false }),
       Link.configure({ openOnClick: false, autolink: true }),
+      // 与编辑器同一套 schema：正文里的图片节点要能原样渲染出来
+      Image.configure({ inline: false, allowBase64: false }),
       Table,
       TableRow,
       TableHeader,

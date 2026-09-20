@@ -10,6 +10,7 @@ import TableRow from '@tiptap/extension-table-row';
 import TableCell from '@tiptap/extension-table-cell';
 import TableHeader from '@tiptap/extension-table-header';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
+import Image from '@tiptap/extension-image';
 import { common, createLowlight } from 'lowlight';
 import {
   defaultTableMarkdown,
@@ -49,6 +50,37 @@ const inTable = ref(false);
 const fullscreen = ref(false);
 const language = ref('plaintext');
 
+/* ---------- 图片：粘贴 / 拖入 / 选图 → 上传（带百分比进度）→ 插到记下的位置 ---------- */
+const uploading = ref(false);
+const uploadPercent = ref(0);
+const uploadError = ref('');
+const imageInput = ref<HTMLInputElement | null>(null);
+/** 发起上传时就记下插入点：上传耗时里用户可能点了别处，不能插到新光标处 */
+let pendingPos: number | null = null;
+let insertPos: number | null = null;
+
+/** 从剪贴板/拖拽数据里挑出图片文件（截图、复制的图都是 file 类型） */
+function imagesFrom(data: DataTransfer | null): File[] {
+  if (!data) return [];
+  const files: File[] = [];
+  const items = data.items;
+  if (items) {
+    for (let i = 0; i < items.length; i += 1) {
+      const item = items[i];
+      if (item.kind !== 'file' || !item.type.startsWith('image/')) continue;
+      const file = item.getAsFile();
+      if (file) files.push(file);
+    }
+  }
+  if (!files.length && data.files) {
+    for (let i = 0; i < data.files.length; i += 1) {
+      const file = data.files[i];
+      if (file.type.startsWith('image/')) files.push(file);
+    }
+  }
+  return files;
+}
+
 function markdownToHtml(value: string) {
   return markdownToEditableHtml(value || '');
 }
@@ -75,6 +107,8 @@ const editor = useEditor({
     StarterKit.configure({ codeBlock: false }),
     Link.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
     Placeholder.configure({ placeholder: props.placeholder }),
+    // 图片：粘贴/拖入/选图后上传，节点里只存 URL；宽度交给样式约束
+    Image.configure({ inline: false, allowBase64: false }),
     Table.configure({ resizable: true }),
     TableRow,
     TableHeader,
@@ -106,10 +140,27 @@ const editor = useEditor({
       return false;
     },
     handlePaste(view, event) {
+      // 剪贴板里有图片（截图、复制的图）就走上传，别让浏览器把二进制塞进正文
+      const images = imagesFrom(event.clipboardData);
+      if (images.length) {
+        event.preventDefault();
+        pendingPos = view.state.selection.from;
+        void uploadImages(images);
+        return true;
+      }
       const text = event.clipboardData?.getData('text/plain') ?? '';
       if (!text || (!text.includes('\n') && !/^\s*#{1,6}\s/.test(text))) return false;
       event.preventDefault();
       view.dispatch(view.state.tr.insertText(text));
+      return true;
+    },
+    handleDrop(view, event) {
+      const images = imagesFrom((event as DragEvent).dataTransfer);
+      if (!images.length) return false;
+      event.preventDefault();
+      const at = view.posAtCoords({ left: (event as DragEvent).clientX, top: (event as DragEvent).clientY });
+      pendingPos = at?.pos ?? view.state.selection.from;
+      void uploadImages(images);
       return true;
     },
   },
@@ -261,6 +312,59 @@ function insertCode() {
     if (currentParaEmpty) return chain.setCodeBlock({ language: lang }).run();
     return chain.insertContent({ type: 'codeBlock', attrs: { language: lang || null }, content: [] }).run();
   });
+}
+
+async function uploadImages(files: File[]) {
+  if (!props.uploadImage || !files.length) return;
+  insertPos = pendingPos ?? editor.value?.state.selection.from ?? null;
+  uploadError.value = '';
+  uploadPercent.value = 0;
+  uploading.value = true;
+  try {
+    // 逐张串行：进度条一次只表示一张，失败也不影响后面的图
+    for (const file of files) await uploadOne(file);
+  } finally {
+    uploading.value = false;
+    pendingPos = null;
+    insertPos = null;
+  }
+}
+
+async function uploadOne(file: File) {
+  const upload = props.uploadImage;
+  if (!upload) return;
+  uploadPercent.value = 0;
+  try {
+    const res = await upload(file, (percent) => {
+      uploadPercent.value = percent;
+    });
+    uploadPercent.value = 100;
+    insertImage(res.url, res.alt || file.name.replace(/\.[^.]+$/, ''));
+  } catch (e) {
+    uploadError.value = e instanceof Error ? e.message : '图片上传失败';
+  }
+}
+
+/** 将图片节点插到上传开始时记下的位置（多张图依次排在后面） */
+function insertImage(src: string, alt: string) {
+  const instance = editor.value;
+  if (!instance || instance.isDestroyed) return;
+  const at = Math.min(insertPos ?? instance.state.selection.from, instance.state.doc.content.size);
+  instance.chain().insertContentAt(at, { type: 'image', attrs: { src, alt } }).run();
+  insertPos = at + 1;
+  emitCommitted();
+}
+
+function pickImages() {
+  imageInput.value?.click();
+}
+
+function onImagesPicked(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []).filter((file) => file.type.startsWith('image/'));
+  input.value = '';
+  pendingPos = editor.value?.state.selection.from ?? null;
+  void uploadImages(files);
 }
 
 function insertTable() {
@@ -532,9 +636,26 @@ const headingLabel = computed(() => {
         <option value="sql">SQL</option>
       </select>
       <button type="button" title="插入表格" @click="insertTable">表格</button>
+      <button v-if="uploadImage" type="button" title="插入图片（也可以直接粘贴或把图片拖进来）" @click="pickImages">
+        {{ uploading ? '上传中…' : '插图' }}
+      </button>
 
       <button type="button" class="sl-block__fullscreen" @click="setFullscreen">{{ fullscreen ? '退出全屏' : '全屏' }}</button>
     </div>
+    <p
+      v-if="uploading"
+      class="sl-block__uploading"
+      role="progressbar"
+      aria-live="polite"
+      :aria-valuenow="uploadPercent"
+      aria-valuemin="0"
+      aria-valuemax="100"
+    >
+      <span class="sl-block__upload-bar"><i :style="{ width: uploadPercent + '%' }" /></span>
+      <span class="sl-block__upload-pct">图片上传中 {{ uploadPercent }}%</span>
+    </p>
+    <p v-if="uploadError" class="sl-block__upload-error">{{ uploadError }}</p>
+    <input ref="imageInput" type="file" accept="image/*" multiple class="sl-block__file" @change="onImagesPicked" />
     <div v-if="bubbleVisible" ref="toolbar" class="sl-block__bubble" :style="bubbleStyle">
       <button type="button" @click="toggleMark('bold')">粗体</button>
       <button type="button" @click="toggleMark('italic')">斜体</button>
@@ -598,6 +719,15 @@ const headingLabel = computed(() => {
 <style scoped>
 .sl-block { position: relative; display: flex; flex-direction: column; min-height: 0; height: 100%; background: transparent; }
 .sl-block--fullscreen { position: fixed; inset: 0; z-index: 100; background: #fff; }
+/* 图片上传进度：与 Markdown 编辑器同一套观感（细进度条 + 百分比） */
+.sl-block__uploading { display: flex; align-items: center; gap: .5rem; margin: 0; padding: .3rem 1.5rem; font-size: .75rem; color: #475569; background: #f8fafc; border-bottom: 1px solid #eef2f7; }
+.sl-block__upload-bar { flex: 1; height: .3rem; max-width: 12rem; border-radius: 999px; background: #e2e8f0; overflow: hidden; }
+.sl-block__upload-bar i { display: block; height: 100%; border-radius: 999px; background: #3b82f6; transition: width .15s ease; }
+.sl-block__upload-pct { min-width: 2.6rem; font-variant-numeric: tabular-nums; }
+.sl-block__upload-error { margin: 0; padding: .35rem 1.5rem; font-size: .78rem; color: #b91c1c; background: #fef2f2; border-bottom: 1px solid #fee2e2; }
+.sl-block__file { display: none; }
+/* 粘贴进来的截图按正文宽度自适应，不撑破版心 */
+.sl-block__content img { max-width: 100%; height: auto; border-radius: 4px; }
 .sl-block__chrome { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding: .45rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #fff; }
 .sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .3rem .5rem; font: inherit; font-size: .8125rem; cursor: pointer; }
 .sl-block__chrome .sl-block__select { min-width: 6.5rem; padding: .3rem .45rem; }

@@ -338,6 +338,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
             v-model="content"
             :doc-json="(pageConfig.doc as Record<string, unknown> | undefined) ?? null"
             placeholder="开始输入，或粘贴 Markdown…"
+            :upload-image="uploadImage"
             @update:doc-json="pageConfig = { ...pageConfig, doc: $event }"
           />
           <!-- 存量富文档 fallback：继续使用旧编辑器，避免一次性切换 -->
