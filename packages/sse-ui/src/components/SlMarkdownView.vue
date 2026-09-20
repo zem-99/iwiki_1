@@ -488,21 +488,26 @@ onBeforeUnmount(() => {
   color: #64748b;
 }
 .sl-markdown :deep(.sl-md-figure) {
-  margin: 0 0 1.15rem;
+  /* 相框贴着图片走：图片被缩到上限后不该再撑着一个整栏宽的边框 */
+  width: fit-content;
+  max-width: 100%;
+  margin: 0 auto 1.15rem;
   padding: 0;
   border: 1px solid #e8eef5;
   border-radius: 0.75rem;
   overflow: hidden;
   background: #fcfdff;
   display: block;
-  max-width: 100%;
 }
 .sl-markdown :deep(.sl-md-img) {
   display: block;
-  width: 100%;
-  max-width: 100%;
+  /* 与阅读端其它位置同一套上限（tokens.css 的 --sl-content-img-*）：
+     width 必须是 auto，否则宽度吃满整栏、只被 max-height 压住会把图压变形 */
+  width: auto;
+  max-width: min(100%, var(--sl-content-img-max-width, 720px));
+  max-height: var(--sl-content-img-max-height, 540px);
   height: auto;
-  margin: 0;
+  margin: 0 auto;
   vertical-align: middle;
 }
 .sl-markdown :deep(.sl-md-img-inline) {
