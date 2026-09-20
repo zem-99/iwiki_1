@@ -726,8 +726,14 @@ const headingLabel = computed(() => {
 .sl-block__upload-pct { min-width: 2.6rem; font-variant-numeric: tabular-nums; }
 .sl-block__upload-error { margin: 0; padding: .35rem 1.5rem; font-size: .78rem; color: #b91c1c; background: #fef2f2; border-bottom: 1px solid #fee2e2; }
 .sl-block__file { display: none; }
-/* 粘贴进来的截图按正文宽度自适应，不撑破版心 */
-.sl-block__content img { max-width: 100%; height: auto; border-radius: 4px; }
+/* 粘贴进来的截图统一缩到合适大小：不超过版心、不超过上限，宽高比不变、居中 */
+.sl-block__content img {
+  max-width: min(100%, var(--sl-content-img-max-width, 720px));
+  max-height: var(--sl-content-img-max-height, 540px);
+  width: auto; height: auto;
+  display: block; margin: 1rem auto;
+  border-radius: 4px;
+}
 .sl-block__chrome { display: flex; flex-wrap: wrap; align-items: center; gap: .3rem; padding: .45rem 1.5rem; border-bottom: 1px solid #e5e7eb; background: #fff; }
 .sl-block__chrome button, .sl-block__select, .sl-block__chrome select { border: 1px solid #dbe2ea; border-radius: 5px; background: #fff; color: #334155; padding: .3rem .5rem; font: inherit; font-size: .8125rem; cursor: pointer; }
 .sl-block__chrome .sl-block__select { min-width: 6.5rem; padding: .3rem .45rem; }

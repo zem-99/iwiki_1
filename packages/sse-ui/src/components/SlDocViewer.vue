@@ -57,4 +57,14 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .sl-doc-viewer { display: block; }
+.sl-doc-viewer :deep(img) {
+  /* 只读渲染也要和编辑时一样大，否则「编辑时看到的 = 发布后」又不成立 */
+  max-width: min(100%, var(--sl-content-img-max-width, 720px));
+  max-height: var(--sl-content-img-max-height, 540px);
+  width: auto;
+  height: auto;
+  display: block;
+  margin: 1rem auto;
+  border-radius: 4px;
+}
 </style>

@@ -1,4 +1,7 @@
 :root {
+  /* 正文里图片的显示上限：全站统一按这两个值缩放（宽高比不变、小图不放大、不裁切） */
+  --sl-content-img-max-width: 720px;
+  --sl-content-img-max-height: 540px;
   --sl-bg-base: #F8FAFC;
   --sl-bg-surface: #FFFFFF;
   --sl-bg-muted: #F1F5F9;

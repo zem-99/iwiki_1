@@ -1836,11 +1836,14 @@ onBeforeUnmount(() => {
 }
 
 .sl-live__editor :deep(img) {
-  max-width: 100%;
+  /* 与阅读端、块编辑器同一套上限（见 tokens.css 的 --sl-content-img-*） */
+  max-width: min(100%, var(--sl-content-img-max-width, 720px));
+  max-height: var(--sl-content-img-max-height, 540px);
+  width: auto;
   height: auto;
   border-radius: 8px;
   display: block;
-  margin: 0.5rem 0;
+  margin: 0.5rem auto;
 }
 
 .sl-live__editor :deep(a) {

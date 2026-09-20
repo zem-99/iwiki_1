@@ -158,6 +158,16 @@ onBeforeUnmount(() => {
   line-height: 1.75;
   letter-spacing: -0.01em;
 }
+.sl-markdown :deep(img) {
+  /* 图片统一按上限缩放（与阅读端、编辑器一致），块级图片居中 */
+  max-width: min(100%, var(--sl-content-img-max-width, 720px));
+  max-height: var(--sl-content-img-max-height, 540px);
+  width: auto;
+  height: auto;
+  display: block;
+  margin: 1rem auto;
+  border-radius: 6px;
+}
 .sl-markdown :deep(.sl-md-video-embed) {
   display: block;
   width: 100%;

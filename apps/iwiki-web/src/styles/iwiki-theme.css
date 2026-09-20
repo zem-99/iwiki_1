@@ -491,7 +491,16 @@ html, body {
   margin: 1.75rem 0;
 }
 .iwiki-prose img {
-  max-width: 100%;
+  /*
+   * 图片统一缩到「不超过版心、也不超过 --sl-content-img-max-*」的大小：
+   * 截图动辄 1920px 宽，直接按版心铺满会又宽又高、把正文挤没。
+   * 只设上限、width/height 都 auto，所以宽高比不变、小图也不会被放大。
+   * 这里不改 display（正文里可能有行内小图标），块级图片的居中交给各编辑器自己处理。
+   */
+  max-width: min(100%, var(--sl-content-img-max-width, 720px));
+  max-height: var(--sl-content-img-max-height, 540px);
+  width: auto;
+  height: auto;
   border-radius: var(--iwiki-radius);
 }
 
