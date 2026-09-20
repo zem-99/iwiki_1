@@ -726,8 +726,12 @@ const headingLabel = computed(() => {
 .sl-block__upload-pct { min-width: 2.6rem; font-variant-numeric: tabular-nums; }
 .sl-block__upload-error { margin: 0; padding: .35rem 1.5rem; font-size: .78rem; color: #b91c1c; background: #fef2f2; border-bottom: 1px solid #fee2e2; }
 .sl-block__file { display: none; }
-/* 粘贴进来的截图统一缩到合适大小：不超过版心、不超过上限，宽高比不变、居中 */
-.sl-block__content img {
+/*
+ * 粘贴进来的截图统一缩到合适大小：不超过版心、不超过上限，宽高比不变、居中。
+ * 注意：编辑器内容由 Tiptap 生成，`.sl-block__content` 上没有 scoped 属性，
+ * 必须从模板里的 `.sl-block__canvas` 用 :deep() 往下选（同文件 806 行那条注释）。
+ */
+.sl-block__canvas :deep(.sl-block__content img) {
   max-width: min(100%, var(--sl-content-img-max-width, 720px));
   max-height: var(--sl-content-img-max-height, 540px);
   width: auto; height: auto;
