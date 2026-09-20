@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue';
 import type { CanvasConfig, CanvasElement, CanvasElementKind } from '@/types/canvas';
 
 const props = defineProps<{ modelValue?: Record<string, unknown> }>();
@@ -15,6 +15,8 @@ const config = computed<CanvasConfig>(() => {
   };
 });
 const selectedId = ref<string | null>(null);
+/** 正在编辑文字的文本元素：只有它渲染可输入的 textarea，其余时候只是展示 */
+const editingId = ref<string | null>(null);
 const dragging = ref<{ id: string; dx: number; dy: number } | null>(null);
 const editorRef = ref<HTMLElement | null>(null);
 /** 键盘只在「在画布里点过」之后才响应，避免在页面别处打字时误删元素 */
@@ -79,6 +81,7 @@ function removeSelected() {
   const target = selected.value;
   if (!target) return;
   hint.value = '';
+  if (editingId.value === target.id) editingId.value = null;
   update(config.value.elements.filter((el) => el.id !== target.id));
   selectedId.value = null;
 }
@@ -115,6 +118,8 @@ const dragBefore = ref<CanvasElement[] | null>(null);
 
 function startDrag(event: PointerEvent, el: CanvasElement) {
   selectedId.value = el.id;
+  // 点别的元素时先退出文字编辑（双击才会重新进入编辑）
+  if (editingId.value && editingId.value !== el.id) editingId.value = null;
   hint.value = '';
   dragBefore.value = config.value.elements;
   dragging.value = { id: el.id, dx: event.clientX - el.x, dy: event.clientY - el.y };
@@ -150,6 +155,22 @@ function stopDrag() {
   }
 }
 
+/** 双击文本元素进入编辑：单击只选中，退格才能删掉整个元素 */
+function startEditing(el: CanvasElement) {
+  if (el.kind !== 'text') return;
+  selectedId.value = el.id;
+  editingId.value = el.id;
+  void nextTick(() => {
+    const box = editorRef.value?.querySelector<HTMLTextAreaElement>('textarea');
+    box?.focus();
+    box?.setSelectionRange(box.value.length, box.value.length);
+  });
+}
+
+function stopEditing() {
+  editingId.value = null;
+}
+
 /** 输入文字：逐字输入不写历史（文本框自身的撤销足够用） */
 function updateText(el: CanvasElement, value: string) {
   update(config.value.elements.map((item) => (item.id === el.id ? { ...item, content: value } : item)), { keepHistory: true });
@@ -159,8 +180,14 @@ function updateText(el: CanvasElement, value: string) {
 function onKeyDown(event: KeyboardEvent) {
   if (!engaged.value) return;
   const target = event.target as HTMLElement | null;
-  // 正在文本框里打字时只让开删除类按键，其余交给浏览器
-  const typing = target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT';
+  // 正在编辑文字：所有按键都交给文本框（Esc 退出编辑），否则退格既删字又删元素
+  if (target?.tagName === 'TEXTAREA' || target?.tagName === 'INPUT' || target?.isContentEditable) {
+    if (event.key === 'Escape') {
+      stopEditing();
+      target.blur();
+    }
+    return;
+  }
   const meta = event.ctrlKey || event.metaKey;
 
   if (meta && event.key.toLowerCase() === 'z') {
@@ -172,7 +199,6 @@ function onKeyDown(event: KeyboardEvent) {
   if (meta && event.key.toLowerCase() === 'y') { event.preventDefault(); redo(); return; }
   if (meta && event.key.toLowerCase() === 'd') { event.preventDefault(); duplicateSelected(); return; }
   if (meta && event.key.toLowerCase() === 'a') return; // 交给浏览器（选中文本）
-  if (typing) return;
   if (event.key === 'Delete' || event.key === 'Backspace') {
     if (!selected.value) return;
     event.preventDefault();
@@ -225,7 +251,7 @@ onBeforeUnmount(() => {
 
       <p class="canvas-editor__hint">
         {{ selected ? 'Delete / 退格 删除选中元素，方向键微调位置' : '点选元素后可用 Delete / 退格 删除' }}<br />
-        Ctrl+Z 撤销 · Ctrl+D 复制一份
+        双击文本元素编辑文字 · Ctrl+Z 撤销 · Ctrl+D 复制一份
       </p>
     </aside>
 
@@ -236,7 +262,7 @@ onBeforeUnmount(() => {
         @pointermove="moveDrag"
         @pointerup="stopDrag"
         @pointercancel="stopDrag"
-        @pointerdown="selectedId = null"
+        @pointerdown="selectedId = null; stopEditing()"
       >
         <div
           v-for="el in config.elements"
@@ -245,13 +271,16 @@ onBeforeUnmount(() => {
           :class="[`canvas-editor__element--${el.kind}`, { 'canvas-editor__element--selected': selectedId === el.id }]"
           :style="{ left: `${el.x}px`, top: `${el.y}px`, width: `${el.width}px`, height: `${el.height}px`, zIndex: el.z, color: el.color, fontSize: `${el.fontSize ?? 14}px`, fontWeight: el.fontWeight ?? 400 }"
           @pointerdown.stop="startDrag($event, el)"
+          @dblclick.stop="startEditing(el)"
         >
           <textarea
-            v-if="el.kind === 'text'"
+            v-if="el.kind === 'text' && editingId === el.id"
             :value="el.content"
             placeholder="输入文字"
             @input="updateText(el, ($event.target as HTMLTextAreaElement).value)"
+            @blur="stopEditing"
           />
+          <span v-else-if="el.kind === 'text'" class="canvas-editor__text">{{ el.content }}</span>
           <span v-else>{{ el.content }}</span>
         </div>
 
@@ -280,6 +309,7 @@ onBeforeUnmount(() => {
 .canvas-editor__element--selected { border-color: #6366f1; outline: 2px solid rgb(99 102 241 / 15%); }
 .canvas-editor__element--text { align-items: flex-start; }
 .canvas-editor__element--text textarea { width: 100%; height: 100%; resize: none; border: 0; outline: 0; background: transparent; font: inherit; }
+.canvas-editor__text { width: 100%; white-space: pre-wrap; overflow-wrap: anywhere; }
 .canvas-editor__element--text textarea::placeholder { color: #b6bec9; }
 .canvas-editor__element--image { justify-content: center; background: #e2e8f0; color: #64748b; }
 .canvas-editor__element--shape { border-radius: 8px; background: #e0e7ff; }
