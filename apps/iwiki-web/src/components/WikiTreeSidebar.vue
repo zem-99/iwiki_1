@@ -609,14 +609,16 @@ function goKnowledgeHome() {
 
 async function onHeadAdd(e: MouseEvent) {
   const space = scopedRoot.value;
-  if (!isHome.value && space && wiki.canCreatePageInSpace(space)) {
-    // 除了文档类型，「+」菜单里也放空间操作：新建子空间 / 新建知识库
+  if (isHome.value) {
+    // 主页的「+」直接开建顶级知识库（原来只有一个单项菜单，点了还要再点一次）
+    openCreateRootSpace();
+    return;
+  }
+  if (space && wiki.canCreatePageInSpace(space)) {
+    // 「+」菜单里只放「新建子空间」：顶级知识库在知识库主页（/spaces）创建即可
     const actions: PageCreateAction[] = [];
     if (wiki.canCreateSubSpace(space)) {
       actions.push({ id: 'sub-space', label: '新建子空间', description: '在当前知识库里再分一层目录' });
-    }
-    if (wiki.isPlatformAdmin) {
-      actions.push({ id: 'root-space', label: '新建共享知识库', description: '创建一个独立的顶级知识库' });
     }
     // 菜单贴着「+」弹出（右键那条路径用的是被点的那一行）
     const action = await startNewDocument(space.id, null, 'rich', {
@@ -624,7 +626,6 @@ async function onHeadAdd(e: MouseEvent) {
       actions,
     });
     if (action === 'sub-space') openCreateSubSpace(space.id);
-    else if (action === 'root-space') openCreateRootSpace();
     return;
   }
   openMenu(e, rootContextTarget());
