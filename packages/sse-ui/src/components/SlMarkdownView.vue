@@ -158,6 +158,17 @@ onBeforeUnmount(() => {
   line-height: 1.75;
   letter-spacing: -0.01em;
 }
+.sl-markdown :deep(.sl-md-video-embed) {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  margin: 1.25rem 0;
+  border: 0;
+  border-radius: 0.65rem;
+  overflow: hidden;
+  background: #020617;
+  box-shadow: 0 10px 30px rgba(15, 23, 42, 0.12);
+}
 .sl-markdown :deep(.sl-md-h) {
   font-weight: 650;
   letter-spacing: -0.02em;

@@ -5,6 +5,7 @@
 import MarkdownIt from 'markdown-it';
 import { normalizeMarkdownContent } from './normalize';
 import { codeCopyButtonHtml } from '../utils/code-copy';
+import { parseVideoReference, videoEmbedIframeHtml } from './video-embed';
 
 type Md = InstanceType<typeof MarkdownIt>;
 
@@ -95,6 +96,24 @@ function applyTaskListPlugin(md: Md) {
   });
 }
 
+function applyVideoEmbedPlugin(md: Md) {
+  md.core.ruler.push('sse_video_embeds', (state) => {
+    for (const token of state.tokens) {
+      if (token.type !== 'inline' || !token.children) continue;
+
+      const match = /^\s*\{\{video:(\S+)\}\}\s*$/.exec(token.content);
+      if (!match) continue;
+
+      const videoID = parseVideoReference(match[1]);
+      if (!videoID) continue;
+
+      const embed = new state.Token('html_inline', '', 0);
+      embed.content = videoEmbedIframeHtml(videoID);
+      token.children = [embed];
+    }
+  });
+}
+
 function createMd(): Md {
   const md = new MarkdownIt({
     html: false,
@@ -104,6 +123,7 @@ function createMd(): Md {
   });
 
   applyTaskListPlugin(md);
+  applyVideoEmbedPlugin(md);
 
   md.renderer.rules.heading_open = (tokens, idx) => {
     const token = tokens[idx];

@@ -1,5 +1,6 @@
 /** Markdown ↔ HTML（编辑器所见即所得用，覆盖常用块/行内语法 + GFM 表格） */
 import { codeCopyButtonHtml } from '../utils/code-copy';
+import { parseVideoReference, videoEmbedCardHtml } from './video-embed';
 
 function escapeHtml(text: string) {
   return text
@@ -82,6 +83,7 @@ export function hasMarkdownStructure(text: string): boolean {
   const src = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
   return (
     /^(#{1,6}\s|[-*+]\s|\d+\.\s|>\s|```)/m.test(src) ||
+    /^\{\{video:\S+\}\}$/m.test(src) ||
     /^\|.+\|/m.test(src) ||
     /^---+$/m.test(src.trim()) ||
     /\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|!\[[^\]]*\]\([^)]+\)/.test(src)
@@ -128,6 +130,7 @@ export function looksLikeMarkdownBlock(text: string): boolean {
       isTableSep(line) ||
       /^```/.test(line) ||
       /^---+$/.test(line.trim()) ||
+      /^\{\{video:\S+\}\}$/.test(line) ||
       /\*\*[^*]+\*\*|__[^_]+__|`[^`]+`|!\[[^\]]*\]\([^)]+\)/.test(line)
   );
 }
@@ -224,6 +227,17 @@ export function markdownToEditableHtml(src: string): string {
       flushQuote();
       inCode = true;
       codeLang = line.slice(3).trim();
+      continue;
+    }
+
+    const videoSyntax = /^\{\{video:(\S+)\}\}$/.exec(line.trim());
+    const videoID = videoSyntax ? parseVideoReference(videoSyntax[1]) : null;
+    if (videoID) {
+      flushPara();
+      flushList();
+      flushTable();
+      flushQuote();
+      out.push(videoEmbedCardHtml(videoID));
       continue;
     }
 
@@ -344,6 +358,10 @@ function inlineChildren(el: HTMLElement): string {
 
 function blockToMd(el: HTMLElement): string {
   const tag = el.tagName.toLowerCase();
+  if (el.classList.contains('sl-md-video-card')) {
+    const videoID = Number(el.getAttribute('data-video-id'));
+    return Number.isInteger(videoID) && videoID > 0 ? `{{video:${videoID}}}\n\n` : '';
+  }
   if (tag === 'h1') return `# ${inlineChildren(el).trim()}\n\n`;
   if (tag === 'h2') return `## ${inlineChildren(el).trim()}\n\n`;
   if (tag === 'h3') return `### ${inlineChildren(el).trim()}\n\n`;

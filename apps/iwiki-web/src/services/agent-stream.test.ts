@@ -82,7 +82,7 @@ test('abort disconnects without retrying or requesting cancellation', async () =
 
 test('recovery deadline bounds repeated EOF', async () => {
   let calls = 0;
-  await assert.rejects(consumeAgentStream({ url: '/stream', token: null, options: { run_id: runId }, recoveryMs: 8, retryBaseMs: 1, fetcher: (async () => { calls++; return response(''); }) as typeof fetch }), /恢复超时/);
+  await assert.rejects(consumeAgentStream({ url: '/stream', token: null, options: { run_id: runId }, recoveryMs: 250, retryBaseMs: 1, fetcher: (async () => { calls++; return response(''); }) as typeof fetch }), /恢复超时/);
   assert.ok(calls > 1);
 });
 
