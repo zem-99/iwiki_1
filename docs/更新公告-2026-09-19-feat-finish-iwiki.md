@@ -1078,3 +1078,56 @@ font-style: italic; margin: 0 0 1rem }` 这种「类 + 元素」的选择器，�
 `sse-ui` 的 `src/markdown/video-embed.test.ts`（另一条分支带进来的 node:test 用例，4 项全过）
 在 `npx vue-tsc` 下报一条 happy-dom 的 `Window` 类型不匹配，`pack:prod` 走的是 `vite build` 不受影响，
 留待原作者那边顺手修。
+
+## 三十七、第三十一轮：正文图片统一缩到合适大小（已部署正式环境）
+
+验收反馈："需要自动调整图片大小，统一图片大小到合适的大小。"（反馈截图里那张 C++ 指针示意图
+1200px 宽，直接铺满整栏、还占掉好几屏高度，正文被挤没了。）
+
+### 1. 一套上限，五处生效
+
+`tokens.css` 里定死两个值，全站引用同一份，不再各处各写一个数：
+
+```css
+--sl-content-img-max-width: 720px;
+--sl-content-img-max-height: 540px;
+```
+
+只设上限、`width/height: auto`：**宽高比不变、不裁切、小图不会被放大**；块级图片居中。
+生效位置：阅读端正文（`.iwiki-prose`）、结构化正文只读渲染（SlDocViewer）、
+Markdown 渲染视图（SlMarkdownView，阅读端与并排预览共用）、块编辑器（SlBlockEditor）、
+实时富文本编辑器（SlMarkdownEditor）。
+
+「阅读端 `.iwiki-prose img`」这一条刻意不改 `display/margin`：正文里可能存在行内小图标，
+居中交给各容器自己的规则。
+
+### 2. 验证过程中揪出的两个问题
+
+- **块编辑器的规则根本没命中**：写成了 `.sl-block__content img`，但编辑器内容由 Tiptap 生成、
+  `.sl-block__content` 上没有 scoped 属性（同文件 806 行的注释早就记着这个坑），
+  实测编辑器里 1200×800 的图仍是 1200×800；改成 `.sl-block__canvas :deep(.sl-block__content img)` 才生效。
+- **Markdown 的图被压变形**：`.sl-md-img` 原本 `width: 100%`（吃满整栏），只加 `max-height`
+  会变成"宽度吃满 + 高度被压"→ 1200×800 的图显示成 **838×540**（比例已经不对了）。
+  改成 `width: auto` + 同一套上限后是标准的 720×480。
+
+### 3. 实测
+
+| 场景 | 结果 |
+|---|---|
+| 本地对照页（真实 CSS，1000px 栏宽） | 1920×1200 → **720×450**；800×2400 → **180×540**；300×400 → 原样 **300×400**（未放大） |
+| 测试站·富文档阅读端（SlDocViewer） | 1200×800 → **720×480**；同页 8×8、32×32 的小图保持原样 |
+| 测试站·富文档编辑器（SlBlockEditor） | 1200×800 → **720×480**，居中 |
+| 测试站·Markdown 阅读端（SlMarkdownView） | 1200×800 → **720×480**，`宽/高 = 1.5` 比例正确（不再是 838×540 的变形图） |
+
+已有文档不需要迁移：尺寸是渲染时按 CSS 上限算的，刷新即可（反馈里那份 C++ 文档也会跟着正常）。
+验收文档：`验收-粘贴图片-富文本`、`验收-粘贴图片-Markdown`、`验收-粘贴图片-PPT`；
+截图 `img-size-md-reader.png`。
+
+### 4. 部署
+
+- master 提交 `35a70b8`（中间两次修正：`6c58a6d` 加规则、`541803c` 修 scoped 选择器），
+  release `20260920-185544-35a70b8`；
+- 测试站已部署并完成上面的验收；正式站已部署（部署前自动备份数据库），
+  正式 API 健康检查通过、两个入口均 HTTP 200；
+- 正式产物已核对：两处上限变量 + 7 处引用、块编辑器的
+  `.sl-block__canvas[data-v-…] .sl-block__content img` 规则都在。
