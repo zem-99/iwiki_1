@@ -184,13 +184,17 @@ const HANDLES: { key: string; x: number; y: number }[] = [
   { key: 'e', x: 1, y: 0.5 }, { key: 'se', x: 1, y: 1 }, { key: 's', x: 0.5, y: 1 },
   { key: 'sw', x: 0, y: 1 }, { key: 'w', x: 0, y: 0.5 },
 ];
-const handleSize = computed(() => 9 / zoom.value);
+const handleSize = computed(() => 10 / zoom.value);
 const PORT_SIZE = computed(() => 9 / zoom.value);
 /** 连线把手的视觉半径与透明命中半径（屏幕像素，除以缩放才是画布单位） */
 const edgeDotRadius = computed(() => 7.5 / zoom.value);
 const edgeHitRadius = computed(() => 13 / zoom.value);
 const selectedNode = computed(() => (selectedNodes.value.length === 1 ? nodeMap.value.get(selectedNodes.value[0]) ?? null : null));
-const portNode = computed(() => (hoverNode.value ? nodeMap.value.get(hoverNode.value) ?? null : selectedNode.value));
+/**
+ * 显示连接点的节点：只认悬停，不再回落到「选中节点」。
+ * 选中节点的边框被八个缩放手柄占着，再叠四个连接点就会互相抢事件（表现为拖不动缩放手柄）。
+ */
+const portNode = computed(() => (hoverNode.value ? nodeMap.value.get(hoverNode.value) ?? null : null));
 
 /** 选中的那条连线：用来画可拖动的端点与中点把手 */
 const selectedEdge = computed(() => (selectedEdges.value.length === 1 ? config.value.edges.find((edge) => edge.id === selectedEdges.value[0]) ?? null : null));
@@ -247,8 +251,22 @@ function offsetAxisOf(edge: DiagramEdge): 'x' | 'y' {
   return edgeOffsetAxis(fromSide, toSide);
 }
 
+/** 各边的朝外方向：连接点要画在节点外面，才不会和缩放手柄叠在一起 */
+const SIDE_DIR: Record<DiagramSide, { x: number; y: number }> = {
+  top: { x: 0, y: -1 }, right: { x: 1, y: 0 }, bottom: { x: 0, y: 1 }, left: { x: -1, y: 0 },
+};
+/** 连接点相对节点边框外移的距离（屏幕像素） */
+const portOffset = computed(() => 14 / zoom.value);
+
 function portsOf(node: DiagramNode) {
-  return (['top', 'right', 'bottom', 'left'] as DiagramSide[]).map((side) => ({ side, ...anchor(node, side) }));
+  return (['top', 'right', 'bottom', 'left'] as DiagramSide[]).map((side) => {
+    const point = anchor(node, side);
+    return {
+      side,
+      x: point.x + SIDE_DIR[side].x * portOffset.value,
+      y: point.y + SIDE_DIR[side].y * portOffset.value,
+    };
+  });
 }
 
 function hitNode(point: { x: number; y: number }): DiagramNode | null {
@@ -413,7 +431,14 @@ function onPointerMove(event: PointerEvent) {
   const point = toCanvas(event);
   if (!interaction.value) {
     const node = hitNode(point);
-    hoverNode.value = node?.id ?? null;
+    if (node) {
+      hoverNode.value = node.id;
+      return;
+    }
+    // 指针移到连接点上时保持悬停：圆点画在节点外面，按节点做命中判定会让它自己消失
+    const current = hoverNode.value ? nodeMap.value.get(hoverNode.value) : null;
+    if (current && portsOf(current).some((port) => Math.hypot(port.x - point.x, port.y - point.y) <= PORT_SIZE.value)) return;
+    hoverNode.value = null;
     return;
   }
   const state = interaction.value;
@@ -1052,7 +1077,7 @@ const connectTargetNode = computed(() => {
 const connectTargetPorts = computed(() => {
   const node = connectTargetNode.value;
   if (!node) return [];
-  return (['top', 'right', 'bottom', 'left'] as DiagramSide[]).map((side) => ({ side, ...anchor(node, side) }));
+  return portsOf(node);
 });
 
 const marqueeBox = computed(() => {
