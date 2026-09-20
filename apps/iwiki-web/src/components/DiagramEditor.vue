@@ -19,11 +19,15 @@ import {
   NODE_MIN,
   SHAPE_GROUPS,
   SHAPE_META,
+  EDGE_OFFSET_MAX,
   anchor,
+  autoSide,
   diagramToMarkdown,
+  edgeOffsetAxis,
   edgePathFor,
   emptyDiagram,
   mermaidToDiagram,
+  nearestSide,
   newDiagramId,
   parseDiagramConfig,
   pointInNode,
@@ -34,6 +38,8 @@ import {
   type DiagramNode,
   type DiagramShape,
   type DiagramSide,
+  type EdgeGeometry,
+  type Point,
 } from '@/types/diagram';
 
 const props = defineProps<{ modelValue?: Record<string, unknown> }>();
@@ -173,6 +179,33 @@ const PORT_SIZE = computed(() => 9 / zoom.value);
 const selectedNode = computed(() => (selectedNodes.value.length === 1 ? nodeMap.value.get(selectedNodes.value[0]) ?? null : null));
 const portNode = computed(() => (hoverNode.value ? nodeMap.value.get(hoverNode.value) ?? null : selectedNode.value));
 
+/** 选中的那条连线：用来画可拖动的端点与中点把手 */
+const selectedEdge = computed(() => (selectedEdges.value.length === 1 ? config.value.edges.find((edge) => edge.id === selectedEdges.value[0]) ?? null : null));
+const selectedEdgeGeometry = computed<EdgeGeometry | null>(() => (selectedEdge.value ? geometries.value.get(selectedEdge.value.id) ?? null : null));
+const selectedEdgeEnds = computed(() => {
+  const geometry = selectedEdgeGeometry.value;
+  if (!geometry?.points.length) return null;
+  return { start: geometry.points[0], end: geometry.points[geometry.points.length - 1] };
+});
+
+/** 拖动端点时的预览线：从头（或尾）指向光标 */
+const edgeEndPreview = computed(() => {
+  const state = interaction.value;
+  if (state?.kind !== 'edge-end' || !selectedEdgeEnds.value) return null;
+  const anchorPoint = state.end === 'from' ? selectedEdgeEnds.value.end : selectedEdgeEnds.value.start;
+  return { x1: anchorPoint.x, y1: anchorPoint.y, x2: state.cursor.x, y2: state.cursor.y };
+});
+
+/** 偏移量作用在哪条轴上 */
+function offsetAxisOf(edge: DiagramEdge): 'x' | 'y' {
+  const from = nodeMap.value.get(edge.from.node);
+  const to = nodeMap.value.get(edge.to.node);
+  if (!from || !to || from.id === to.id) return 'x';
+  const fromSide = edge.from.side === 'auto' ? autoSide(from, to, 'from') : edge.from.side;
+  const toSide = edge.to.side === 'auto' ? autoSide(from, to, 'to') : edge.to.side;
+  return edgeOffsetAxis(fromSide, toSide);
+}
+
 function portsOf(node: DiagramNode) {
   return (['top', 'right', 'bottom', 'left'] as DiagramSide[]).map((side) => ({ side, ...anchor(node, side) }));
 }
@@ -206,7 +239,9 @@ type Interaction =
   | { kind: 'move'; start: { x: number; y: number }; origins: Map<string, { x: number; y: number }>; moved: boolean }
   | { kind: 'resize'; handle: string; start: { x: number; y: number }; origin: { x: number; y: number; width: number; height: number }; id: string }
   | { kind: 'connect'; from: { node: string; side: DiagramSide }; cursor: { x: number; y: number } }
-  | { kind: 'marquee'; start: { x: number; y: number }; cursor: { x: number; y: number } };
+  | { kind: 'marquee'; start: { x: number; y: number }; cursor: { x: number; y: number } }
+  | { kind: 'edge-end'; edge: string; end: 'from' | 'to'; cursor: Point }
+  | { kind: 'edge-offset'; edge: string; start: Point; base: number; axis: 'x' | 'y' };
 
 const interaction = ref<Interaction | null>(null);
 const editing = ref<{ id: string; text: string } | null>(null);
@@ -237,7 +272,23 @@ function onPointerDown(event: PointerEvent) {
     bindWindow();
     return;
   }
-  // 2) 连接点：拉一根线出去
+  // 2) 选中连线的端点/中点把手：拖动端点改接线目标，拖动中点挪走线位置
+  if (target.classList.contains('diagram-editor__edge-handle') && selectedEdge.value) {
+    const end = (target.getAttribute('data-end') ?? 'to') as 'from' | 'to';
+    interaction.value = { kind: 'edge-end', edge: selectedEdge.value.id, end, cursor: point };
+    bindWindow();
+    return;
+  }
+  if (target.classList.contains('diagram-editor__edge-mid') && selectedEdge.value) {
+    interaction.value = {
+      kind: 'edge-offset', edge: selectedEdge.value.id, start: point,
+      base: selectedEdge.value.offset ?? 0, axis: offsetAxisOf(selectedEdge.value),
+    };
+    bindWindow();
+    return;
+  }
+
+  // 3) 连接点：拉一根线出去
   if (target.classList.contains('diagram-editor__port-hit')) {
     const nodeId = target.getAttribute('data-node') ?? '';
     const side = (target.getAttribute('data-side') ?? 'right') as DiagramSide;
@@ -320,9 +371,18 @@ function onPointerMove(event: PointerEvent) {
     };
     return;
   }
-  if (state.kind === 'connect' || state.kind === 'marquee') {
+  if (state.kind === 'connect' || state.kind === 'marquee' || state.kind === 'edge-end') {
     state.cursor = point;
     interaction.value = { ...state };
+    return;
+  }
+  if (state.kind === 'edge-offset') {
+    const delta = state.axis === 'x' ? point.x - state.start.x : point.y - state.start.y;
+    const offset = Math.max(-EDGE_OFFSET_MAX, Math.min(EDGE_OFFSET_MAX, Math.round(state.base + delta)));
+    config.value = {
+      ...config.value,
+      edges: config.value.edges.map((edge) => (edge.id === state.edge ? { ...edge, offset } : edge)),
+    };
   }
 }
 
@@ -362,6 +422,28 @@ function onPointerUp(event: PointerEvent) {
     commit({ ...config.value, edges: [...config.value.edges, edge] });
     selectedEdges.value = [edge.id];
     selectedNodes.value = [];
+    return;
+  }
+  if (state.kind === 'edge-end') {
+    const target = hitNode(point);
+    const edge = config.value.edges.find((item) => item.id === state.edge);
+    if (!target || !edge) {
+      setNotice('warn', '连线端点要落在节点上：拖到目标节点里面再松手。');
+      return;
+    }
+    // 端点接到目标节点离得最近的那条边，并清掉手动偏移（走线重新自动排）
+    const side = nearestSide(target, point);
+    const ends = state.end === 'from'
+      ? { from: { node: target.id, side }, to: edge.to }
+      : { from: edge.from, to: { node: target.id, side } };
+    commit({
+      ...config.value,
+      edges: config.value.edges.map((item) => (item.id === state.edge ? { ...item, ...ends, offset: 0 } : item)),
+    });
+    return;
+  }
+  if (state.kind === 'edge-offset') {
+    commit(config.value);
     return;
   }
   if (state.kind === 'marquee') {
@@ -733,6 +815,26 @@ function menuEditNode() {
 function selectAllNodes() {
   selectedNodes.value = config.value.nodes.map((node) => node.id);
 }
+/** 反转箭头方向：两端互换，箭头就指向另一边 */
+function reverseSelectedEdge() {
+  const id = selectedEdges.value[0];
+  if (!id) return;
+  commit({
+    ...config.value,
+    edges: config.value.edges.map((edge) => (edge.id === id ? { ...edge, from: edge.to, to: edge.from } : edge)),
+  });
+}
+/** 恢复自动走线：两端交回自动选边，并清掉手动偏移 */
+function resetEdgeRoute() {
+  const id = selectedEdges.value[0];
+  if (!id) return;
+  commit({
+    ...config.value,
+    edges: config.value.edges.map((edge) => (edge.id === id
+      ? { ...edge, from: { ...edge.from, side: 'auto' as const }, to: { ...edge.to, side: 'auto' as const }, offset: 0 }
+      : edge)),
+  });
+}
 function menuRun(action: () => void) {
   menu.value = null;
   action();
@@ -896,6 +998,41 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
               </g>
             </template>
 
+            <!-- 选中连线：两端可拖动换接到别的节点，中间圆点可拖动挪走线位置 -->
+            <template v-if="selectedEdge && selectedEdgeEnds && selectedEdgeGeometry">
+              <circle
+                class="diagram-editor__edge-handle"
+                data-end="from"
+                :cx="selectedEdgeEnds.start.x" :cy="selectedEdgeEnds.start.y"
+                :r="handleSize * 0.62" :stroke-width="1.4 / zoom"
+              >
+                <title>拖到别的节点上，改这条线的起点</title>
+              </circle>
+              <circle
+                class="diagram-editor__edge-handle"
+                data-end="to"
+                :cx="selectedEdgeEnds.end.x" :cy="selectedEdgeEnds.end.y"
+                :r="handleSize * 0.62" :stroke-width="1.4 / zoom"
+              >
+                <title>拖到别的节点上，改这条线的终点</title>
+              </circle>
+              <circle
+                class="diagram-editor__edge-mid"
+                :cx="selectedEdgeGeometry.mid.x" :cy="selectedEdgeGeometry.mid.y"
+                :r="handleSize * 0.58" :stroke-width="1.4 / zoom"
+              >
+                <title>拖动这条线，调整它的位置</title>
+              </circle>
+            </template>
+
+            <path
+              v-if="edgeEndPreview"
+              class="diagram-editor__pending"
+              :d="`M ${edgeEndPreview.x1} ${edgeEndPreview.y1} L ${edgeEndPreview.x2} ${edgeEndPreview.y2}`"
+              :stroke-width="1.6 / zoom"
+              stroke-dasharray="6 4"
+            />
+
             <path
               v-if="connectPreview"
               class="diagram-editor__pending"
@@ -946,14 +1083,14 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 
         <div v-if="showHint" class="diagram-editor__hint">
           <span>
-            <strong>怎么连线：</strong>把鼠标移到节点上 → 四边出现小圆点 → 按住圆点拖到另一个节点松手。双击节点写文字，双击连线写标签。
+            <strong>怎么连线：</strong>把鼠标移到节点上 → 四边出现小圆点 → 按住圆点拖到另一个节点松手。选中一条线后：两端圆点可换接节点、中间圆点可拖走线位置、右键可反转箭头方向。
           </span>
           <button type="button" @click="dismissHint">知道了</button>
         </div>
 
         <div v-if="isEmpty" class="diagram-editor__empty">
           <h3>画一张流程图</h3>
-          <p>从左侧把形状拖进来，拖动节点四边的圆点连到另一个节点即成箭头。</p>
+          <p>从左侧把形状拖进来，拖动节点四边的圆点连到另一个节点即成箭头；连线可拖动、可反转方向。</p>
         </div>
 
         <!-- 旧版 Mermaid 文档：保留源码，可一键转成画布 -->
@@ -1002,7 +1139,8 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 
       <p class="diagram-editor__status">
         {{ config.nodes.length }} 个节点 · {{ config.edges.length }} 条连线
-        <span v-if="selectedCount">（已选中 {{ selectedCount }} 项）</span>
+        <span v-if="selectedEdge">（连线已选中：两端圆点换接节点、中间圆点拖位置、右键反转箭头）</span>
+        <span v-else-if="selectedCount">（已选中 {{ selectedCount }} 项）</span>
         <span class="diagram-editor__status-hint">从节点四边的圆点拖出连线 · 双击写文字/标签 · Ctrl+滚轮缩放</span>
       </p>
     </div>
@@ -1080,6 +1218,8 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
 .diagram-editor__marquee { pointer-events: none; }
 .diagram-editor__selection { stroke: var(--iwiki-primary, #2563eb); stroke-dasharray: 5 4; }
 .diagram-editor__handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: pointer; }
+.diagram-editor__edge-handle { fill: #fff; stroke: var(--iwiki-primary, #2563eb); cursor: move; }
+.diagram-editor__edge-mid { fill: var(--iwiki-primary-soft, #dbeafe); stroke: var(--iwiki-primary, #2563eb); cursor: grab; }
 .diagram-editor__port-hit { fill: transparent; cursor: crosshair; }
 .diagram-editor__port { fill: #fff; stroke: var(--iwiki-primary, #2563eb); pointer-events: none; }
 .diagram-editor__port-hit:hover + .diagram-editor__port { fill: var(--iwiki-primary-soft, #e6ecff); r: 6px; }

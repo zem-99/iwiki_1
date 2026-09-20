@@ -30,7 +30,11 @@ export interface DiagramEdge {
   to: { node: string; side: DiagramSideInput };
   kind: DiagramEdgeKind;
   label: string;
+  /** 手动拖动线条后的偏移量（正交走线的中间那一折往哪挪了多少，0 = 自动居中） */
+  offset?: number;
 }
+
+export const EDGE_OFFSET_MAX = 600;
 
 export interface DiagramConfig {
   version: 2;
@@ -129,12 +133,14 @@ export function parseDiagramConfig(raw: Record<string, unknown> | undefined): Di
           : 'arrow';
         const side = (value2: unknown): DiagramSideInput =>
           value2 === 'top' || value2 === 'right' || value2 === 'bottom' || value2 === 'left' ? value2 : 'auto';
+        const offset = Number(item.offset);
         return [{
           id: item.id,
           from: { node: fromNode, side: side(from.side) },
           to: { node: toNode, side: side(to.side) },
           kind,
           label: String(item.label ?? '').slice(0, DIAGRAM_LIMITS.labelLength),
+          ...(Number.isFinite(offset) && offset ? { offset: clamp(Math.round(offset), -EDGE_OFFSET_MAX, EDGE_OFFSET_MAX) } : {}),
         }];
       })
     : [];
@@ -222,7 +228,7 @@ function roundedPath(points: Point[]): string {
 export interface EdgeGeometry { d: string; points: Point[]; mid: Point }
 
 /** 两节点之间的正交折线：先按出线方向走一小段，再直角折到目标 */
-export function edgeGeometry(fromNode: DiagramNode, fromSide: DiagramSide, toNode: DiagramNode, toSide: DiagramSide, stub = 18): EdgeGeometry {
+export function edgeGeometry(fromNode: DiagramNode, fromSide: DiagramSide, toNode: DiagramNode, toSide: DiagramSide, stub = 18, offset = 0): EdgeGeometry {
   const start = anchor(fromNode, fromSide);
   const end = anchor(toNode, toSide);
   const p1 = { x: start.x + DIR[fromSide].x * stub, y: start.y + DIR[fromSide].y * stub };
@@ -232,15 +238,19 @@ export function edgeGeometry(fromNode: DiagramNode, fromSide: DiagramSide, toNod
   const horizontalTo = toSide === 'left' || toSide === 'right';
   const points: Point[] = [start, p1];
   if (horizontalFrom && horizontalTo) {
-    const midX = Math.round((p1.x + p2.x) / 2);
+    // 竖折：offset 决定中间这条竖线横在哪里
+    const midX = Math.round((p1.x + p2.x) / 2) + offset;
     if (Math.abs(p1.y - p2.y) > 1) points.push({ x: midX, y: p1.y }, { x: midX, y: p2.y });
   } else if (!horizontalFrom && !horizontalTo) {
-    const midY = Math.round((p1.y + p2.y) / 2);
+    const midY = Math.round((p1.y + p2.y) / 2) + offset;
     if (Math.abs(p1.x - p2.x) > 1) points.push({ x: p1.x, y: midY }, { x: p2.x, y: midY });
   } else if (horizontalFrom) {
-    points.push({ x: p2.x, y: p1.y });
+    // 横进竖出：offset 把转角那一列挪开
+    const cornerX = p2.x + offset;
+    points.push({ x: cornerX, y: p1.y }, { x: cornerX, y: p2.y });
   } else {
-    points.push({ x: p1.x, y: p2.y });
+    const cornerY = p2.y + offset;
+    points.push({ x: p1.x, y: cornerY }, { x: p2.x, y: cornerY });
   }
   points.push(p2, end);
 
@@ -250,6 +260,26 @@ export function edgeGeometry(fromNode: DiagramNode, fromSide: DiagramSide, toNod
   const before = compact[Math.max(0, Math.floor(compact.length / 2) - 1)];
   const mid = { x: (middle.x + before.x) / 2, y: (middle.y + before.y) / 2 };
   return { d: roundedPath(compact), points: compact, mid };
+}
+
+/** 偏移量作用在哪条轴上：竖折看 x，横折看 y，混合走线看转角那条轴 */
+export function edgeOffsetAxis(fromSide: DiagramSide, toSide: DiagramSide): 'x' | 'y' {
+  const horizontalFrom = fromSide === 'left' || fromSide === 'right';
+  const horizontalTo = toSide === 'left' || toSide === 'right';
+  if (horizontalFrom && horizontalTo) return 'x';
+  if (!horizontalFrom && !horizontalTo) return 'y';
+  return horizontalFrom ? 'x' : 'y';
+}
+
+/** 离得最近的那条边：把连线端点拖到节点上时，用来决定吸附到哪一边 */
+export function nearestSide(node: DiagramNode, point: Point): DiagramSide {
+  const distances: [DiagramSide, number][] = [
+    ['top', Math.abs(point.y - node.y)],
+    ['bottom', Math.abs(point.y - (node.y + node.height))],
+    ['left', Math.abs(point.x - node.x)],
+    ['right', Math.abs(point.x - (node.x + node.width))],
+  ];
+  return distances.sort((a, b) => a[1] - b[1])[0][0];
 }
 
 /** 自环：从右侧出线绕一圈回到顶部 */
@@ -272,7 +302,7 @@ export function edgePathFor(edge: DiagramEdge, nodes: Map<string, DiagramNode>):
   if (from.id === to.id) return selfLoop(from);
   const fromSide = edge.from.side === 'auto' ? autoSide(from, to, 'from') : edge.from.side;
   const toSide = edge.to.side === 'auto' ? autoSide(from, to, 'to') : edge.to.side;
-  return edgeGeometry(from, fromSide, to, toSide);
+  return edgeGeometry(from, fromSide, to, toSide, 18, edge.offset ?? 0);
 }
 
 /** 点到折线的距离：用于点选连线 */
