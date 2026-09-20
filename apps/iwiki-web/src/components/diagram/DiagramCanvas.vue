@@ -111,9 +111,11 @@ function actorParts(node: DiagramNode) {
   const neckY = node.y + h * 0.16 + headR;
   const hipY = node.y + h * 0.62;
   const armY = node.y + h * 0.42;
-  const armX = Math.min(w * 0.3, headR * 1.6);
+  // 手脚按框宽铺开（不再被头部尺寸卡住）：节点拉宽时图形也跟着变宽，
+  // 否则连接点（落在框边界上）会明显飘在图形外面
+  const armX = w * 0.36;
   const footY = node.y + h * 0.88;
-  const footX = Math.min(w * 0.28, headR * 1.45);
+  const footX = w * 0.3;
   return { cx0, headR, headY, neckY, hipY, armY, armX, footY, footX };
 }
 function fold(node: DiagramNode): number {
