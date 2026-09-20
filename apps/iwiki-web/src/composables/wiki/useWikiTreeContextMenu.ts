@@ -17,6 +17,8 @@ export function useWikiTreeContextMenu(options: {
 
   const menuOpen = ref(false);
   const menuX = ref(0);
+  /** 右键命中的那一行：作为「新建文档」类型菜单的锚点 */
+  const anchorEl = ref<HTMLElement | null>(null);
   const menuY = ref(0);
   const menuItems = ref<TreeContextMenuItem[]>([]);
   const target = ref<TreeContextTarget | null>(null);
@@ -169,6 +171,8 @@ export function useWikiTreeContextMenu(options: {
     e.stopPropagation();
     const items = buildMenuItems(t);
     if (!items.length) return;
+    // 记住右键点到的那一行：稍后「新建文档」的类型菜单贴它弹出
+    anchorEl.value = ((e.target as Element | null)?.closest?.('.tree-branch__row') as HTMLElement | null) ?? null;
     target.value = t;
     menuItems.value = items;
     menuX.value = e.clientX;
@@ -311,17 +315,14 @@ export function useWikiTreeContextMenu(options: {
     }
 
     if (id === 'create-page' && t.spaceId) {
-      await startNewDocument(t.spaceId, null, 'rich');
+      closeMenu();
+      await startNewDocument(t.spaceId, null, 'rich', anchorEl.value);
       return;
     }
 
     if (id === 'create-sub-page' && t.spaceId && t.pageId) {
-      await startNewDocument(t.spaceId, t.pageId, 'rich');
-      return;
-    }
-
-    if (id === 'create-page' && t.spaceId) {
-      await createPageInSpace(t.spaceId, null, 'rich');
+      closeMenu();
+      await startNewDocument(t.spaceId, t.pageId, 'rich', anchorEl.value);
       return;
     }
 

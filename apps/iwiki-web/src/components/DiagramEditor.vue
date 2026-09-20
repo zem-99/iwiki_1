@@ -341,7 +341,6 @@ function onPointerDown(event: PointerEvent) {
     }
     interaction.value = { kind: 'edge-via', edge: edge.id, index, start: point, origin };
     bindWindow();
-    console.log('[dg] corner-down', JSON.stringify({ index, origin, hasVia: !!edge.via, list: list.length, point }));
     return;
   }
   if (target.classList.contains('diagram-editor__edge-mid-hit') && selectedEdge.value) {
@@ -447,7 +446,6 @@ function onPointerMove(event: PointerEvent) {
   if (state.kind === 'edge-via') {
     const dx = point.x - state.start.x;
     const dy = point.y - state.start.y;
-    console.log('[dg] corner-move', JSON.stringify({ index: state.index, dx, dy, origin: state.origin }));
     config.value = {
       ...config.value,
       edges: config.value.edges.map((edge) => {
@@ -544,7 +542,6 @@ function onPointerUp(event: PointerEvent) {
     return;
   }
   if (state.kind === 'edge-offset' || state.kind === 'edge-via') {
-    console.log('[dg] corner-up', JSON.stringify({ kind: state.kind, edges: config.value.edges.map((e) => ({ via: e.via?.length ?? 0, offset: e.offset })) }));
     commit(config.value);
     return;
   }
@@ -1088,16 +1085,6 @@ function dismissHint() {
 const selectedCount = computed(() => selectedNodes.value.length + selectedEdges.value.length);
 
 onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
-
-// TEMP-DEBUG：把内部状态挂到 window 上，便于浏览器里排查拖拽问题（验收后删除）
-(window as unknown as Record<string, unknown>).__dg = {
-  get config() { return config.value; },
-  get interaction() { return interaction.value; },
-  get selection() { return { nodes: [...selectedNodes.value], edges: [...selectedEdges.value] }; },
-  get corners() { return selectedEdgeCorners.value; },
-  get geometry() { return selectedEdgeGeometry.value; },
-  get selectedEdge() { return selectedEdge.value; },
-};
 </script>
 
 <template>

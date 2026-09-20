@@ -598,10 +598,17 @@ const showHeadAdd = computed(() => {
  * - 空间内：直接开「选择文档类型」，创建文档只有这一层；
  *   新建子空间 / 共享空间仍在空间名称的右键菜单里，功能不丢。
  */
+/** 返回知识库主页：logo 也能点，但很多人不知道，所以这里给一个明确的入口 */
+function goKnowledgeHome() {
+  if (isHome.value) return;
+  void router.push({ name: 'spaces' });
+}
+
 async function onHeadAdd(e: MouseEvent) {
   const space = scopedRoot.value;
   if (!isHome.value && space && wiki.canCreatePageInSpace(space)) {
-    await startNewDocument(space.id, null, 'rich');
+    // 菜单贴着「+」弹出（右键那条路径用的是被点的那一行）
+    await startNewDocument(space.id, null, 'rich', e.currentTarget as HTMLElement);
     return;
   }
   openMenu(e, rootContextTarget());
@@ -637,6 +644,20 @@ async function onHeadAdd(e: MouseEvent) {
           <span class="wiki-tree__head-title">{{ headTitle }}</span>
           <span class="wiki-tree__head-sub">{{ headSub }}</span>
         </div>
+        <button
+          v-if="!isHome"
+          type="button"
+          class="wiki-tree__head-btn"
+          title="返回知识库主页"
+          aria-label="返回知识库主页"
+          @click="goKnowledgeHome"
+        >
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M3.5 10.5 12 3.5l8.5 7" />
+            <path d="M5.5 9.8V20h13V9.8" />
+            <path d="M9.8 20v-5.4h4.4V20" />
+          </svg>
+        </button>
         <button
           v-if="showHeadAdd"
           type="button"

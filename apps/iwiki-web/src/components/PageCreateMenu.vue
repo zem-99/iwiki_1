@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import PageTypeIcon from '@/components/PageTypeIcon.vue';
 import { usePageTypeChoice } from '@/composables/wiki/usePageTypeChoice';
 import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
 import type { CollabMode, PageType } from '@/stores/wiki';
@@ -7,18 +8,28 @@ import type { CollabMode, PageType } from '@/stores/wiki';
 const choice = usePageTypeChoice();
 const menu = ref<HTMLElement | null>(null);
 
-/** 一级列表：基础类型 + 可协作类型并列，不再有二级下拉 */
-const NORMAL_TYPES: PageType[] = ['doc', 'md', 'diagram', 'table', 'slides', 'resume'];
+/**
+ * 仍然是一级列表（不做二级下拉），只是按用途分段：
+ * 每项给出图标、名称和一句说明，扫一眼就知道该选哪个。
+ */
+const GROUPS: { title: string; types: PageType[] }[] = [
+  { title: '文档', types: ['doc', 'md'] },
+  { title: '结构化内容', types: ['table', 'slides', 'diagram', 'resume'] },
+];
 /** 支持多人实时协作的类型：富文本、表格、PPT、流程图 */
 const SHARED_TYPES: PageType[] = ['doc', 'table', 'slides', 'diagram'];
 
-function toOptions(types: PageType[]) {
-  return types
-    .map((type) => PAGE_TYPE_OPTIONS.find((option) => option.type === type))
-    .filter((option): option is (typeof PAGE_TYPE_OPTIONS)[number] => Boolean(option));
+type PageTypeOption = (typeof PAGE_TYPE_OPTIONS)[number];
+const isOption = (value: PageTypeOption | undefined): value is PageTypeOption => Boolean(value);
+function optionOf(type: PageType): PageTypeOption | undefined {
+  return PAGE_TYPE_OPTIONS.find((option) => option.type === type);
 }
-const normalOptions = computed(() => toOptions(NORMAL_TYPES));
-const sharedOptions = computed(() => toOptions(SHARED_TYPES));
+const groups = computed(() =>
+  GROUPS
+    .map((group) => ({ title: group.title, options: group.types.map(optionOf).filter(isOption) }))
+    .filter((group) => group.options.length)
+);
+const sharedOptions = computed(() => SHARED_TYPES.map(optionOf).filter(isOption));
 
 let previousFocus: HTMLElement | null = null;
 
@@ -71,18 +82,33 @@ onBeforeUnmount(close);
         aria-label="新建文档"
         @keydown="keydown"
       >
-        <button
-          v-for="option in normalOptions"
-          :key="option.type"
-          type="button"
-          role="menuitem"
-          @click="pick(option.type, 'normal')"
-        >
-          <span class="create-menu__icon" aria-hidden="true">{{ option.icon }}</span>
-          <span class="create-menu__label">{{ option.label }}</span>
-        </button>
+        <header class="create-menu__head">
+          <p class="create-menu__title">新建文档</p>
+          <p class="create-menu__sub">选择类型后进入编辑，随时可以改名或移动</p>
+        </header>
 
-        <template v-if="!choice.personal.value">
+        <section v-for="group in groups" :key="group.title" class="create-menu__group">
+          <p class="create-menu__group-title">{{ group.title }}</p>
+          <button
+            v-for="option in group.options"
+            :key="option.type"
+            type="button"
+            role="menuitem"
+            @click="pick(option.type, 'normal')"
+          >
+            <span class="create-menu__icon" aria-hidden="true"><PageTypeIcon :type="option.type" /></span>
+            <span class="create-menu__text">
+              <span class="create-menu__label">{{ option.label }}</span>
+              <span class="create-menu__desc">{{ option.description }}</span>
+            </span>
+          </button>
+        </section>
+
+        <section v-if="!choice.personal.value && sharedOptions.length" class="create-menu__group">
+          <p class="create-menu__group-title">
+            多人协同
+            <span class="create-menu__badge">实时</span>
+          </p>
           <button
             v-for="option in sharedOptions"
             :key="`shared-${option.type}`"
@@ -90,75 +116,81 @@ onBeforeUnmount(close);
             role="menuitem"
             @click="pick(option.type, 'collab')"
           >
-            <span class="create-menu__icon" aria-hidden="true">{{ option.icon }}</span>
-            <span class="create-menu__label">协同{{ option.label }}</span>
-            <span class="create-menu__tag">多人实时</span>
+            <span class="create-menu__icon create-menu__icon--shared" aria-hidden="true"><PageTypeIcon :type="option.type" /></span>
+            <span class="create-menu__text">
+              <span class="create-menu__label">协同{{ option.label }}</span>
+              <span class="create-menu__desc">多人同时编辑，光标实时可见</span>
+            </span>
           </button>
-        </template>
+        </section>
       </div>
     </div>
   </Teleport>
 </template>
 
 <style scoped>
-/* 与侧栏右键菜单（.tree-ctx）保持同一套视觉语言：细边、浅阴影、无彩色装饰 */
 .create-menu-backdrop { position: fixed; inset: 0; z-index: 1100; }
 .create-menu {
   position: absolute;
-  width: 224px;
+  width: 302px;
   max-width: calc(100vw - 16px);
   max-height: calc(100dvh - 24px);
   overflow: auto;
-  padding: 0.3125rem;
+  padding: 0.375rem;
   border: 1px solid var(--iwiki-border-subtle);
-  border-radius: var(--iwiki-radius);
+  border-radius: 10px;
   background: var(--iwiki-card);
-  box-shadow: 0 8px 24px rgb(15 23 42 / 12%);
+  box-shadow: 0 12px 32px rgb(15 23 42 / 16%), 0 2px 6px rgb(15 23 42 / 6%);
   color: var(--iwiki-fg);
 }
-.create-menu__title {
-  margin: 0.3rem 0.5rem 0.35rem;
+
+.create-menu__head { padding: 0.4rem 0.5rem 0.5rem; border-bottom: 1px solid var(--iwiki-border-subtle); }
+.create-menu__title { margin: 0; font-size: 0.8125rem; font-weight: 600; }
+.create-menu__sub { margin: 0.15rem 0 0; color: var(--iwiki-muted-fg); font-size: 0.6875rem; }
+
+.create-menu__group { padding-top: 0.35rem; }
+.create-menu__group + .create-menu__group { margin-top: 0.15rem; border-top: 1px solid var(--iwiki-border-subtle); }
+.create-menu__group-title {
+  display: flex; align-items: center; gap: 0.35rem;
+  margin: 0.15rem 0.5rem 0.25rem;
   color: var(--iwiki-muted-fg);
-  font-size: 0.6875rem;
+  font-size: 0.6875rem; font-weight: 500;
 }
-.create-menu__hint {
-  margin: 0.35rem 0.5rem 0.2rem;
-  color: var(--iwiki-muted-fg);
-  font-size: 0.6875rem;
-  line-height: 1.4;
+.create-menu__badge {
+  padding: 0 0.25rem; border: 1px solid var(--iwiki-border-subtle); border-radius: 999px;
+  font-size: 0.625rem; line-height: 1.5;
 }
+
 .create-menu button {
   display: flex;
-  align-items: center;
-  gap: 0.5rem;
+  align-items: flex-start;
+  gap: 0.55rem;
   width: 100%;
-  padding: 0.4375rem 0.5rem;
+  padding: 0.4rem 0.5rem;
   border: 0;
-  border-radius: calc(var(--iwiki-radius) - 2px);
+  border-radius: 7px;
   background: transparent;
   color: inherit;
   font: inherit;
-  font-size: 0.8125rem;
   text-align: left;
   cursor: pointer;
 }
 .create-menu button:hover,
 .create-menu button:focus-visible { background: var(--iwiki-muted); outline: none; }
+.create-menu button:focus-visible { box-shadow: inset 0 0 0 1px var(--iwiki-primary, #2563eb); }
+
 .create-menu__icon {
-  width: 1rem;
-  flex: 0 0 1rem;
-  text-align: center;
-  color: var(--iwiki-muted-fg);
-  font-size: 0.75rem;
+  display: grid; place-items: center;
+  flex: 0 0 30px; width: 30px; height: 30px; margin-top: 1px;
+  border: 1px solid var(--iwiki-border-subtle); border-radius: 8px;
+  background: var(--iwiki-muted, #f6f7f9);
+  color: #475569;
 }
-.create-menu__label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.create-menu__tag {
-  flex: 0 0 auto; padding: 0 .25rem; border: 1px solid var(--iwiki-border-subtle);
-  border-radius: 3px; color: var(--iwiki-muted-fg); font-size: .625rem; line-height: 1.5;
-}
-.create-menu__divider {
-  height: 1px;
-  margin: 0.25rem 0.375rem;
-  background: var(--iwiki-border-subtle);
+.create-menu__icon--shared { color: var(--iwiki-primary, #2563eb); border-color: color-mix(in srgb, var(--iwiki-primary, #2563eb) 35%, transparent); background: var(--iwiki-primary-soft, #eef2ff); }
+.create-menu__text { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.create-menu__label { font-size: 0.8125rem; line-height: 1.3; }
+.create-menu__desc {
+  color: var(--iwiki-muted-fg); font-size: 0.6875rem; line-height: 1.35;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
 </style>
