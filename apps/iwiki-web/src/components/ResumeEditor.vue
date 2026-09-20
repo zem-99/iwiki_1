@@ -382,6 +382,9 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
 
 .resume-edit__head .resume-edit__input--name {
   display: block; width: 100%; text-align: center; padding: 0 4px;
+  /* .resume-edit__input 的 font: inherit 会继承到 UI 字号，姓名得按纸面来（26.7px 宋体加粗），
+     否则编辑时看到的姓名比最终排版小一半 */
+  font-size: 26.7px; font-weight: 700; line-height: 1.15;
 }
 .resume-edit__placeholder { margin: 0; color: #b6bec9; font-size: 11.5px; }
 
