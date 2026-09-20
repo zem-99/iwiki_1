@@ -216,6 +216,15 @@ const selectedEdgeCorners = computed(() => {
   return corners;
 });
 
+/** 中间把手与折角把手挨得太近就不画了，否则互相抢事件（拖不动就是这原因） */
+const selectedEdgeMid = computed(() => {
+  const geometry = selectedEdgeGeometry.value;
+  if (!geometry) return null;
+  const limit = 26 / zoom.value;
+  const near = selectedEdgeCorners.value.some((corner) => Math.hypot(corner.point.x - geometry.mid.x, corner.point.y - geometry.mid.y) < limit);
+  return near ? null : geometry.mid;
+});
+
 /** 拖动端点时的预览线：从头（或尾）指向光标 */
 const edgeEndPreview = computed(() => {
   const state = interaction.value;
@@ -269,7 +278,7 @@ type Interaction =
   | { kind: 'connect'; from: { node: string; side: DiagramSide }; cursor: { x: number; y: number } }
   | { kind: 'marquee'; start: { x: number; y: number }; cursor: { x: number; y: number } }
   | { kind: 'edge-end'; edge: string; end: 'from' | 'to'; cursor: Point }
-  | { kind: 'edge-offset'; edge: string; start: Point; base: number; axis: 'x' | 'y' }
+  | { kind: 'edge-offset'; edge: string; start: Point; base: number; axis: 'x' | 'y'; via?: Point[] }
   | { kind: 'edge-via'; edge: string; index: number; start: Point; origin: Point };
 
 const interaction = ref<Interaction | null>(null);
@@ -331,6 +340,7 @@ function onPointerDown(event: PointerEvent) {
     interaction.value = {
       kind: 'edge-offset', edge: selectedEdge.value.id, start: point,
       base: selectedEdge.value.offset ?? 0, axis: offsetAxisOf(selectedEdge.value),
+      via: selectedEdge.value.via?.map((item) => ({ ...item })),
     };
     bindWindow();
     return;
@@ -444,11 +454,26 @@ function onPointerMove(event: PointerEvent) {
     return;
   }
   if (state.kind === 'edge-offset') {
-    const delta = state.axis === 'x' ? point.x - state.start.x : point.y - state.start.y;
-    const offset = Math.max(-EDGE_OFFSET_MAX, Math.min(EDGE_OFFSET_MAX, Math.round(state.base + delta)));
+    const dx = point.x - state.start.x;
+    const dy = point.y - state.start.y;
     config.value = {
       ...config.value,
-      edges: config.value.edges.map((edge) => (edge.id === state.edge ? { ...edge, offset } : edge)),
+      edges: config.value.edges.map((edge) => {
+        if (edge.id !== state.edge) return edge;
+        // 手动调过折角：整体平移所有折角；否则挪自动走线的那一折
+        if (edge.via?.length) {
+          return {
+            ...edge,
+            via: edge.via.map((item, i) => {
+              const origin = state.via?.[i] ?? item;
+              return { x: snapValue(origin.x + dx), y: snapValue(origin.y + dy) };
+            }),
+          };
+        }
+        const delta = state.axis === 'x' ? dx : dy;
+        const offset = Math.max(-EDGE_OFFSET_MAX, Math.min(EDGE_OFFSET_MAX, Math.round(state.base + delta)));
+        return { ...edge, offset };
+      }),
     };
   }
 }
@@ -1203,16 +1228,16 @@ onMounted(() => { if (config.value.nodes.length) void nextTick(fit); });
                   :cx="end.point.x" :cy="end.point.y" :r="edgeDotRadius" :stroke-width="1.6 / zoom"
                 />
               </g>
-              <g>
+              <g v-if="selectedEdgeMid">
                 <circle
                   class="diagram-editor__edge-mid-hit"
-                  :cx="selectedEdgeGeometry.mid.x" :cy="selectedEdgeGeometry.mid.y" :r="edgeHitRadius"
+                  :cx="selectedEdgeMid.x" :cy="selectedEdgeMid.y" :r="edgeHitRadius"
                 >
                   <title>拖动这条线，整体挪位置</title>
                 </circle>
                 <circle
                   class="diagram-editor__edge-mid"
-                  :cx="selectedEdgeGeometry.mid.x" :cy="selectedEdgeGeometry.mid.y" :r="edgeDotRadius * 0.85" :stroke-width="1.6 / zoom"
+                  :cx="selectedEdgeMid.x" :cy="selectedEdgeMid.y" :r="edgeDotRadius * 0.85" :stroke-width="1.6 / zoom"
                 />
               </g>
             </template>
