@@ -24,11 +24,24 @@
  *  - padding-right 留出照片宽度 + 间距，姓名和联系方式在这个安全区里居中，
  *    否则长一点的邮箱/电话会从照片底下穿过去被裁掉。
  * 照片自己是绝对定位（right:0 贴的是内边距外沿），不受这个 padding 影响。
+ *
+ * 照片尺寸由 useResumePhotoFit 按抬头文字高度算好，通过下面两个变量给进来；
+ * 变量缺省时（首帧、脚本未跑）退回到一份保守的 98×128，不会有布局跳变。
  */
-.resume-sheet__head--photo { min-height: 128px; padding-right: calc(98px + 16px); }
+.resume-sheet__head--photo {
+  /* 尺寸由脚本按抬头文字高度算好写成内联变量；下面这份缺省值只在首帧/脚本未跑时兜底。
+     --resume-photo-scale 不写内联，留给窄屏媒体查询做整体缩放。 */
+  --resume-photo-w: 98px;
+  --resume-photo-h: 128px;
+  --resume-photo-scale: 1;
+  min-height: calc(var(--resume-photo-h) * var(--resume-photo-scale));
+  padding-right: calc(var(--resume-photo-w) * var(--resume-photo-scale) + 16px);
+}
 .resume-sheet__photo {
   position: absolute; right: 0; top: 0;
-  width: 98px; height: 128px; object-fit: cover;
+  width: calc(var(--resume-photo-w, 98px) * var(--resume-photo-scale, 1));
+  height: calc(var(--resume-photo-h, 128px) * var(--resume-photo-scale, 1));
+  object-fit: cover;
   background: #f1f5f9;
 }
 .resume-sheet__name {
@@ -73,6 +86,6 @@
 
 @media (max-width: 860px) {
   .resume-sheet { min-height: auto; padding: 24px 20px; }
-  .resume-sheet__photo { width: 76px; height: 100px; }
-  .resume-sheet__head--photo { min-height: 100px; padding-right: calc(76px + 12px); }
+  /* 窄屏照片整体缩到 78%，抬起留白跟着缩，否则右边会被照片挤掉小半行 */
+  .resume-sheet__head--photo { --resume-photo-scale: .78; }
 }

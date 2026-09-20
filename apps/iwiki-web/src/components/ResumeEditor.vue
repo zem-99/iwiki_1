@@ -19,6 +19,7 @@ import {
   type ResumeItemType,
 } from '@/types/resume';
 import ResumeContactIcon from '@/components/ResumeContactIcon.vue';
+import { useResumePhotoFit } from '@/composables/useResumePhotoFit';
 import '@/styles/resume-sheet.css';
 
 const props = defineProps<{ modelValue?: Record<string, unknown> }>();
@@ -115,6 +116,11 @@ onMounted(() => nextTick(growAll));
 watch(() => props.modelValue, () => nextTick(growAll));
 
 /* ---------- 照片：抬头右上角 ---------- */
+/** 照片（含占位框）按抬头文字高度自适应，尺寸与阅读端、导出的 PDF 一致 */
+const head = ref<HTMLElement | null>(null);
+const { headStyle, onPhotoLoad, measure, resetAspect } = useResumePhotoFit(head);
+watch(() => props.modelValue, () => nextTick(measure));
+
 const photoInput = ref<HTMLInputElement | null>(null);
 const photoUploading = ref(false);
 const photoError = ref('');
@@ -150,6 +156,8 @@ async function onPhotoChange(event: Event) {
 
 function clearPhoto() {
   update({ profile: { name: config.value.profile.name } });
+  // 移除照片后占位框按 3:4 估，别沿用了上一张照片的比例
+  nextTick(() => { resetAspect(); measure(); });
 }
 
 const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
@@ -165,11 +173,13 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
       <article ref="sheet" class="resume-sheet resume-edit__sheet">
         <!-- 抬头：姓名居中，照片贴右上角 -->
         <header
+          ref="head"
           class="resume-sheet__head resume-edit__head"
           :class="{ 'resume-sheet__head--photo': Boolean(config.profile.photoUrl) }"
+          :style="headStyle"
         >
           <div class="resume-edit__photo" :class="{ 'resume-edit__photo--empty': !config.profile.photoUrl }">
-            <img v-if="config.profile.photoUrl" :src="config.profile.photoUrl" alt="简历照片" />
+            <img v-if="config.profile.photoUrl" :src="config.profile.photoUrl" alt="简历照片" @load="onPhotoLoad" />
             <button v-else type="button" class="resume-edit__photo-add" @click="pickPhoto">
               {{ photoUploading ? '上传中…' : '＋ 照片' }}
             </button>
@@ -377,7 +387,10 @@ const ITEM_TYPES: { value: ResumeItemType; label: string }[] = [
 
 /* 照片 */
 .resume-edit__photo {
-  position: absolute; right: 0; top: 0; width: 98px; height: 128px;
+  /* 尺寸跟阅读端的照片一致，由 useResumePhotoFit 算好（见 resume-sheet.css 的变量） */
+  position: absolute; right: 0; top: 0;
+  width: calc(var(--resume-photo-w, 98px) * var(--resume-photo-scale, 1));
+  height: calc(var(--resume-photo-h, 128px) * var(--resume-photo-scale, 1));
 }
 .resume-edit__photo img { width: 100%; height: 100%; object-fit: cover; }
 .resume-edit__photo--empty {

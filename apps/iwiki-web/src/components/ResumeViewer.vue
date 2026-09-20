@@ -1,20 +1,36 @@
 <script setup lang="ts">
 /** 简历阅读端：一张 A4 纸，版式与导出的 PDF 完全一致 */
-import { computed } from 'vue';
+import { computed, ref } from 'vue';
 import { parseResumeConfig } from '@/types/resume';
 import ResumeContactIcon from '@/components/ResumeContactIcon.vue';
+import { useResumePhotoFit } from '@/composables/useResumePhotoFit';
 import '@/styles/resume-sheet.css';
 
 const props = defineProps<{ config?: Record<string, unknown> }>();
 const resume = computed(() => parseResumeConfig(props.config));
+
+/** 照片按抬头文字高度自适应（照片底边不再比文字低出一大截） */
+const head = ref<HTMLElement | null>(null);
+const { headStyle, onPhotoLoad } = useResumePhotoFit(head);
 
 const contacts = computed(() => resume.value.contacts.filter((contact) => contact.text.trim()));
 </script>
 
 <template>
   <article class="resume-sheet">
-    <header class="resume-sheet__head" :class="{ 'resume-sheet__head--photo': resume.profile.photoUrl }">
-      <img v-if="resume.profile.photoUrl" class="resume-sheet__photo" :src="resume.profile.photoUrl" alt="照片" />
+    <header
+      ref="head"
+      class="resume-sheet__head"
+      :class="{ 'resume-sheet__head--photo': resume.profile.photoUrl }"
+      :style="resume.profile.photoUrl ? headStyle : undefined"
+    >
+      <img
+        v-if="resume.profile.photoUrl"
+        class="resume-sheet__photo"
+        :src="resume.profile.photoUrl"
+        alt="照片"
+        @load="onPhotoLoad"
+      />
       <h1 class="resume-sheet__name">{{ resume.profile.name || '未命名简历' }}</h1>
       <p v-if="contacts.length" class="resume-sheet__contacts">
         <template v-for="(contact, index) in contacts" :key="contact.id">

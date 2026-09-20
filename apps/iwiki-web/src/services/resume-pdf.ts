@@ -224,12 +224,12 @@ class ResumeWriter {
     });
   }
 
-  photo(image: PDFImage) {
+  photo(image: PDFImage, width: number, height: number) {
     this.page.drawImage(image, {
-      x: PAGE.width - MARGIN.right - PHOTO.width,
-      y: this.y - PHOTO.height,
-      width: PHOTO.width,
-      height: PHOTO.height,
+      x: PAGE.width - MARGIN.right - width,
+      y: this.y - height,
+      width,
+      height,
     });
   }
 }
@@ -237,14 +237,65 @@ class ResumeWriter {
 /* ------------------------------------------------------------------ */
 /* 简历排版                                                            */
 /* ------------------------------------------------------------------ */
+
+/**
+ * 抬头文字的高度（pt）：姓名行高 1.15×26.7px、姓名与联系方式间距 6px、联系方式行高 15px，
+ * 与 resume-sheet.css 一致——照片尺寸是按这个高度算出来的，两边必须用同一套数。
+ */
+function headTextHeight(lines: number): number {
+  return (30.7 + 6 + 15 * Math.max(1, lines)) / (4 / 3);
+}
+
+/**
+ * 照片尺寸：高度 = 抬头文字高度 × 1.5（夹在 84~128px），宽度按原图宽高比、最宽 112px。
+ * 与纸上 useResumePhotoFit 的规则一一对应，屏幕和 PDF 才长得一样。
+ */
+function fitPhoto(image: PDFImage, lines: number) {
+  const aspect = image.height > 0 ? image.width / image.height : 0.75;
+  const height = Math.min(128 / (4 / 3), Math.max(84 / (4 / 3), headTextHeight(lines) * 1.5));
+  const width = Math.min(height * aspect, 112 / (4 / 3));
+  return { width, height: width / aspect };
+}
+
+interface ContactUnit {
+  text: string;
+  icon: ResumeIconKey;
+  iconWidth: number;
+  width: number;
+}
+
+/** 联系方式按可用宽度分行（每条前面带图标），返回分行结果 */
+function layoutContacts(writer: ResumeWriter, units: { text: string; icon: ResumeIconKey }[], box: number) {
+  const iconHeight = SIZE.contact * 0.78;
+  const iconGap = 3.4;
+  // 各条联系方式之间只留间距（与 resume-sheet.css 的 14px 对应），不画分隔点
+  const sepWidth = 10.5;
+
+  const measured: ContactUnit[] = units.map((unit) => {
+    const glyph = RESUME_ICONS[unit.icon] ?? RESUME_ICONS.link;
+    const iconWidth = (iconHeight * glyph.viewBox[0]) / glyph.viewBox[1];
+    return { ...unit, iconWidth, width: iconWidth + iconGap + writer.width(unit.text, SIZE.contact) };
+  });
+
+  const lines: ContactUnit[][] = [];
+  let line: ContactUnit[] = [];
+  let lineWidth = 0;
+  for (const item of measured) {
+    const extra = (line.length ? sepWidth : 0) + item.width;
+    if (line.length && lineWidth + extra > box) {
+      lines.push(line);
+      line = [];
+      lineWidth = 0;
+    }
+    lineWidth += (line.length ? sepWidth : 0) + item.width;
+    line.push(item);
+  }
+  if (line.length) lines.push(line);
+  return { lines, iconHeight, iconGap, sepWidth };
+}
+
 function writeHeader(writer: ResumeWriter, resume: ResumeConfig, photo: PDFImage | null) {
   const top = writer.cursor;
-  // 有照片时抬头右边这段要空出来给照片，姓名和联系方式只在左边的安全区里居中
-  const reserve = photo ? PHOTO.width + PHOTO_GAP : 0;
-  if (photo) writer.photo(photo);
-
-  const name = writer.text(resume.profile.name) || '未命名简历';
-  writer.drawCentered(name, top - SIZE.name, SIZE.name, INK, true, reserve);
 
   const units = resume.contacts
     .map((contact) => ({
@@ -253,35 +304,20 @@ function writeHeader(writer: ResumeWriter, resume: ResumeConfig, photo: PDFImage
     }))
     .filter((unit) => unit.text);
 
+  // 照片尺寸要看联系方式占几行，而联系方式怎么分行又取决于照片让出多少宽度——先按整幅宽排一遍
+  // 拿到行数，算出照片尺寸，再用真正的可用宽度排第二遍。
+  let fit = { width: PHOTO.width, height: PHOTO.height };
+  if (photo) fit = fitPhoto(photo, units.length ? layoutContacts(writer, units, CONTENT_WIDTH).lines.length : 1);
+  const reserve = photo ? fit.width + PHOTO_GAP : 0;
+  if (photo) writer.photo(photo, fit.width, fit.height);
+
+  const name = writer.text(resume.profile.name) || '未命名简历';
+  writer.drawCentered(name, top - SIZE.name, SIZE.name, INK, true, reserve);
+
   let used = 0;
   if (units.length) {
     const box = CONTENT_WIDTH - reserve;
-    const iconHeight = SIZE.contact * 0.78;
-    const iconGap = 3.4;
-    // 各条联系方式之间只留间距（与 resume-sheet.css 的 14px 对应），不画分隔点
-    const sepWidth = 10.5;
-
-    const measured = units.map((unit) => {
-      const glyph = RESUME_ICONS[unit.icon] ?? RESUME_ICONS.link;
-      const iconWidth = (iconHeight * glyph.viewBox[0]) / glyph.viewBox[1];
-      return { ...unit, iconWidth, width: iconWidth + iconGap + writer.width(unit.text, SIZE.contact) };
-    });
-
-    const lines: (typeof measured)[] = [];
-    let line: typeof measured = [];
-    let lineWidth = 0;
-    for (const item of measured) {
-      const extra = (line.length ? sepWidth : 0) + item.width;
-      if (line.length && lineWidth + extra > box) {
-        lines.push(line);
-        line = [];
-        lineWidth = 0;
-      }
-      lineWidth += (line.length ? sepWidth : 0) + item.width;
-      line.push(item);
-    }
-    if (line.length) lines.push(line);
-
+    const { lines, iconHeight, iconGap, sepWidth } = layoutContacts(writer, units, box);
     for (const row of lines) {
       const width = row.reduce((sum, item, index) => sum + item.width + (index ? sepWidth : 0), 0);
       let x = MARGIN.left + (box - width) / 2;
@@ -300,7 +336,7 @@ function writeHeader(writer: ResumeWriter, resume: ResumeConfig, photo: PDFImage
 
   // 有照片时抬头至少要留出照片的高度，没照片就别留空
   const headerHeight = SIZE.name + 15 + used + 12;
-  writer.advance(photo ? Math.max(PHOTO.height + 14, headerHeight) : headerHeight);
+  writer.advance(photo ? Math.max(fit.height + 10, headerHeight) : headerHeight);
 }
 
 /** 分区标题：标题 + 下横线 */
