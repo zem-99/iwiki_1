@@ -1,4 +1,11 @@
 :root {
+  /*
+   * 正文排版节奏：行高与段距。阅读端、富文本编辑器（块编辑器 / 实时编辑器）、
+   * Markdown 渲染共用同一组值，编辑时和发布后才是同一个版式。
+   * 中文长文 1.45 比 1.6/1.75 紧凑，更接近 Word 单倍行距的手感（原先太松散）。
+   */
+  --sl-prose-line-height: 1.45;
+  --sl-prose-para-gap: 0.4rem;
   /* 正文里图片的显示上限：全站统一按这两个值缩放（宽高比不变、小图不放大、不裁切） */
   --sl-content-img-max-width: 720px;
   --sl-content-img-max-height: 540px;

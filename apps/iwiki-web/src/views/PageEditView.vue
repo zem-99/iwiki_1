@@ -12,6 +12,7 @@ import ResumeEditor from '@/components/ResumeEditor.vue';
 import PageTypeBadge from '@/components/PageTypeBadge.vue';
 import { api } from '@/services/api';
 import { removeLocalDraft } from '@/services/local-draft';
+import { FONT_PREFS } from '@/services/font-pref';
 import { SlButton, SlModal, SlMarkdownSplitEditor, SlMarkdownEditor, SlBlockEditor, SlSpinner } from '@sse/ui';
 import UserMultiSelect from '@/components/UserMultiSelect.vue';
 import TeamAccessSelect from '@/components/TeamAccessSelect.vue';
@@ -67,6 +68,24 @@ const {
   collabTick,
   setLocalCursor
 } = usePageEditor();
+
+/**
+ * 文档级字体：只有文字型文档（富文档 / Markdown）选它有实际意义，
+ * 表格、流程图、简历这些有自己的版式，不掺和。
+ * 存进 pageConfig.font，随文档一起保存；为空表示「默认」（跟随个人主页的字体偏好）。
+ */
+const DOC_FONT_TYPES = ['doc', 'md'];
+const supportsDocFont = computed(() => DOC_FONT_TYPES.includes(pageType.value));
+/** 下拉里不含「默认」档——空字符串就是默认，避免出现两个「默认」 */
+const docFontOptions = FONT_PREFS.filter((pref) => pref.value !== 'system');
+const docFont = computed(() => (typeof pageConfig.value.font === 'string' ? pageConfig.value.font : ''));
+
+function setDocFont(value: string) {
+  const next = { ...pageConfig.value };
+  if (value) next.font = value;
+  else delete next.font;
+  pageConfig.value = next;
+}
 
 /** 简历：直接导出排版好的 A4 矢量 PDF（与阅读端的导出是同一个入口） */
 const resumePdfBusy = ref(false);
@@ -310,7 +329,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
       </div>
     </header>
 
-    <div class="doc-edit__paper">
+    <div class="doc-edit__paper" :data-doc-font="supportsDocFont ? docFont || undefined : undefined">
       <div class="doc-edit__paper-head">
         <input
           v-model="title"
@@ -318,7 +337,13 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           placeholder="无标题文档"
           autofocus
         />
-
+        <label v-if="supportsDocFont" class="doc-edit__font">
+          <span class="doc-edit__font-label">字体</span>
+          <select :value="docFont" aria-label="文档字体" @change="setDocFont(($event.target as HTMLSelectElement).value)">
+            <option value="">默认</option>
+            <option v-for="pref in docFontOptions" :key="pref.value" :value="pref.value">{{ pref.label }}</option>
+          </select>
+        </label>
       </div>
 
       <div class="doc-edit__editor">
@@ -532,8 +557,32 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
 }
 
 .doc-edit__paper-head {
+  display: flex;
+  align-items: center;
+  gap: 12px;
   padding: 16px;
   border-bottom: 1px solid var(--sl-color-gray-200);
+}
+
+/* 文档字体：标题右侧的小下拉，只对文字型文档出现 */
+.doc-edit__font {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  color: var(--iwiki-muted-fg);
+  white-space: nowrap;
+}
+.doc-edit__font select {
+  padding: 6px 8px;
+  border: 1px solid var(--sl-color-gray-300);
+  border-radius: 6px;
+  background: #fff;
+  color: var(--iwiki-fg);
+  font: inherit;
+  font-size: 0.8125rem;
+  cursor: pointer;
 }
 
 .doc-edit__title {

@@ -70,6 +70,18 @@
   --iwiki-mono: 'JetBrains Mono', 'SFMono-Regular', Consolas, 'Liberation Mono', Menlo, monospace;
 }
 
+/* ---- 腾讯体（TencentSans W7）：自托管 woff2 ----
+ * 只有一个字重（OS/2 标 700），声明成 400~700 覆盖区间：
+ * 正文用 400 时浏览器不会再叠加合成加粗，标题用 700 也命中同一份字形。
+ * @font-face 是惰性的——页面上没有元素用到该字族时不会下载这 3.3MB。 */
+@font-face {
+  font-family: 'Tencent Sans W7';
+  src: url('../assets/fonts/tencent-sans-w7.woff2') format('woff2');
+  font-weight: 400 700;
+  font-style: normal;
+  font-display: swap;
+}
+
 /* ---- 用户字体偏好（个人主页可选，挂 html[data-font-pref]）----
  * 只替换正文字体栈；标题仍走 display 栈，保持品牌一致性。
  * 楷体/宋体档 latin 一并切换为对应中文字体内置字形，避免中西混排突兀。 */
@@ -87,6 +99,40 @@ html[data-font-pref='song'] {
 html[data-font-pref='hei'] {
   --iwiki-font: 'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei',
     'Inter', sans-serif;
+}
+html[data-font-pref='tencent'] {
+  --iwiki-font: 'Tencent Sans W7', 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+  --iwiki-font-sidebar: var(--iwiki-font);
+}
+
+/* ---- 文档级字体（阅读端 .doc-article__body / 编辑端 .doc-edit__paper）----
+ * 与浏览器偏好是同一批档位，但挂在文档容器上：定义在更近的祖先上，
+ * 天然压过 html[data-font-pref] 继承下来的值，且只影响这一篇。
+ * 文档没选字体时不挂这个属性，正文就用浏览器偏好。 */
+[data-doc-font='yahei'] {
+  --iwiki-font: 'Microsoft YaHei', 'PingFang SC', 'Noto Sans SC', 'Inter', sans-serif;
+}
+[data-doc-font='kai'] {
+  --iwiki-font: 'Kaiti SC', 'STKaiti', KaiTi, '楷体', 'Noto Serif CJK SC', 'Inter', serif;
+}
+[data-doc-font='song'] {
+  --iwiki-font: 'Songti SC', 'STSong', SimSun, '宋体', 'Noto Serif CJK SC', Georgia, serif;
+}
+[data-doc-font='hei'] {
+  --iwiki-font: 'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei',
+    'Inter', sans-serif;
+}
+[data-doc-font='tencent'] {
+  --iwiki-font: 'Tencent Sans W7', 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif;
+}
+
+/*
+ * 关键一步：`font-family: var(--iwiki-font)` 原本只写在 html, body 上，
+ * 变量是在**声明所在元素**上解析的——光在容器上改变量不会重新套字体。
+ * 所以挂了 data-doc-font 的容器要自己再声明一次，子树才会跟着用新字族。
+ */
+[data-doc-font] {
+  font-family: var(--iwiki-font);
 }
 
 :root {
@@ -350,8 +396,8 @@ html, body {
 /* ----------------------------------------------------------------- prose */
 .iwiki-prose {
   max-width: var(--iwiki-prose-width);
-  /* 行距 1.6 / 段距 0.6rem：中文长文可读又不松散，编辑器使用同一组值 */
-  line-height: 1.6;
+  /* 行距/段距统一走 tokens.css 的 --sl-prose-*，与编辑器共用同一组值 */
+  line-height: var(--sl-prose-line-height, 1.45);
   font-size: 0.9375rem;
   color: var(--iwiki-fg);
 }
@@ -406,9 +452,9 @@ html, body {
   color: var(--iwiki-muted-fg);
 }
 
-.iwiki-prose p { margin: 0 0 0.6rem; }
-.iwiki-prose ul { padding-left: 1.5rem; margin: 0 0 0.6rem; }
-.iwiki-prose ol { padding-left: 1.5rem; margin: 0 0 0.6rem; }
+.iwiki-prose p { margin: 0 0 var(--sl-prose-para-gap, 0.4rem); }
+.iwiki-prose ul { padding-left: 1.5rem; margin: 0 0 var(--sl-prose-para-gap, 0.4rem); }
+.iwiki-prose ol { padding-left: 1.5rem; margin: 0 0 var(--sl-prose-para-gap, 0.4rem); }
 .iwiki-prose li { margin-bottom: 0.2rem; }
 
 .iwiki-prose code {
@@ -587,7 +633,7 @@ html, body {
   .doc-article__body-wrap { display: block !important; }
   .doc-article__body, .iwiki-prose {
     width: auto !important; max-width: none !important; padding: 0 !important; margin: 0 !important;
-    font-size: 11.5pt; line-height: 1.7; color: #111;
+    font-size: 11.5pt; line-height: var(--sl-prose-line-height, 1.45); color: #111;
   }
   /* 长表格/长代码跨页时重复表头并避免从中间断开 */
   .iwiki-prose table { page-break-inside: auto; width: 100% !important; }

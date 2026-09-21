@@ -8,9 +8,13 @@
  * - kai：楷体（正文阅读向）
  * - song：宋体/衬线（书卷气）
  * - hei：黑体（思源黑体优先）
+ * - tencent：腾讯体（TencentSans W7，自托管 woff2，只在用到时才下载）
+ *
+ * 同一份档位也被「文档级字体」复用（见 PageEditView 的字体下拉）：文档没选字体时用这里的
+ * 浏览器偏好，选了就以文档为准（挂 [data-doc-font]，CSS 在 iwiki-theme.css）。
  */
 
-export type FontPref = 'system' | 'yahei' | 'kai' | 'song' | 'hei';
+export type FontPref = 'system' | 'yahei' | 'kai' | 'song' | 'hei' | 'tencent';
 
 const STORAGE_KEY = 'iwiki.font-pref';
 
@@ -20,6 +24,7 @@ export const FONT_PREFS: { value: FontPref; label: string; sample: string; desc:
   { value: 'kai', label: '楷体', sample: '楷体 Aa', desc: '手写感，适合正文阅读' },
   { value: 'song', label: '宋体', sample: '宋体 Aa', desc: '衬线，书卷气' },
   { value: 'hei', label: '黑体', sample: '黑体 Aa', desc: '思源黑体，笔画均匀' },
+  { value: 'tencent', label: '腾讯体', sample: '腾讯体 Aa', desc: 'TencentSans W7，笔画现代' },
 ];
 
 export function loadFontPref(): FontPref {

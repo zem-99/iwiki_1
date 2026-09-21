@@ -818,7 +818,8 @@ const headingLabel = computed(() => {
   outline: none;
   color: #1f2937;
   font-size: 0.9375rem;
-  line-height: 1.6;
+  /* 行高/段距与阅读端共用 tokens.css 的 --sl-prose-*（原先 1.6 太松散，没有 Word 的手感） */
+  line-height: var(--sl-prose-line-height, 1.45);
 }
 .sl-block__canvas :deep(.sl-block__content):empty::before,
 .sl-block__canvas :deep(.is-empty)::before {
@@ -828,7 +829,7 @@ const headingLabel = computed(() => {
 }
 
 /* 块级：段落与标题 */
-.sl-block__canvas :deep(p) { margin: 0 0 0.6rem; }
+.sl-block__canvas :deep(p) { margin: 0 0 var(--sl-prose-para-gap, 0.4rem); }
 .sl-block__canvas :deep(h1) { font-size: 1.625rem; font-weight: 700; font-style: italic; margin: 0 0 1rem; line-height: 1.35; letter-spacing: -0.02em; }
 .sl-block__canvas :deep(h2) { font-size: 1.25rem; font-weight: 600; font-style: italic; margin: 2rem 0 .75rem; line-height: 1.4; }
 .sl-block__canvas :deep(h3) { font-size: 1.0625rem; font-weight: 600; margin: 1.5rem 0 .5rem; }

@@ -106,6 +106,7 @@ const FONT_PREVIEW_STACKS: Record<FontPref, string> = {
   kai: "'Kaiti SC', 'STKaiti', KaiTi, '楷体', serif",
   song: "'Songti SC', 'STSong', SimSun, '宋体', serif",
   hei: "'Noto Sans SC', 'Source Han Sans SC', 'PingFang SC', 'Microsoft YaHei', sans-serif",
+  tencent: "'Tencent Sans W7', 'Inter', 'PingFang SC', 'Microsoft YaHei', sans-serif",
 };
 function fontStackFor(pref: FontPref) {
   return FONT_PREVIEW_STACKS[pref];

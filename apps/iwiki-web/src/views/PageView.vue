@@ -508,6 +508,17 @@ const hasToc = computed(() => {
   const type = page.value?.pageType ?? 'doc';
   return tocItems.value.length > 0 && (type === 'doc' || type === 'md');
 });
+/**
+ * 文档级字体（作者在编辑页选的）：挂在正文容器上，通过 [data-doc-font] 覆盖 --iwiki-font。
+ * 只有文字型文档认这个设置；没选（空）就跟随读者自己的字体偏好。
+ */
+const docFont = computed(() => {
+  const type = page.value?.pageType ?? '';
+  if (type !== 'doc' && type !== 'md') return '';
+  const value = page.value?.pageConfig?.font;
+  return typeof value === 'string' ? value : '';
+});
+
 let tocRaf = 0;
 
 function collectToc() {
@@ -987,6 +998,7 @@ function formatReadTime(readAt: string): string {
           <div
             ref="docBodyRef"
             class="doc-article__body iwiki-prose anno-host"
+            :data-doc-font="docFont || undefined"
             @mouseup="annotationLayer.onMouseUp"
             @click="onClickDocBody"
             @mouseover="onDocBodyMouseOver"

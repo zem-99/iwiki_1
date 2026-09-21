@@ -1565,7 +1565,8 @@ onBeforeUnmount(() => {
   outline: none;
   color: var(--sl-text-primary, #18181b);
   font-size: 15px;
-  line-height: 1.75;
+  /* 与阅读端、块编辑器共用 tokens.css 的 --sl-prose-*（原先 1.75 太松散） */
+  line-height: var(--sl-prose-line-height, 1.45);
   letter-spacing: -0.01em;
   caret-color: #2563eb;
 }
@@ -1626,7 +1627,7 @@ onBeforeUnmount(() => {
 }
 
 .sl-live__editor :deep(p) {
-  margin: 0 0 0.85rem;
+  margin: 0 0 var(--sl-prose-para-gap, 0.4rem);
 }
 
 .sl-live__editor :deep(ul),
