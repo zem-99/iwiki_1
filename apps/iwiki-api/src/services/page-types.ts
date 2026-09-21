@@ -25,6 +25,22 @@ function isConfig(value: unknown): value is PageConfig {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
+/**
+ * 只影响呈现、不影响正文结构的 pageConfig 键。
+ *
+ * 「文档字体」（font）这类设置纯粹是阅读偏好：一篇 Markdown 不会因为选了字体就变成结构化文档。
+ * 不排除掉它的话，富文档/Markdown 会被判成「结构化配置无法自动合并」——正文的三方合并被跳过，
+ * 基线版本一变就直接报 409，用户刷新也没用（草稿里存的基线还是旧的）；
+ * 回滚历史版本时还会因为找不到配置快照而直接失败。
+ */
+export const VIEW_ONLY_CONFIG_KEYS = new Set(['font']);
+
+/** 除纯呈现配置外，pageConfig 里是否还有结构化内容 */
+export function hasStructuredConfig(config: PageConfig | null | undefined): boolean {
+  if (!config) return false;
+  return Object.keys(config).some((key) => !VIEW_ONLY_CONFIG_KEYS.has(key));
+}
+
 export function pageTypeLabel(type: PageType): string {
   return {
     doc: '富文档',

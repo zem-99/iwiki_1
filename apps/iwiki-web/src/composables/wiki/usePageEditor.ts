@@ -42,10 +42,20 @@ export function usePageEditor() {
   const collabMode = ref<CollabMode>('collab');
   const pageType = ref<'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume'>('doc');
   const pageConfig = ref<Record<string, unknown>>({});
-  const isStructured = computed(() => !['doc', 'md'].includes(pageType.value) || Object.keys(pageConfig.value).length > 0);
+  /**
+   * 只影响呈现的配置键（文档字体等）不算「结构化内容」。
+   * 与服务端的 VIEW_ONLY_CONFIG_KEYS 保持同一套判断：两边不一致的话，
+   * 客户端会把选了字体的富文档当结构化文档，草稿基线跟着走结构化分支，发布必冲突。
+   */
+  const VIEW_ONLY_CONFIG_KEYS = new Set(['font']);
+  const hasStructuredConfig = (config: Record<string, unknown> | undefined) =>
+    Object.keys(config ?? {}).some((key) => !VIEW_ONLY_CONFIG_KEYS.has(key));
+  const isStructured = computed(
+    () => !['doc', 'md'].includes(pageType.value) || hasStructuredConfig(pageConfig.value)
+  );
   function recoverableDraft(draft: { content?: string; pageType?: string; pageConfig?: Record<string, unknown> }) {
     return Boolean(draft.content?.trim()) || Boolean(draft.pageType && !['doc', 'md'].includes(draft.pageType))
-      || Object.keys(draft.pageConfig ?? {}).length > 0;
+      || hasStructuredConfig(draft.pageConfig);
   }
   const visibility = ref<PageVisibility>('public');
   const editorMembers = ref<{ id: string; name: string }[]>([]);
@@ -545,6 +555,31 @@ export function usePageEditor() {
     await router.push({ name: 'space', params: { spaceId: spaceId.value } });
   }
 
+  /**
+   * 结构化内容的冲突兜底。
+   *
+   * 表格 / PPT / 富文档的正文是结构化配置，服务端没法做三方合并：基线版本一变就直接 409。
+   * 而本地草稿里存的是**当初那份基线**，所以「刷新后再发布」照样冲突——用户会卡在这一步
+   * （提示里让他刷新，其实刷新解决不了）。这里给一条走得通的路：
+   * 明确告知会覆盖对方这次的改动，确认后把基线更新到服务端最新版本再发一次。
+   */
+  async function rebaseStructuredConflict(): Promise<boolean> {
+    const confirmed = window.confirm(
+      '这篇文档的结构化内容已被别处更新，无法自动合并。\n\n' +
+        '确定：以你当前编辑的内容为准发布（会覆盖对方这次的改动）\n' +
+        '取消：先不发布，你的草稿已经保留'
+    );
+    if (!confirmed) return false;
+    try {
+      const info = await wiki.loadWikiEditInfo(pageId.value);
+      baseRevNo.value = info.baseRevNo;
+      const status = await collabSave();
+      return status !== 'conflict';
+    } catch {
+      return false;
+    }
+  }
+
   /** 发布：保存正式版并跳转到阅读页（发布并查看） */
   async function publish() {
     // 正文尚未加载完成时不允许发布，否则会把空正文写入正式版
@@ -561,8 +596,14 @@ export function usePageEditor() {
       const status = await collabSave();
       if (status === 'conflict') return;
     } catch (e) {
-      window.alert(e instanceof Error ? e.message : '发布失败，本地草稿已保留');
-      return;
+      const message = e instanceof Error ? e.message : '发布失败，本地草稿已保留';
+      const recovered = message.includes('结构化配置无法自动合并')
+        ? await rebaseStructuredConflict()
+        : false;
+      if (!recovered) {
+        window.alert(message);
+        return;
+      }
     }
 
     published.value = true;

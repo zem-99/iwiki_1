@@ -22,7 +22,7 @@ import { getLatestRevNo, getLatestPageText, loadRevisionText } from './revision-
 import { enqueueWrite } from './write-queue.js';
 import { setPublished } from '../page-state.js';
 import { MAX_LINES } from './types.js';
-import { normalizePageConfig, PAGE_TYPES, type PageType } from '../page-types.js';
+import { hasStructuredConfig, normalizePageConfig, PAGE_TYPES, type PageType } from '../page-types.js';
 
 function assertEditable(pageId: string, userId: string, userRole?: string) {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
@@ -111,8 +111,10 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
     const type = input.pageType ?? page.pageType ?? 'doc';
     const config = input.pageConfig === undefined ? (page.pageConfig ?? {}) : normalizePageConfig(type, input.pageConfig);
     // Structured state cannot be reconciled by the Markdown merge or Yjs.
+    // 注意用 hasStructuredConfig：只有「字体」这类纯呈现配置的文档仍然走正文合并，
+    // 否则选过字体的富文档/Markdown 会永远报「结构化配置无法自动合并」。
     const structured = !['doc', 'md'].includes(type) || !['doc', 'md'].includes(page.pageType ?? 'doc')
-      || Object.keys(config).length > 0 || Object.keys(page.pageConfig ?? {}).length > 0
+      || hasStructuredConfig(config) || hasStructuredConfig(page.pageConfig)
       || (input.pageType !== undefined && input.pageType !== page.pageType);
     if (structured && input.baseRevNo !== latestRevNo) {
       throw Object.assign(new Error('页面已有新版本，结构化配置无法自动合并；本地草稿已保留，请刷新后核对再发布'), { status: 409 });

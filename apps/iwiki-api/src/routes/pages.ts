@@ -40,7 +40,7 @@ import { getLatestRevNo, listRevisionSummaries, loadRevisionConfig, loadRevision
 import { enqueueWrite } from '../services/collab/write-queue.js';
 import { hasActiveCollabRoom } from '../collab/yjs-server.js';
 import { appendRevision } from '../services/collab/revision-writer.js';
-import { normalizePageConfig, PAGE_TYPES, parsePageType, type PageType } from '../services/page-types.js';
+import { hasStructuredConfig, normalizePageConfig, PAGE_TYPES, parsePageType, type PageType } from '../services/page-types.js';
 import {
   normalizeMarkdownContent,
   parseEditorMode,
@@ -677,7 +677,8 @@ router.post('/:pageId/rollback', authMiddleware, async (req, res) => {
       try { content = loadRevisionText(page.id, revNo); }
       catch (error) { return fail(410, error instanceof Error ? error.message : '版本内容已过期'); }
       // 结构化页面：目标版本的配置快照与正文一起还原；旧版本没有快照时保持当前配置不动。
-      const structured = !['doc', 'md'].includes(page.pageType ?? 'doc') || Object.keys(page.pageConfig ?? {}).length > 0;
+      // 只带「字体」这类呈现配置的文档不算结构化，否则回滚会因为找不到快照直接失败。
+      const structured = !['doc', 'md'].includes(page.pageType ?? 'doc') || hasStructuredConfig(page.pageConfig);
       const configSnapshot = structured ? loadRevisionConfig(page.id, revNo) : null;
       if (structured && !configSnapshot) {
         return fail(409, '该历史版本未包含结构化配置快照（可能是升级前的旧版本），无法还原页面配置');
