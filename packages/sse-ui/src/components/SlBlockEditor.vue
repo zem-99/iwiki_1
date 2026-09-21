@@ -17,6 +17,8 @@ import {
   editableHtmlToMarkdown,
   markdownToEditableHtml,
 } from '../markdown/md-html';
+import { VideoEmbed } from '../markdown/video-node';
+import SlVideoInsertDialog from './SlVideoInsertDialog.vue';
 
 const props = withDefaults(
   defineProps<{
@@ -49,6 +51,7 @@ const bubbleStyle = ref<Record<string, string>>({});
 const inTable = ref(false);
 const fullscreen = ref(false);
 const language = ref('plaintext');
+const videoDialogOpen = ref(false);
 
 /* ---------- 图片：粘贴 / 拖入 / 选图 → 上传（带百分比进度）→ 插到记下的位置 ---------- */
 const uploading = ref(false);
@@ -107,6 +110,7 @@ const editor = useEditor({
     StarterKit.configure({ codeBlock: false }),
     Link.configure({ openOnClick: false, autolink: true, linkOnPaste: true }),
     Placeholder.configure({ placeholder: props.placeholder }),
+    VideoEmbed,
     // 图片：粘贴/拖入/选图后上传，节点里只存 URL；宽度交给样式约束
     Image.configure({ inline: false, allowBase64: false }),
     Table.configure({ resizable: true }),
@@ -370,6 +374,29 @@ function onImagesPicked(event: Event) {
 function insertTable() {
   run(() => editor.value?.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() ?? false);
   if (!htmlToMarkdown().includes(defaultTableMarkdown())) emitCommitted();
+}
+
+function openVideoDialog() {
+  videoDialogOpen.value = true;
+}
+
+function insertVideo(videoID: number) {
+  const instance = editor.value;
+  if (!instance) return;
+  run(() =>
+    instance
+      .chain()
+      .focus()
+      .insertContent([
+        { type: 'videoEmbed', attrs: { videoID } },
+        { type: 'paragraph' },
+      ])
+      .run(),
+  );
+}
+
+function onVideoDialogOpenChanged(value: boolean) {
+  videoDialogOpen.value = value;
 }
 
 function toggleMark(mark: 'bold' | 'italic' | 'strike' | 'code') {
@@ -636,6 +663,7 @@ const headingLabel = computed(() => {
         <option value="sql">SQL</option>
       </select>
       <button type="button" title="插入表格" @click="insertTable">表格</button>
+      <button type="button" title="插入集市视频" @click="openVideoDialog">视频</button>
       <button v-if="uploadImage" type="button" title="插入图片（也可以直接粘贴或把图片拖进来）" @click="pickImages">
         {{ uploading ? '上传中…' : '插图' }}
       </button>
@@ -678,6 +706,11 @@ const headingLabel = computed(() => {
         <EditorContent :editor="editor" class="sl-block__editor" />
       </div>
     </div>
+    <SlVideoInsertDialog
+      :model-value="videoDialogOpen"
+      @update:model-value="onVideoDialogOpenChanged"
+      @insert="insertVideo"
+    />
 
     <Teleport to="body">
       <div

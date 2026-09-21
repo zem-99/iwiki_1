@@ -21,6 +21,7 @@ import SlMarkdownView from './components/SlMarkdownView.vue';
 import SlMarkdownEditor from './components/SlMarkdownEditor.vue';
 import SlMarkdownSplitEditor from './components/SlMarkdownSplitEditor.vue';
 import SlBlockEditor from './components/SlBlockEditor.vue';
+import SlVideoInsertDialog from './components/SlVideoInsertDialog.vue';
 import SlDocViewer from './components/SlDocViewer.vue';
 import SlSpinner from './components/SlSpinner.vue';
 import SlPagination from './components/SlPagination.vue';
@@ -49,6 +50,7 @@ export {
   SlMarkdownEditor,
   SlMarkdownSplitEditor,
   SlBlockEditor,
+  SlVideoInsertDialog,
   SlDocViewer,
   SlSpinner,
   SlPagination,
@@ -90,6 +92,7 @@ const components = {
   SlMarkdownEditor,
   SlMarkdownSplitEditor,
   SlBlockEditor,
+  SlVideoInsertDialog,
   SlDocViewer,
   SlSpinner,
   SlPagination,

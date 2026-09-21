@@ -15,6 +15,7 @@ import TableHeader from '@tiptap/extension-table-header';
 import CodeBlockLowlight from '@tiptap/extension-code-block-lowlight';
 import Image from '@tiptap/extension-image';
 import { common, createLowlight } from 'lowlight';
+import { VideoEmbed } from '../markdown/video-node';
 
 const props = defineProps<{ doc: Record<string, unknown> }>();
 
@@ -35,6 +36,7 @@ function mount() {
       Link.configure({ openOnClick: false, autolink: true }),
       // 与编辑器同一套 schema：正文里的图片节点要能原样渲染出来
       Image.configure({ inline: false, allowBase64: false }),
+      VideoEmbed.configure({ readonly: true }),
       Table,
       TableRow,
       TableHeader,
@@ -66,5 +68,14 @@ onBeforeUnmount(() => {
   display: block;
   margin: 1rem auto;
   border-radius: 4px;
+}
+.sl-doc-viewer :deep(.sl-md-video-embed) {
+  display: block;
+  width: min(100%, 900px);
+  aspect-ratio: 16 / 9;
+  margin: 1rem auto;
+  border: 0;
+  border-radius: 8px;
+  background: #0f172a;
 }
 </style>
