@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import SlMarkdownView from './SlMarkdownView.vue';
+import SlVideoInsertDialog from './SlVideoInsertDialog.vue';
 
 const props = defineProps<{
   modelValue?: string;
@@ -23,6 +24,7 @@ const splitRatio = ref(0.5);
 const uploading = ref(false);
 const uploadError = ref('');
 const uploadPercent = ref(0);
+const videoDialogOpen = ref(false);
 /** 最近一次失败的上传任务，供「重试」按钮使用 */
 let failedUploadTask: { file: File; kind: 'image' | 'file' } | null = null;
 let applying = false;
@@ -208,6 +210,20 @@ function insertAtCursor(snippet: string, selectInside = false) {
       el.setSelectionRange(pos, pos);
     }
   });
+}
+
+function openVideoDialog() {
+  textareaRef.value?.focus();
+  videoDialogOpen.value = true;
+}
+
+function insertVideo(videoID: number) {
+  textareaRef.value?.focus();
+  insertAtCursor(`\n\n{{video:${videoID}}}\n\n`);
+}
+
+function onVideoDialogOpenChanged(value: boolean) {
+  videoDialogOpen.value = value;
 }
 
 function wrapSelection(prefix: string, suffix = prefix) {
@@ -445,6 +461,7 @@ defineExpose({
       >
         表格
       </button>
+      <button type="button" class="sl-md-split__btn" title="插入集市视频" @click="openVideoDialog">视频</button>
       <button
         v-if="uploadImage"
         type="button"
@@ -515,6 +532,11 @@ defineExpose({
         <SlMarkdownView :content="preview" />
       </div>
     </div>
+    <SlVideoInsertDialog
+      :model-value="videoDialogOpen"
+      @update:model-value="onVideoDialogOpenChanged"
+      @insert="insertVideo"
+    />
   </div>
 </template>
 

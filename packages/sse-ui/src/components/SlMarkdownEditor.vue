@@ -11,7 +11,7 @@ import {
   plainTextToEditableHtml,
 } from '../markdown/md-html';
 import { handleCodeCopyClick } from '../utils/code-copy';
-import { parseVideoReference } from '../markdown/video-embed';
+import SlVideoInsertDialog from './SlVideoInsertDialog.vue';
 import {
   alignMarkdownToDom,
   collectDomText,
@@ -41,6 +41,7 @@ const uploadPercent = ref(0);
 let failedUploadTask: { file: File; kind: 'image' | 'file' } | null = null;
 const fileInputRef = ref<HTMLInputElement | null>(null);
 const fullscreen = ref(false);
+const videoDialogOpen = ref(false);
 
 function toggleFullscreen() {
   fullscreen.value = !fullscreen.value;
@@ -581,16 +582,12 @@ function insertTable() {
   emitFromDom();
 }
 
-function insertVideo() {
-  const input = window.prompt('输入集市视频 ID 或链接，例如 8 或 https://ssemarket.cn/video/8');
-  if (input === null) return;
+function openVideoDialog() {
+  focusEditor();
+  videoDialogOpen.value = true;
+}
 
-  const videoID = parseVideoReference(input);
-  if (!videoID) {
-    window.alert('视频引用无效，请输入集市视频 ID 或链接');
-    return;
-  }
-
+function insertVideo(videoID: number) {
   focusEditor();
   const card = insertHtmlAtCaret(markdownToEditableHtml(`{{video:${videoID}}}`));
   if (card) {
@@ -600,6 +597,10 @@ function insertVideo() {
     placeCaretInside(paragraph, false);
   }
   emitFromDom();
+}
+
+function onVideoDialogOpenChanged(value: boolean) {
+  videoDialogOpen.value = value;
 }
 
 function insertCodeBlock(lang = '') {
@@ -1318,7 +1319,7 @@ onBeforeUnmount(() => {
           编号
         </button>
         <button type="button" class="sl-live__tool" title="插入表格" @click="insertTable">表格</button>
-        <button type="button" class="sl-live__tool" title="插入集市视频" @click="insertVideo">视频</button>
+        <button type="button" class="sl-live__tool" title="插入集市视频" @click="openVideoDialog">视频</button>
         <button
           v-if="uploadImage"
           type="button"
@@ -1406,6 +1407,11 @@ onBeforeUnmount(() => {
       <button type="button" role="menuitem" @click="deleteRowAt">删除本行</button>
     </div>
   </Teleport>
+  <SlVideoInsertDialog
+    :model-value="videoDialogOpen"
+    @update:model-value="onVideoDialogOpenChanged"
+    @insert="insertVideo"
+  />
 </template>
 
 <style scoped>

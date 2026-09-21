@@ -19,6 +19,9 @@ declare module 'vue' {
     SlTree: typeof import('./components/SlTree.vue')['default'];
     SlMarkdownView: typeof import('./components/SlMarkdownView.vue')['default'];
     SlMarkdownEditor: typeof import('./components/SlMarkdownEditor.vue')['default'];
+    SlMarkdownSplitEditor: typeof import('./components/SlMarkdownSplitEditor.vue')['default'];
+    SlBlockEditor: typeof import('./components/SlBlockEditor.vue')['default'];
+    SlVideoInsertDialog: typeof import('./components/SlVideoInsertDialog.vue')['default'];
     SlSpinner: typeof import('./components/SlSpinner.vue')['default'];
   }
 }
