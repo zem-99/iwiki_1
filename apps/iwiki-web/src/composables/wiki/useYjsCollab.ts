@@ -19,12 +19,16 @@ export interface CollabPeer {
   id: string;
   name: string;
   color: string;
+  avatarUrl?: string;
+  role?: 'editor' | 'viewer';
+  state?: 'editing' | 'viewing';
   cursor?: { anchor: number; head: number };
 }
 
 export interface CollabUser {
   id: string;
   name: string;
+  avatarUrl?: string;
 }
 
 /** 本地事务标记：observer 据此跳过自身写入 */
@@ -78,7 +82,7 @@ export function useYjsCollab(opts: {
     states.forEach((raw, clientId) => {
       if (clientId === handle!.doc.clientID) return;
       const state = raw as {
-        user?: { id?: string; name?: string; color?: string };
+        user?: { id?: string; name?: string; color?: string; avatarUrl?: string; role?: string; state?: string };
         cursor?: { anchor: number; head: number };
       };
       if (!state.user?.id) return;
@@ -87,6 +91,9 @@ export function useYjsCollab(opts: {
         id: state.user.id,
         name: state.user.name || '匿名用户',
         color: state.user.color || '#3b82f6',
+        avatarUrl: state.user.avatarUrl,
+        role: state.user.role === 'viewer' ? 'viewer' : 'editor',
+        state: state.user.state === 'viewing' ? 'viewing' : 'editing',
         cursor: state.cursor,
       });
     });
@@ -117,7 +124,10 @@ export function useYjsCollab(opts: {
     startedPageId = pageId;
 
     const user = opts.user();
-    handle = createCollab(pageId, { id: user.id, name: user.name });
+    handle = createCollab(pageId, { id: user.id, name: user.name, avatarUrl: user.avatarUrl }, {
+      role: 'editor',
+      state: 'editing',
+    });
     const collab = handle;
 
     collab.provider.on('status', (event: { status: string }) => {

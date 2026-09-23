@@ -48,6 +48,8 @@ export interface WikiPage {
   hasChildren?: boolean;
   /** 0=未发布草稿（仅创建者/编辑者可见），1=已发布。旧数据缺省视为已发布 */
   published?: boolean;
+  /** 「所有人可编辑」：visibility=public 时置 1 = 能进入该空间的人皆可编辑 */
+  allowAllEdit?: boolean;
   /** rich=所见即所得；markdown=源码双栏 */
   editorMode?: EditorMode;
   /** 协作模式，缺省视为 collab（兼容历史数据） */
@@ -928,6 +930,34 @@ export const useWikiStore = defineStore('wiki', () => {
     upsertPage(updated);
   }
 
+  /** 只切换可见性 / 「所有人可编辑」，不动正文与发布状态；结果回写 store */
+  async function updatePageVisibility(
+    pageId: string,
+    visibility: 'public' | 'private' | 'restricted',
+    allowAllEdit?: boolean
+  ) {
+    const page = getPage(pageId);
+    if (!page) return page;
+    const { page: updated } = await api.updatePageVisibility(pageId, visibility, allowAllEdit);
+    upsertPage(updated);
+    return updated;
+  }
+
+  /** 元数据自动保存（标题/可见性/所有人可编辑/pageConfig）；结果回写 store */
+  async function updatePageMeta(
+    pageId: string,
+    body: { title?: string; visibility?: PageVisibility; allowAllEdit?: boolean; pageConfig?: Record<string, unknown> }
+  ) {
+    const { page: updated } = await api.updatePageMeta(pageId, {
+      title: body.title,
+      visibility: body.visibility,
+      allowAllEdit: body.allowAllEdit,
+      pageConfig: body.pageConfig,
+    });
+    upsertPage(updated);
+    return updated;
+  }
+
   async function publishPage(
     pageId: string,
     title: string,
@@ -955,6 +985,7 @@ export const useWikiStore = defineStore('wiki', () => {
     meta?: {
       title?: string;
       visibility?: PageVisibility;
+      allowAllEdit?: boolean;
       allowedUserIds?: string[];
       allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
       editorUserIds?: string[];
@@ -1110,7 +1141,8 @@ export const useWikiStore = defineStore('wiki', () => {
     editorMode?: EditorMode,
     collabMode?: CollabMode,
     pageType?: PageType,
-    pageConfig?: Record<string, unknown>
+    pageConfig?: Record<string, unknown>,
+    allowAllEdit?: boolean
   ) {
     const space = getSpace(spaceId);
     const vis = visibility ?? (space?.isPersonal ? 'private' : 'public');
@@ -1119,6 +1151,7 @@ export const useWikiStore = defineStore('wiki', () => {
       title,
       parentId,
       visibility: vis,
+      allowAllEdit,
       allowedUserIds,
       editorUserIds,
       content,
@@ -1294,6 +1327,8 @@ export const useWikiStore = defineStore('wiki', () => {
     togglePinned: favoriteStore.togglePinned,
     refreshFavorites: favoriteStore.refreshFavorites,
     updatePage,
+    updatePageVisibility,
+    updatePageMeta,
     publishPage,
     saveDraft: collabStore.saveDraft,
     loadDraft: collabStore.loadDraft,

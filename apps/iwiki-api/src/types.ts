@@ -121,6 +121,8 @@ export interface Page {
   viewCount: number;
   /** 0=草稿（仅创建者/可编辑者可见），1=已发布。旧数据默认已发布 */
   published?: boolean;
+  /** 「所有人可编辑」：visibility=public 时置 1 表示能进入该空间的人皆可编辑（对标腾讯文档档位） */
+  allowAllEdit?: boolean;
   /** rich=所见即所得；markdown=源码双栏 */
   editorMode?: EditorMode;
   /** 协作模式，缺省视为 collab（兼容历史数据） */

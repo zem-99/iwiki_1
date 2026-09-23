@@ -188,6 +188,7 @@ export function mapPage(row: {
   editor_mode?: string | null;
   published?: number | null;
   collab_mode?: string | null;
+  allow_all_edit?: number | null;
   page_type?: string | null;
   page_config?: string | null;
   deleted_at?: string | null;
@@ -208,6 +209,7 @@ export function mapPage(row: {
     editor: sanitizeUserName(editor?.name),
     viewCount: row.view_count,
     updatedAt: row.updated_at,
+    allowAllEdit: Boolean(row.allow_all_edit),
     allowedUserIds: getAllowedUserIds('page', row.id),
     allowedTeams: getAllowedPageTeams(row.id),
     editorUserIds,
@@ -233,6 +235,7 @@ export function mapPageTreeMeta(
     editor_mode?: string | null;
     published?: number | null;
     collab_mode?: string | null;
+    allow_all_edit?: number | null;
     page_type?: string | null;
     page_config?: string | null;
     deleted_at?: string | null;
@@ -256,6 +259,7 @@ export function mapPageTreeMeta(
     editor: userNames ? sanitizeUserName(userNames.get(row.editor_id)) : '',
     editorId: row.editor_id,
     visibility: row.visibility,
+    allowAllEdit: Boolean(row.allow_all_edit),
     allowedUserIds,
     allowedTeams,
     editorUserIds: [],
@@ -456,6 +460,7 @@ export function mapPageForList(
     updated_at: string;
     editor_mode?: string | null;
     published?: number | null;
+    allow_all_edit?: number | null;
     page_type?: string | null;
     page_config?: string | null;
     deleted_at?: string | null;
@@ -472,6 +477,7 @@ export function mapPageForList(
     title: row.title,
     content: row.content,
     visibility: row.visibility,
+    allowAllEdit: Boolean(row.allow_all_edit),
     editorId: row.editor_id,
     editor: sanitizeUserName(ctx.userNames.get(row.editor_id)),
     viewCount: row.view_count,
@@ -634,6 +640,8 @@ export function canViewPage(
 export function canEditPage(page: Page, space: Space, userId: string, _userRole?: string): boolean {
   if (page.deletedAt) return false;
   if (!canViewSpace(space, userId)) return false;
+  // 「所有人可编辑」：公开文档 + 能进入该空间的人皆可编辑（对标腾讯文档）
+  if (page.allowAllEdit && page.visibility === 'public') return true;
   if (page.editorId === userId) return true;
   if (page.editorUserIds?.includes(userId)) return true;
   if (isPlatformAdmin(userId)) return true;

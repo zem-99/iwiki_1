@@ -96,6 +96,7 @@ export function initSchema() {
       editor_id TEXT NOT NULL REFERENCES users(id),
       view_count INTEGER NOT NULL DEFAULT 0,
       updated_at TEXT NOT NULL,
+      allow_all_edit INTEGER NOT NULL DEFAULT 0,
       published INTEGER NOT NULL DEFAULT 1
     );
 
@@ -674,6 +675,10 @@ function ensureWikiCollabTables() {
   // 协作模式：collab=共享在线文档（Yjs 实时协作，最后发布者为准）；normal=普通文档（单人编辑，三路合并）
   if (!cols.some((c) => c.name === 'collab_mode')) {
     db.exec(`ALTER TABLE pages ADD COLUMN collab_mode TEXT NOT NULL DEFAULT 'collab'`);
+  }
+  // 「所有人可编辑」档位：visibility=public 时置 1 = 能进入该空间的人皆可编辑
+  if (!cols.some((c) => c.name === 'allow_all_edit')) {
+    db.exec(`ALTER TABLE pages ADD COLUMN allow_all_edit INTEGER NOT NULL DEFAULT 0`);
   }
   // 结构化配置快照：已有库补列，兼容旧修订记录（旧版本该列为 NULL）
   const revCols = db.prepare('PRAGMA table_info(wiki_revision)').all() as { name: string }[];

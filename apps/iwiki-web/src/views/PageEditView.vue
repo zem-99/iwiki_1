@@ -10,6 +10,7 @@ import TableEditor from '@/components/TableEditor.vue';
 import SlidesEditor from '@/components/SlidesEditor.vue';
 import ResumeEditor from '@/components/ResumeEditor.vue';
 import PageTypeBadge from '@/components/PageTypeBadge.vue';
+import DocMembersPanel from '@/components/DocMembersPanel.vue';
 import { api } from '@/services/api';
 import { removeLocalDraft } from '@/services/local-draft';
 import { FONT_PREFS } from '@/services/font-pref';
@@ -50,6 +51,7 @@ const {
   title,
   content,
   visibility,
+  allowAllEdit,
   viewerMembers,
   editorMembers,
   pageTeams,
@@ -70,6 +72,33 @@ const {
 } = usePageEditor();
 
 /**
+ * 权限四档（对标腾讯文档）：私密 / 所有人可查看 / 所有人可编辑 / 指定人可编辑。
+ * 第 3 档「所有人可编辑」= public + allowAllEdit。
+ */
+const PERM_TIERS: { key: string; label: string }[] = [
+  { key: 'private', label: '私密' },
+  { key: 'public-view', label: '所有人可查看' },
+  { key: 'public-edit', label: '所有人可编辑' },
+  { key: 'restricted', label: '指定人可编辑' },
+];
+const permTier = computed(() => {
+  if (visibility.value === 'public') return allowAllEdit.value ? 'public-edit' : 'public-view';
+  return visibility.value;
+});
+function applyPermTier(key: string) {
+  if (key === 'public-view') {
+    visibility.value = 'public';
+    allowAllEdit.value = false;
+  } else if (key === 'public-edit') {
+    visibility.value = 'public';
+    allowAllEdit.value = true;
+  } else {
+    visibility.value = key as 'private' | 'restricted';
+    allowAllEdit.value = false;
+  }
+}
+
+/**
  * 文档级字体：只有文字型文档（富文档 / Markdown）选它有实际意义，
  * 表格、流程图、简历这些有自己的版式，不掺和。
  * 存进 pageConfig.font，随文档一起保存；为空表示「默认」（跟随个人主页的字体偏好）。
@@ -79,6 +108,15 @@ const supportsDocFont = computed(() => DOC_FONT_TYPES.includes(pageType.value));
 /** 下拉里不含「默认」档——空字符串就是默认，避免出现两个「默认」 */
 const docFontOptions = FONT_PREFS.filter((pref) => pref.value !== 'system');
 const docFont = computed(() => (typeof pageConfig.value.font === 'string' ? pageConfig.value.font : ''));
+
+/** 字数统计（对标腾讯文档口径：汉字与单词各计 1，空白不计） */
+const wordCount = computed(() => {
+  const text = (content.value ?? '').trim();
+  if (!text) return 0;
+  const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) ?? []).length;
+  const words = (text.replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ').match(/[A-Za-z0-9]+(?:[''-][A-Za-z0-9]+)*/g) ?? []).length;
+  return cjk + words;
+});
 
 function setDocFont(value: string) {
   const next = { ...pageConfig.value };
@@ -157,6 +195,7 @@ onMounted(() => document.addEventListener('selectionchange', onSelectionChange))
 onBeforeUnmount(() => document.removeEventListener('selectionchange', onSelectionChange));
 
 const showPermModal = ref(false);
+const membersPanelOpen = ref(false);
 const deleting = ref(false);
 const savingDraft = ref(false);
 
@@ -167,7 +206,27 @@ async function openPermModal() {
 }
 
 async function confirmPermModal() {
-  if (!isDraftNew.value) await saveMembers();
+  if (!isDraftNew.value) {
+    // 可见性/「所有人可编辑」即时生效（不动正文与发布状态）
+    try {
+      const current = wiki.getPage(pageId.value);
+      const vis: 'public' | 'private' | 'restricted' =
+        visibility.value === 'public' || visibility.value === 'private' || visibility.value === 'restricted'
+          ? visibility.value
+          : 'private';
+      if (current && (current.visibility !== vis || Boolean(current.allowAllEdit) !== allowAllEdit.value)) {
+        const updated = await wiki.updatePageVisibility(
+          pageId.value,
+          vis,
+          vis === 'public' && allowAllEdit.value
+        );
+        if (updated) wiki.upsertPage(updated);
+      }
+    } catch (e) {
+      window.alert(e instanceof Error ? e.message : '保存可见性失败');
+    }
+    await saveMembers();
+  }
   showPermModal.value = false;
 }
 
@@ -221,6 +280,17 @@ async function saveDraft() {
   } finally {
     savingDraft.value = false;
   }
+}
+
+/** 完成编辑：正文/标题已在编辑过程中自动保存，直接返回阅读页。
+ *  旧「?new=1」深链仍会落到未入库草稿，此时退化为原发布流程兜底。 */
+async function finishEdit() {
+  await discardEmptyPage();
+  if (isDraftNew.value) {
+    await publish();
+    return;
+  }
+  goToReader();
 }
 
 async function deletePage() {
@@ -293,7 +363,7 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
       <div class="doc-edit__top-left">
         <button type="button" class="doc-edit__back" @click="goBackOrDeleteEmpty">← 返回</button>
         <span v-if="space" class="doc-edit__space">{{ space.name }}</span>
-        <span v-if="published" class="doc-edit__tag doc-edit__tag--ok">已发布</span>
+        <span v-if="published" class="doc-edit__tag doc-edit__tag--ok">已保存</span>
         <span v-else-if="hasDraft" class="doc-edit__tag">已暂存 {{ formatDraftTime(draftSavedAt) }}</span>
         <span v-else-if="hasLocalDraft" class="doc-edit__tag" title="自动保存在本浏览器，点「暂存」可同步到云端">
           本地草稿 {{ formatLocalDraftTime(localDraftSavedAt ?? '') }}
@@ -312,8 +382,8 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <SlButton variant="secondary" size="sm" @click="openPermModal">
           权限 · {{ wiki.visibilityLabel(visibility) }}
         </SlButton>
-        <SlButton variant="secondary" size="sm" :loading="savingDraft" @click="saveDraft">暂存</SlButton>
-        <SlButton size="sm" @click="publish">发布</SlButton>
+        <SlButton variant="secondary" size="sm" @click="membersPanelOpen = true">成员</SlButton>
+        <SlButton size="sm" @click="finishEdit">完成</SlButton>
         <details class="doc-edit__more">
           <summary>⋯ 更多</summary>
           <div class="doc-edit__more-menu">
@@ -407,6 +477,15 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
           <span>正在载入正文…</span>
         </div>
       </div>
+
+      <footer class="doc-edit__status">
+        <span v-if="wordCount" class="doc-edit__wordcount">{{ wordCount }} 字</span>
+        <span v-else class="doc-edit__wordcount">&nbsp;</span>
+        <span v-if="collabConnected && collabMode !== 'normal'" class="doc-edit__saved-hint">
+          内容已自动保存
+        </span>
+        <span v-else class="doc-edit__saved-hint">内容自动保存</span>
+      </footer>
     </div>
 
     <SlModal v-model="showPermModal" title="文档权限" width="480px">
@@ -414,9 +493,9 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <div class="doc-edit__perm-group">
           <h3 class="doc-edit__perm-label">可见性</h3>
           <div class="doc-edit__perm-row">
-            <label v-for="opt in visibilityOptions" :key="opt" class="doc-edit__radio">
-              <input v-model="visibility" type="radio" :value="opt" />
-              {{ wiki.visibilityLabel(opt) }}
+            <label v-for="opt in PERM_TIERS" :key="opt.key" class="doc-edit__radio">
+              <input type="radio" name="edit-perm" :checked="permTier === opt.key" @change="applyPermTier(opt.key)" />
+              <span>{{ opt.label }}</span>
             </label>
           </div>
           <UserMultiSelect
@@ -447,6 +526,14 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
         <SlButton size="sm" :loading="savingMembers" @click="confirmPermModal">完成</SlButton>
       </template>
     </SlModal>
+
+    <DocMembersPanel
+      v-if="!isDraftNew"
+      :page-id="pageId"
+      :open="membersPanelOpen"
+      @update:open="membersPanelOpen = $event"
+      @close="membersPanelOpen = false"
+    />
   </div>
   <div v-else-if="page" class="doc-edit__denied">
     <div class="doc-edit__denied-inner">
@@ -765,6 +852,20 @@ async function uploadFile(file: File, onProgress?: (percent: number) => void) {
   font-size: 0.875rem;
   color: var(--sl-color-text-secondary);
 }
+
+/* 底部状态条：字数统计 + 自动保存提示 */
+.doc-edit__status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 0.75rem;
+  border-top: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  color: var(--iwiki-muted-fg, #6b7280);
+  font-size: 0.75rem;
+}
+.doc-edit__wordcount { font-variant-numeric: tabular-nums; }
+.doc-edit__saved-hint { margin-left: auto; }
 
 .doc-edit__denied,
 .doc-edit__not-found {

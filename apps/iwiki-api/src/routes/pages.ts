@@ -24,10 +24,12 @@ import {
   setAllowedUsers,
   setPageEditors,
   recordPageEditors,
+  getPageEditorsForDisplay,
   withCreatorAllowed,
   getTeamMemberRole,
   normalizeTeamGrants,
   sanitizeUserName,
+  getUserById,
 } from '../services/permission.js';
 import { isPlatformAdmin } from '../services/platform-admin.js';
 import type { SpaceAccessRole, Visibility } from '../types.js';
@@ -38,7 +40,7 @@ import { setPublished } from '../services/page-state.js';
 import { ensureSpaceQuota } from '../services/space-quota.js';
 import { getLatestRevNo, listRevisionSummaries, loadRevisionConfig, loadRevisionText } from '../services/collab/revision-loader.js';
 import { enqueueWrite } from '../services/collab/write-queue.js';
-import { hasActiveCollabRoom } from '../collab/yjs-server.js';
+import { hasActiveCollabRoom, getRoomPresence } from '../collab/yjs-server.js';
 import { appendRevision } from '../services/collab/revision-writer.js';
 import { hasStructuredConfig, normalizePageConfig, PAGE_TYPES, parsePageType, type PageType } from '../services/page-types.js';
 import {
@@ -1002,6 +1004,8 @@ router.post('/', authMiddleware, (req, res) => {
     collabMode,
     pageType,
     pageConfig,
+    allowAllEdit = false,
+    published = true,
   } = req.body as {
     spaceId?: string;
     title?: string;
@@ -1015,6 +1019,8 @@ router.post('/', authMiddleware, (req, res) => {
     collabMode?: string;
     pageType?: string;
     pageConfig?: unknown;
+    allowAllEdit?: boolean;
+    published?: boolean;
   };
   if (!spaceId || !title?.trim()) {
     res.status(400).json({ error: '缺少 spaceId 或 title' });
@@ -1047,7 +1053,7 @@ router.post('/', authMiddleware, (req, res) => {
   const mode = resolveCreateEditorMode(editorMode, normalizedContent);
   const type = parsePageType(pageType ?? (mode === 'markdown' ? 'md' : 'doc'));
   const config = normalizePageConfig(type, pageConfig);
-  const collab = space.isPersonal || collabMode === 'normal' ? 'normal' : 'collab';
+  const collab = collabMode === 'normal' ? 'normal' : 'collab';
   // 空间配额：新增文档占用 1 篇 + 正文字节数（含祖先空间配额）
   if (
     !ensureSpaceQuota(res, spaceId, {
@@ -1059,11 +1065,11 @@ router.post('/', authMiddleware, (req, res) => {
   }
   const id = `page-${nanoid(8)}`;
   const now = new Date().toISOString().slice(0, 10);
-  // 新建即落库，但 published=0：这是创建者的「未发布草稿」，他人不可见；
-  // 首次保存/发布时才置 published=1。带正文创建（模板/导入）同样按草稿处理。
+  // 去发布化：新建即落库且默认 published=1（靠权限控制谁能看，对标腾讯文档）。
+  // 显式传 published=false 仍可创建未发布草稿（模板/导入等旧流程兼容）。
   db.prepare(`
-    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published, collab_mode, page_type, page_config)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, ?)
+    INSERT INTO pages (id, space_id, parent_id, title, content, visibility, editor_id, view_count, updated_at, editor_mode, published, collab_mode, page_type, page_config, allow_all_edit)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)
   `).run(
     id,
     spaceId,
@@ -1074,9 +1080,11 @@ router.post('/', authMiddleware, (req, res) => {
     req.user!.id,
     now,
     mode,
+    published ? 1 : 0,
     collab,
     type,
-    JSON.stringify(config)
+    JSON.stringify(config),
+    allowAllEdit ? 1 : 0
   );
   setAllowedUsers('page', id, allowed);
   setAllowedPageTeams(id, normalizeTeamGrants(allowedTeams));
@@ -1091,6 +1099,76 @@ router.post('/', authMiddleware, (req, res) => {
   // 通知其他在线客户端刷新该空间的文档列表/目录树
   broadcastCatalogChange(page.spaceId, page.parentId ?? null);
   res.status(201).json({ page });
+});
+
+/**
+ * 文档成员面板（人人可见，只要 canViewPage）：
+ * 返回所有者 / 可编辑成员 / 可查看成员（含头像）+ 可见性档位。
+ * 在线状态（谁在看/谁在编）由实时通道与 GET /presence 提供。
+ */
+router.get('/:pageId/members', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row || row.deleted_at) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canViewPage(page, space, req.user!.id, getGrantedPageIds(req.user!.id))) {
+    res.status(403).json({ error: '无权查看' });
+    return;
+  }
+  const owner = getUserById(page.editorId);
+  const editors = getPageEditorsForDisplay(page.editorId, page.id);
+  const viewerIds = page.allowedUserIds.filter((id) => id !== page.editorId);
+  const viewers = [...new Set(viewerIds)].map((id) => {
+    const u = getUserById(id);
+    return { id, name: sanitizeUserName(u?.name ?? id), avatarUrl: u?.avatarUrl };
+  });
+  const canEdit = canEditPage(page, space, req.user!.id, req.user!.role);
+  res.json({
+    pageId: page.id,
+    visibility: page.visibility,
+    allowAllEdit: page.allowAllEdit ?? false,
+    canEdit,
+    owner: {
+      id: page.editorId,
+      name: sanitizeUserName(owner?.name ?? page.editor),
+      avatarUrl: owner?.avatarUrl,
+    },
+    editors,
+    viewers,
+  });
+});
+
+/** 在线状态：谁在线看 / 谁在线编辑（来自协同房间 awareness）。 */
+router.get('/:pageId/presence', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row || row.deleted_at) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canViewPage(page, space, req.user!.id, getGrantedPageIds(req.user!.id))) {
+    res.status(403).json({ error: '无权查看' });
+    return;
+  }
+  res.json({ users: getRoomPresence(page.id) });
 });
 
 /**
@@ -1160,10 +1238,17 @@ router.put('/:pageId/visibility', authMiddleware, (req, res) => {
   }
   // 公开即对空间开放，不再保留成员白名单；私密/指定成员始终保留创建者
   if (visibility === 'public') {
-    db.prepare('UPDATE pages SET visibility = ? WHERE id = ?').run(visibility, page.id);
+    db.prepare('UPDATE pages SET visibility = ?, allow_all_edit = ? WHERE id = ?').run(
+      visibility,
+      (req.body as { allowAllEdit?: unknown }).allowAllEdit ? 1 : 0,
+      page.id
+    );
     setAllowedUsers('page', page.id, []);
   } else {
-    db.prepare('UPDATE pages SET visibility = ? WHERE id = ?').run(visibility, page.id);
+    db.prepare('UPDATE pages SET visibility = ?, allow_all_edit = 0 WHERE id = ?').run(
+      visibility,
+      page.id
+    );
     const current = getAllowedUserIdsByPage().get(page.id) ?? [];
     setAllowedUsers('page', page.id, withCreatorAllowed(page.editorId, current));
   }
@@ -1171,6 +1256,69 @@ router.put('/:pageId/visibility', authMiddleware, (req, res) => {
     db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
   );
   broadcastCatalogChange(updated.spaceId, updated.parentId ?? null);
+  res.json({ page: updated });
+});
+
+/**
+ * 元数据轻量自动保存（去发布化）：只改标题 / 可见性 / 所有人可编辑 / pageConfig，
+ * 不动正文、不写版本、不广播目录刷新（标题变更仍广播，因为目录树要实时显示新标题）。
+ * 配合前端防抖，正文走 Yjs 协同房自动落盘，这里管标题等元数据。
+ */
+router.patch('/:pageId/meta', authMiddleware, (req, res) => {
+  const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(req.params.pageId) as
+    | Parameters<typeof mapPage>[0]
+    | undefined;
+  if (!row || row.deleted_at) {
+    res.status(404).json({ error: '页面不存在' });
+    return;
+  }
+  const page = mapPage(row);
+  const spaceRow = getSpaceRow(page.spaceId);
+  if (!spaceRow) {
+    res.status(404).json({ error: '空间不存在' });
+    return;
+  }
+  const space = mapSpace(spaceRow);
+  if (!canEditPage(page, space, req.user!.id, req.user!.role)) {
+    res.status(403).json({ error: '无权修改该文档' });
+    return;
+  }
+  const { title, visibility, allowAllEdit, pageConfig } = req.body as {
+    title?: unknown;
+    visibility?: unknown;
+    allowAllEdit?: unknown;
+    pageConfig?: Record<string, unknown>;
+  };
+  const nextTitle = typeof title === 'string' && title.trim() ? title.trim() : page.title;
+  const vis =
+    visibility === 'public' || visibility === 'private' || visibility === 'restricted'
+      ? visibility
+      : page.visibility;
+  const nextAllowAllEdit = Boolean(allowAllEdit);
+  db.prepare(
+    `UPDATE pages SET title = ?, visibility = ?,
+       allow_all_edit = CASE WHEN ? = 'public' THEN ? ELSE 0 END
+     WHERE id = ?`
+  ).run(nextTitle, vis, vis, nextAllowAllEdit ? 1 : 0, page.id);
+  if (pageConfig !== undefined) {
+    const nextConfig = normalizePageConfig(page.pageType ?? 'doc', pageConfig);
+    db.prepare('UPDATE pages SET page_config = ? WHERE id = ?').run(
+      JSON.stringify(nextConfig),
+      page.id
+    );
+  }
+  if (vis === 'public') {
+    setAllowedUsers('page', page.id, []);
+  } else {
+    const current = getAllowedUserIdsByPage().get(page.id) ?? [];
+    setAllowedUsers('page', page.id, withCreatorAllowed(page.editorId, current));
+  }
+  const updated = mapPage(
+    db.prepare('SELECT * FROM pages WHERE id = ?').get(page.id) as Parameters<typeof mapPage>[0]
+  );
+  if (nextTitle !== page.title) {
+    broadcastCatalogChange(updated.spaceId, updated.parentId ?? null);
+  }
   res.json({ page: updated });
 });
 
@@ -1194,7 +1342,7 @@ router.put('/:pageId', authMiddleware, (req, res) => {
     return;
   }
 
-  const { title, content, visibility, allowedUserIds, allowedTeams, editorUserIds, editorMode } = req.body as {
+  const { title, content, visibility, allowedUserIds, allowedTeams, editorUserIds, editorMode, allowAllEdit } = req.body as {
     title?: string;
     content?: string;
     visibility?: Visibility;
@@ -1202,6 +1350,7 @@ router.put('/:pageId', authMiddleware, (req, res) => {
     allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
     editorUserIds?: string[];
     editorMode?: string;
+    allowAllEdit?: boolean;
   };
   const vis = visibility ?? page.visibility;
   const allowed =
@@ -1222,7 +1371,8 @@ router.put('/:pageId', authMiddleware, (req, res) => {
   if (!ensureSpaceQuota(res, page.spaceId, { bytes: sizeDelta })) return;
   // PUT 是「正式保存」：无论之前是不是未发布草稿，保存即发布（published=1）
   db.prepare(`
-    UPDATE pages SET title = ?, content = ?, visibility = ?, updated_at = ?, editor_mode = ?, published = 1
+    UPDATE pages SET title = ?, content = ?, visibility = ?, updated_at = ?, editor_mode = ?, published = 1,
+      allow_all_edit = CASE WHEN ? = 'public' THEN ? ELSE 0 END
     WHERE id = ?
   `).run(
     title ?? page.title,
@@ -1230,6 +1380,8 @@ router.put('/:pageId', authMiddleware, (req, res) => {
     vis,
     now,
     mode,
+    vis,
+    allowAllEdit ? 1 : 0,
     page.id
   );
   setAllowedUsers('page', page.id, allowed);

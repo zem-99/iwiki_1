@@ -858,6 +858,7 @@ export const api = {
     title: string;
     parentId?: string | null;
     visibility?: string;
+    allowAllEdit?: boolean;
     allowedUserIds?: string[];
     editorUserIds?: string[];
     content?: string;
@@ -876,11 +877,39 @@ export const api = {
    * 只切换可见性/可见成员：不触发发布、不写修订、不清云草稿。
    * 阅读页「分享」下拉用它；需要连正文一起改时仍用 updatePage。
    */
-  updatePageVisibility(pageId: string, visibility: 'public' | 'private' | 'restricted') {
+  updatePageVisibility(
+    pageId: string,
+    visibility: 'public' | 'private' | 'restricted',
+    allowAllEdit?: boolean
+  ) {
     return request<{ page: import('@/stores/wiki').WikiPage }>(
       `/pages/${encodeURIComponent(pageId)}/visibility`,
-      { method: 'PUT', body: JSON.stringify({ visibility }) }
+      { method: 'PUT', body: JSON.stringify({ visibility, allowAllEdit }) }
     );
+  },
+
+  /** 元数据轻量自动保存（去发布化）：标题 / 可见性 / 所有人可编辑 / pageConfig，不动正文不写版本 */
+  updatePageMeta(
+    pageId: string,
+    body: { title?: string; visibility?: string; allowAllEdit?: boolean; pageConfig?: Record<string, unknown> }
+  ) {
+    return request<{ page: import('@/stores/wiki').WikiPage }>(
+      `/pages/${encodeURIComponent(pageId)}/meta`,
+      { method: 'PATCH', body: JSON.stringify(body) }
+    );
+  },
+
+  /** 文档成员面板数据：所有者 / 可编辑 / 可查看成员（含头像） */
+  getPageMembers(pageId: string) {
+    return request<{
+      pageId: string;
+      visibility: 'public' | 'private' | 'restricted';
+      allowAllEdit: boolean;
+      canEdit: boolean;
+      owner: { id: string; name: string; avatarUrl?: string };
+      editors: { id: string; name: string }[];
+      viewers: { id: string; name: string; avatarUrl?: string }[];
+    }>(`/pages/${encodeURIComponent(pageId)}/members`);
   },
 
   updatePage(
@@ -1018,6 +1047,7 @@ export const api = {
     draftContent: string;
     title?: string;
     visibility?: string;
+    allowAllEdit?: boolean;
     allowedUserIds?: string[];
     allowedTeams?: { teamId: string; role: 'viewer' | 'editor' }[];
     editorUserIds?: string[];

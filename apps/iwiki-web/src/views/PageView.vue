@@ -5,6 +5,8 @@ import { applyGlossaryHighlight, type GlossaryHighlightTerm } from '@sse/ui';
 import PermissionGate from '@/components/PermissionGate.vue';
 import PageStaleBanner from '@/components/PageStaleBanner.vue';
 import { usePageReader } from '@/composables/wiki/usePageReader';
+import { usePagePresence } from '@/composables/wiki/usePagePresence';
+import OnlineAvatars from '@/components/OnlineAvatars.vue';
 import { useGlossary } from '@/composables/wiki/useGlossary';
 import { api } from '@/services/api';
 import { formatPageEditorsSummary, normalizePersonName } from '@/utils/page-editors';
@@ -12,6 +14,8 @@ import { normalizeAppRoute } from '@/config/app-base';
 import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
 import EditRequestButton from '@/components/EditRequestButton.vue';
+import DocMembersPanel from '@/components/DocMembersPanel.vue';
+import ShareModal from '@/components/ShareModal.vue';
 import SelectionCompanion from '@/components/SelectionCompanion.vue';
 import PageHistoryModal from '@/components/PageHistoryModal.vue';
 import { findPageByTitleToken, titleTokenFromHref } from '@/utils/wiki-link';
@@ -53,6 +57,32 @@ const {
 const favoriteStore = useFavoriteStore();
 const pageFavorited = computed(() => (page.value ? favoriteStore.isFavorited(page.value.id) : false));
 const pagePinned = computed(() => (page.value ? favoriteStore.isPinned(page.value.id) : false));
+
+/* ---------- 在线状态：谁在线看 / 谁在线编辑（viewer 只读 awareness） ---------- */
+const pageIdForPresence = computed(() => page.value?.id ?? '');
+const pagePresence = usePagePresence({
+  pageId: pageIdForPresence,
+  enabled: computed(() => Boolean(page.value?.id) && canView.value),
+  user: () => ({
+    id: wiki.currentUser.id,
+    name: wiki.currentUser.name,
+    avatarUrl: wiki.currentUser.avatarUrl,
+  }),
+});
+watch(
+  () => page.value?.id,
+  (id) => {
+    if (id) pagePresence.start();
+  },
+  { immediate: true }
+);
+/** 「他人正在编辑」提示条（阅读页）：有人编辑中 → 顶部提示 + 一键刷新 */
+const someoneEditingBanner = computed(() => pagePresence.someoneEditing.value);
+
+/* ---------- 阅读安全（pageConfig 开关）：水印 / 禁止复制 ---------- */
+const watermarkOn = computed(() => Boolean(page.value?.pageConfig?.watermark));
+const disableCopyOn = computed(() => Boolean(page.value?.pageConfig?.disableCopy));
+const watermarkText = computed(() => wiki.currentUser.name || wiki.currentUser.id);
 
 /* ---------- 正文行内批注（评论上的批注由评论区自己渲染） ---------- */
 const docBodyRef = ref<HTMLElement | null>(null);
@@ -217,122 +247,17 @@ async function onToggleFavorite() {
 /** 流程图：网格显示开关（放在操作栏里，和分享/收藏/导出一行） */
 const { showGrid: showDiagramGrid, toggleGrid: toggleDiagramGrid } = useDiagramGrid();
 
-/** 分享：复制文档链接。编辑者可分享；剪贴板不可用时降级提示 */
-const shareCopied = ref(false);
-let shareCopiedTimer: ReturnType<typeof setTimeout> | null = null;
-async function onShare() {
+/* ---------- 分享弹窗（复制链接 + 权限四档 + 指定成员） ---------- */
+/** 文档成员面板（人人可见：所有者 / 可编辑 / 可查看成员） */
+const membersPanelOpen = ref(false);
+/** 分享弹窗 */
+const shareModalOpen = ref(false);
+/** 分享弹窗里改了权限/成员后：刷新阅读页状态 */
+function onShareChanged() {
   const p = page.value;
   if (!p) return;
-  const url = `${location.origin}/space/${p.spaceId}/page/${p.id}`;
-  try {
-    await navigator.clipboard.writeText(url);
-  } catch {
-    const ta = document.createElement('textarea');
-    ta.value = url;
-    document.body.appendChild(ta);
-    ta.select();
-    document.execCommand('copy');
-    ta.remove();
-  }
-  shareCopied.value = true;
-  if (shareCopiedTimer) clearTimeout(shareCopiedTimer);
-  shareCopiedTimer = setTimeout(() => (shareCopied.value = false), 2000);
+  void wiki.loadPageContent(p.id, { force: true });
 }
-
-/* ---------- 需求7：分享下拉（权限快捷切换：公开 / 私密 / 指定成员） ---------- */
-type ShareVisibilityValue = 'public' | 'private' | 'restricted';
-
-const shareMenuOpen = ref(false);
-const shareMenuRef = ref<HTMLElement | null>(null);
-const shareMenuTriggerRef = ref<HTMLButtonElement | null>(null);
-/** 正在保存的目标可见性（'' 表示空闲）：保存中禁止重复提交 */
-const visibilitySaving = ref<ShareVisibilityValue | ''>('');
-
-const SHARE_VISIBILITY_OPTIONS: { value: ShareVisibilityValue; label: string; hint: string }[] = [
-  { value: 'public', label: '公开', hint: '所有可访问成员都能查看' },
-  { value: 'private', label: '私密', hint: '仅创建者与已授权成员可查看' },
-  { value: 'restricted', label: '指定成员', hint: '到编辑页设置可查看 / 可编辑成员' },
-];
-
-/** 触发按钮上的当前可见性文案：优先用下拉自己的措辞（与菜单项一致），其余可见性沿用 store 文案 */
-function shareVisibilityLabel(v: import('@/stores/wiki').PageVisibility) {
-  return SHARE_VISIBILITY_OPTIONS.find((opt) => opt.value === v)?.label ?? wiki.visibilityLabel(v);
-}
-
-function toggleShareMenu() {
-  if (visibilitySaving.value) return;
-  shareMenuOpen.value = !shareMenuOpen.value;
-}
-
-/**
- * 公开 / 私密：复用既有可见性更新接口（PUT /api/pages/:id，只提交 visibility，不动正文与协同状态）；
- * 指定成员：只跳转到编辑页并让既有权限弹窗自动打开（?perm=1），不在这里重写权限弹窗。
- */
-async function onSelectShareVisibility(value: ShareVisibilityValue) {
-  const p = page.value;
-  if (!p || visibilitySaving.value) return;
-  if (value === 'restricted') {
-    shareMenuOpen.value = false;
-    router.push({
-      name: 'page-edit',
-      params: { spaceId: p.spaceId, pageId: p.id },
-      query: { perm: '1' },
-    });
-    return;
-  }
-  if (p.visibility === value) {
-    shareMenuOpen.value = false;
-    return;
-  }
-  const previous = p.visibility;
-  visibilitySaving.value = value;
-  try {
-    // 专用可见性接口：只改授权，不会像「保存」那样把未发布草稿顺带发布
-    const { page: updated } = await api.updatePageVisibility(p.id, value);
-    if (updated) wiki.upsertPage(updated);
-    shareMenuOpen.value = false;
-  } catch (e) {
-    // 失败回滚显示：本地没有乐观写入，界面继续显示原可见性，并给出明确错误
-    window.alert(
-      `切换为「${wiki.visibilityLabel(value)}」失败：${e instanceof Error ? e.message : '网络异常'}。当前仍为「${wiki.visibilityLabel(previous)}」。`
-    );
-  } finally {
-    visibilitySaving.value = '';
-  }
-}
-
-/** 换页时收起下拉，避免菜单停留在上一篇文档的可见性上 */
-watch(
-  () => page.value?.id,
-  () => {
-    shareMenuOpen.value = false;
-  }
-);
-
-/** 点击外部关闭下拉（与仓库既有下拉一致：捕获阶段 pointerdown） */
-function onShareMenuPointerDown(e: MouseEvent) {
-  if (!shareMenuOpen.value) return;
-  if (shareMenuRef.value?.contains(e.target as Node)) return;
-  shareMenuOpen.value = false;
-}
-
-/** ESC 关闭下拉并把焦点还给触发按钮 */
-function onShareMenuKeydown(e: KeyboardEvent) {
-  if (e.key !== 'Escape' || !shareMenuOpen.value) return;
-  shareMenuOpen.value = false;
-  shareMenuTriggerRef.value?.focus();
-}
-
-onMounted(() => {
-  document.addEventListener('mousedown', onShareMenuPointerDown, true);
-  document.addEventListener('keydown', onShareMenuKeydown);
-});
-
-onUnmounted(() => {
-  document.removeEventListener('mousedown', onShareMenuPointerDown, true);
-  document.removeEventListener('keydown', onShareMenuKeydown);
-  if (shareCopiedTimer) clearTimeout(shareCopiedTimer);
-});
 
 async function onTogglePinned() {
   const p = page.value;
@@ -853,7 +778,7 @@ function formatReadTime(readAt: string): string {
   <div v-else-if="page" class="doc-page">
     <div class="doc-page__scroll">
       <PermissionGate v-if="!canView" :page="page" />
-      <article v-else-if="space" class="doc-article iwiki-animate-in">
+      <article v-else-if="space" class="doc-article iwiki-animate-in" :class="{ 'doc-article--nocopy': disableCopyOn }">
         <header class="doc-article__header">
           <div class="doc-article__header-main">
             <h1 class="doc-article__title">{{ page.title }}</h1>
@@ -897,49 +822,50 @@ function formatReadTime(readAt: string): string {
               编辑
             </button>
             <EditRequestButton v-else-if="page" :page="page" />
-            <!-- 分享：复制链接（既有行为）+ 权限快捷切换下拉（需求7，仅可编辑文档） -->
-            <div v-if="page && wiki.canEditPage(page)" ref="shareMenuRef" class="doc-article__share">
-              <button
-                type="button"
-                class="doc-article__fav-btn"
-                :title="shareCopied ? '已复制链接' : '复制文档链接'"
-                @click="onShare"
-              >
-                {{ shareCopied ? '已复制' : '分享' }}
-              </button>
-              <button
-                ref="shareMenuTriggerRef"
-                type="button"
-                class="doc-article__fav-btn"
-                :class="{ 'doc-article__fav-btn--on': shareMenuOpen }"
-                aria-haspopup="menu"
-                :aria-expanded="shareMenuOpen"
-                :aria-busy="Boolean(visibilitySaving)"
-                :disabled="Boolean(visibilitySaving)"
-                :title="`切换可见性（当前：${shareVisibilityLabel(page.visibility)}）`"
-                @click="toggleShareMenu"
-              >
-                {{ visibilitySaving ? '切换中…' : `${shareVisibilityLabel(page.visibility)} ▾` }}
-              </button>
-              <div v-if="shareMenuOpen" class="doc-article__share-menu" role="menu" aria-label="文档可见性">
-                <button
-                  v-for="opt in SHARE_VISIBILITY_OPTIONS"
-                  :key="opt.value"
-                  type="button"
-                  role="menuitemradio"
-                  :aria-checked="page.visibility === opt.value"
-                  class="doc-article__share-item"
-                  :class="{ 'doc-article__share-item--on': page.visibility === opt.value }"
-                  :disabled="Boolean(visibilitySaving)"
-                  @click="onSelectShareVisibility(opt.value)"
-                >
-                  <span class="doc-article__share-item-label">
-                    {{ opt.label }}<template v-if="visibilitySaving === opt.value">（保存中…）</template>
-                  </span>
-                  <span class="doc-article__share-item-hint">{{ opt.hint }}</span>
-                </button>
-              </div>
-            </div>
+            <!-- 在线状态：谁在看 / 谁在编辑；点击打开成员面板 -->
+            <OnlineAvatars
+              v-if="page"
+              :peers="pagePresence.peers.value"
+              :connected="pagePresence.connected.value"
+              @open-members="membersPanelOpen = true"
+            />
+            <!-- 文档成员：所有能查看的人都能看到所有者/可编辑/可查看成员 -->
+            <button
+              v-if="page"
+              type="button"
+              class="doc-article__fav-btn"
+              :class="{ 'doc-article__fav-btn--on': membersPanelOpen }"
+              :title="'查看文档成员'"
+              :aria-pressed="membersPanelOpen"
+              @click="membersPanelOpen = !membersPanelOpen"
+            >
+              成员
+            </button>
+            <DocMembersPanel
+              :page-id="page?.id ?? ''"
+              :open="membersPanelOpen"
+              @update:open="membersPanelOpen = $event"
+              @close="membersPanelOpen = false"
+            />
+            <!-- 分享：弹窗（复制链接 + 权限四档 + 指定成员） -->
+            <button
+              v-if="page"
+              type="button"
+              class="doc-article__fav-btn"
+              :class="{ 'doc-article__fav-btn--on': shareModalOpen }"
+              :title="'分享文档'"
+              :aria-pressed="shareModalOpen"
+              @click="shareModalOpen = true"
+            >
+              分享
+            </button>
+            <ShareModal
+              v-if="page"
+              :open="shareModalOpen"
+              :page-id="page.id"
+              @update:open="shareModalOpen = $event"
+              @changed="onShareChanged"
+            />
             <button
               type="button"
               class="doc-article__fav-btn"
@@ -976,6 +902,7 @@ function formatReadTime(readAt: string): string {
             </button>
             <!-- 导出：Markdown 源文件 / A4 PDF（结构化成文类型导出纯文本投影） -->
             <PageExportMenu
+              v-if="!disableCopyOn || canEdit"
               :title="page.title"
               :markdown="isMarkdownPage ? page.content : undefined"
               :plain-text="plainTextExport"
@@ -984,6 +911,17 @@ function formatReadTime(readAt: string): string {
             />
           </div>
         </header>
+
+        <div v-if="someoneEditingBanner" class="doc-article__editing-banner" role="status">
+          <span class="doc-article__editing-dot" />
+          <span>有人正在编辑此文档，内容可能已更新</span>
+          <button type="button" class="doc-article__editing-refresh" @click="reloadForUpdate">刷新</button>
+        </div>
+
+        <!-- 阅读水印：观看者姓名平铺正文（仅启用时） -->
+        <div v-if="watermarkOn" class="doc-article__watermark" aria-hidden="true">
+          <span v-for="n in 24" :key="n" class="doc-article__watermark-line">{{ watermarkText }}</span>
+        </div>
 
         <div class="doc-article__body-wrap" :class="{ 'doc-article__body-wrap--single': !hasToc }">
           <nav v-if="hasToc" class="doc-article__toc" aria-label="文档大纲">
@@ -1440,6 +1378,71 @@ function formatReadTime(readAt: string): string {
    否则正文只占左半边，画布 / 简历 / 表格这类宽内容会被挤到溢出。 */
 .doc-article__body-wrap { display: grid; grid-template-columns: minmax(0, 1fr) 12rem; gap: 2rem; align-items: start; }
 .doc-article__body-wrap--single { grid-template-columns: minmax(0, 1fr); }
+
+/* 他人正在编辑提示条 */
+.doc-article__editing-banner {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  margin: 0.25rem 0 0;
+  padding: 0.4rem 0.75rem;
+  border-radius: 8px;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  color: #92400e;
+  font-size: 0.75rem;
+}
+.doc-article__editing-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  background: #f59e0b;
+  flex: none;
+}
+.doc-article__editing-refresh {
+  margin-left: auto;
+  padding: 0.15rem 0.5rem;
+  border: 1px solid #d97706;
+  border-radius: 6px;
+  background: #fff;
+  color: #92400e;
+  font: inherit;
+  font-size: 0.75rem;
+  cursor: pointer;
+}
+.doc-article__editing-refresh:hover { background: #fef3c7; }
+
+/* 阅读水印：铺满整个正文区，不拦截点击 */
+.doc-article { position: relative; }
+.doc-article__watermark {
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  gap: 3rem;
+  padding: 6rem 2rem;
+  pointer-events: none;
+  overflow: hidden;
+  opacity: 0.05;
+  transform: rotate(-18deg);
+}
+.doc-article__watermark-line {
+  flex: none;
+  white-space: nowrap;
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: #000;
+  letter-spacing: 0.05em;
+  text-align: center;
+}
+
+/* 禁止复制/导出：查看者不可选中文本、右键菜单 */
+.doc-article--nocopy { user-select: none; -webkit-user-select: none; }
+.doc-article--nocopy .doc-article__title,
+.doc-article--nocopy .doc-article__toc,
+.doc-article--nocopy .doc-article__fav,
+.doc-article--nocopy .doc-article__header { user-select: auto; -webkit-user-select: auto; }
 .doc-article__toc { position: sticky; top: 1rem; order: 2; align-self: start; max-height: calc(100vh - 2rem); overflow: auto; padding: .35rem 0; border-left: 1px solid var(--iwiki-border-subtle); }
 .doc-article__toc-head {
   display: flex; align-items: center; justify-content: space-between; gap: .5rem;

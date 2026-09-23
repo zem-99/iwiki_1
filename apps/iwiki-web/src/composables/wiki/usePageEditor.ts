@@ -58,6 +58,7 @@ export function usePageEditor() {
       || hasStructuredConfig(draft.pageConfig);
   }
   const visibility = ref<PageVisibility>('public');
+  const allowAllEdit = ref(false);
   const editorMembers = ref<{ id: string; name: string }[]>([]);
   const viewerMembers = ref<{ id: string; name: string }[]>([]);
   /** 文档级用户组授权（组成员动态生效，不是成员快照） */
@@ -92,7 +93,11 @@ export function usePageEditor() {
         pageId.value !== 'new' &&
         page.value?.collabMode !== 'normal'
     ),
-    user: () => ({ id: wiki.currentUser.id, name: wiki.currentUser.name }),
+    user: () => ({
+      id: wiki.currentUser.id,
+      name: wiki.currentUser.name,
+      avatarUrl: wiki.currentUser.avatarUrl,
+    }),
   });
 
   function nameForUser(id: string): string {
@@ -196,19 +201,29 @@ export function usePageEditor() {
       const local = loadLocalDraft('new', wiki.currentUser.id);
       const queryMode: EditorMode =
         route.query.mode === 'markdown' ? 'markdown' : route.query.mode === 'block' ? 'block' : 'rich';
-      const queryCollab: CollabMode = wiki.getSpace(spaceId.value)?.isPersonal || route.query.collab === 'normal' ? 'normal' : 'collab';
+      const queryCollab: CollabMode = route.query.collab === 'normal' ? 'normal' : 'collab';
       const queryType = ['doc', 'md', 'diagram', 'table', 'slides', 'canvas', 'resume'].includes(String(route.query.type))
         ? (String(route.query.type) as 'doc' | 'md' | 'diagram' | 'table' | 'slides' | 'canvas' | 'resume')
         : queryMode === 'markdown' ? 'md' : 'doc';
       const sp = wiki.getSpace(spaceId.value);
       const defaultVis: PageVisibility = sp?.isPersonal ? 'private' : 'public';
+      // 创建菜单带过来的权限（?perm=&allowAllEdit=&editors=）
+      const queryVis: PageVisibility | null =
+        route.query.perm === 'private' || route.query.perm === 'restricted'
+          ? route.query.perm
+          : null;
+      const queryAllowAllEdit = route.query.allowAllEdit === '1';
+      const queryEditors = String(route.query.editors ?? '')
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
 
       if (local && recoverableDraft(local)) {
         title.value = local.title || '未命名文档';
         content.value = local.content;
         visibility.value = (local.visibility as PageVisibility) || defaultVis;
         editorMode.value = (local.editorMode as EditorMode) || queryMode;
-        collabMode.value = sp?.isPersonal ? 'normal' : (local.collabMode as CollabMode) || queryCollab;
+        collabMode.value = (local.collabMode as CollabMode) || queryCollab;
         pageType.value = (local.pageType as typeof pageType.value) || queryType;
         pageConfig.value = local.pageConfig ?? {};
         viewerMembers.value = toMembers(local.allowedUserIds ?? []);
@@ -223,7 +238,8 @@ export function usePageEditor() {
       } else {
         title.value = '未命名文档';
         content.value = '';
-        visibility.value = defaultVis;
+        visibility.value = queryVis ?? defaultVis;
+        allowAllEdit.value = !queryVis && queryAllowAllEdit;
         editorMode.value = queryMode;
         collabMode.value = queryCollab;
         pageType.value = queryType;
@@ -233,7 +249,7 @@ export function usePageEditor() {
         hasLocalDraft.value = false;
         localDraftSavedAt.value = null;
       }
-      editorMembers.value = toMembers([wiki.currentUser.id]);
+      editorMembers.value = toMembers([wiki.currentUser.id, ...queryEditors]);
       baseRevNo.value = 0;
       published.value = false;
       hasDraft.value = false;
@@ -260,10 +276,12 @@ export function usePageEditor() {
       pageType.value = info.pageType;
       pageConfig.value = JSON.parse(JSON.stringify(info.pageConfig));
       visibility.value = p.visibility;
+      allowAllEdit.value = Boolean(p.allowAllEdit);
     } catch {
       title.value = p.title;
       content.value = p.content;
       visibility.value = p.visibility;
+      allowAllEdit.value = Boolean(p.allowAllEdit);
       baseRevNo.value = 0;
     }
     editorMode.value = resolveEditorMode({ editorMode: p.editorMode });
@@ -373,6 +391,7 @@ export function usePageEditor() {
       {
         title: title.value,
         visibility: visibility.value,
+        allowAllEdit: allowAllEdit.value,
         allowedUserIds: parseAllowedIds(),
         allowedTeams: parseAllowedTeams(),
         editorUserIds: editorMemberIds(),
@@ -465,6 +484,99 @@ export function usePageEditor() {
     }, 800);
   }
 
+  /* ---- 去发布化：标题等元数据自动保存（防抖 1s，仅真实页面） ---- */
+  let metaTimer: ReturnType<typeof setTimeout> | null = null;
+  let metaDirty = false;
+  function scheduleMetaSave() {
+    if (!editorReady || suppressDraftSave || isDraftNew.value || !pageId.value) return;
+    // 加载态赋值不触发保存：与 store 里已存的标题一致说明是初始化而非用户改动
+    if (title.value === (page.value?.title ?? '') || title.value === '无标题文档') return;
+    metaDirty = true;
+    if (metaTimer) clearTimeout(metaTimer);
+    metaTimer = setTimeout(async () => {
+      metaTimer = null;
+      if (!metaDirty) return;
+      metaDirty = false;
+      try {
+        const updated = await wiki.updatePageMeta(pageId.value, {
+          title: title.value.trim() || '无标题文档',
+        });
+        if (updated) {
+          title.value = updated.title;
+          visibility.value = updated.visibility;
+          allowAllEdit.value = Boolean(updated.allowAllEdit);
+        }
+      } catch {
+        /* 自动保存失败静默，下次改动再触发 */
+      }
+    }, 1000);
+  }
+  function flushMetaSave() {
+    if (metaTimer) {
+      clearTimeout(metaTimer);
+      metaTimer = null;
+      if (metaDirty) {
+        metaDirty = false;
+        void wiki.updatePageMeta(pageId.value, { title: title.value.trim() || '无标题文档' }).catch(() => {});
+      }
+    }
+  }
+
+  /* ---- 去发布化：普通（normal）文档正文也自动保存（防抖 2s）；协同文档正文由 Yjs 自动落盘 ---- */
+  let contentTimer: ReturnType<typeof setTimeout> | null = null;
+  function scheduleContentAutosave() {
+    if (!editorReady || suppressDraftSave || isDraftNew.value || !pageId.value) return;
+    if (collabMode.value === 'collab') return;
+    if (contentTimer) clearTimeout(contentTimer);
+    contentTimer = setTimeout(async () => {
+      contentTimer = null;
+      try {
+        const result = await wiki.saveWikiPageCollab(
+          pageId.value,
+          baseRevNo.value,
+          content.value,
+          {
+            title: title.value.trim() || '无标题文档',
+            visibility: visibility.value,
+            allowAllEdit: allowAllEdit.value,
+            allowedUserIds: parseAllowedIds(),
+            allowedTeams: parseAllowedTeams(),
+            editorUserIds: editorMemberIds(),
+            editorMode: editorMode.value,
+            pageType: pageType.value,
+            pageConfig: pageConfig.value,
+          }
+        );
+        if (!result.conflict) {
+          baseRevNo.value = result.newRevNo;
+          hasDraft.value = false;
+        }
+      } catch {
+        /* 自动保存失败静默，下次改动再触发 */
+      }
+    }, 2000);
+  }
+  function flushContentAutosave() {
+    if (!contentTimer) return;
+    clearTimeout(contentTimer);
+    contentTimer = null;
+    if (!editorReady || suppressDraftSave || isDraftNew.value || !pageId.value) return;
+    if (collabMode.value === 'collab') return;
+    void wiki
+      .saveWikiPageCollab(pageId.value, baseRevNo.value, content.value, {
+        title: title.value.trim() || '无标题文档',
+        visibility: visibility.value,
+        allowAllEdit: allowAllEdit.value,
+        allowedUserIds: parseAllowedIds(),
+        allowedTeams: parseAllowedTeams(),
+        editorUserIds: editorMemberIds(),
+        editorMode: editorMode.value,
+        pageType: pageType.value,
+        pageConfig: pageConfig.value,
+      })
+      .catch(() => {});
+  }
+
   /** 新建草稿发布：先落库创建页面，再正式保存正文，最后跳到阅读页 */
   async function publishNewDraft() {
     const sp = wiki.getSpace(spaceId.value);
@@ -482,7 +594,8 @@ export function usePageEditor() {
       editorMode.value,
       collabMode.value,
       pageType.value,
-      pageConfig.value
+      pageConfig.value,
+      allowAllEdit.value
     );
 
     try {
@@ -491,6 +604,7 @@ export function usePageEditor() {
       const result = await wiki.saveWikiPageCollab(newPageId, info.baseRevNo, content.value, {
         title: finalTitle,
         visibility: vis,
+        allowAllEdit: allowAllEdit.value,
         allowedUserIds: parseAllowedIds(),
         allowedTeams: parseAllowedTeams(),
         editorUserIds: editorMemberIds(),
@@ -642,6 +756,10 @@ watch(
     deep: true,
   }
 );
+// 去发布化：标题改动自动保存到服务端
+watch(title, scheduleMetaSave);
+// 去发布化：普通文档正文改动自动保存（协同文档走 Yjs）
+watch([content, pageConfig], scheduleContentAutosave, { deep: true });
 
   onBeforeUnmount(() => {
     if (draftTimer) {
@@ -652,6 +770,10 @@ watch(
     if (editorReady && !suppressDraftSave && (content.value.trim() || isStructured.value)) {
       void persistDraft();
     }
+    // 元数据自动保存兜底：标题未及触发也写入
+    flushMetaSave();
+    // 普通文档正文自动保存兜底
+    flushContentAutosave();
   });
 
   return {
@@ -672,6 +794,7 @@ watch(
     pageType,
     pageConfig,
     visibility,
+    allowAllEdit,
     editorMembers,
     viewerMembers,
     pageTeams,

@@ -98,7 +98,7 @@ function openTemplateLibrary() {
 }
 
 async function createPage() {
-  // 统一走「新建草稿」流程：不立即入库，发布时才创建页面
+  // 统一走「新建即落库」流程：选中类型与权限后立即创建页面并进入编辑
   await startNewDocument(spaceId.value, null, 'rich');
 }
 

@@ -2,9 +2,7 @@ import { ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import { usePageTypeChoice, type PageCreateAction } from '@/composables/wiki/usePageTypeChoice';
-import { loadLocalDraft, removeLocalDraft } from '@/services/local-draft';
-import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
-import type { PageType } from '@/stores/wiki';
+import type { PageType, PageVisibility } from '@/stores/wiki';
 
 /**
  * 「新建未发布草稿」在 localStorage / 路由中使用的固定占位 pageId。
@@ -30,27 +28,38 @@ export function useStartNewDocument() {
     return wiki.spaces.find((s) => wiki.canCreatePageInSpace(s))?.id ?? null;
   }
 
-  /** 跳转到「新建草稿」编辑页：此时不创建数据库页面，仅携带创建上下文 */
+  /** 新建即落库：立即创建页面（published=1，标题默认「无标题文档」），再进入真实编辑页。
+   *  去发布化——不再有「发布」按钮，权限在创建时选定，标题/正文随编辑自动保存。 */
   async function openNewDraftEditor(
     spaceId: string,
     parentId: string | null,
     editorMode: 'rich' | 'markdown' | 'block',
     collabMode: 'collab' | 'normal',
-    pageType: PageType = editorMode === 'markdown' ? 'md' : 'doc'
+    pageType: PageType = editorMode === 'markdown' ? 'md' : 'doc',
+    perm?: { visibility: PageVisibility; allowAllEdit: boolean; editorUserIds: string[] }
   ) {
     // 灰度策略：所有新建富文本文档统一使用 block 编辑器并随文档持久化 editorMode；
     // 存量文档保持原 editorMode，仍走旧编辑器 fallback。
     const resolvedMode: 'rich' | 'markdown' | 'block' = editorMode === 'rich' ? 'block' : editorMode;
+    const space = wiki.getSpace(spaceId);
+    const vis: PageVisibility = perm?.visibility ?? (space?.isPersonal ? 'private' : 'public');
+    const pageId = await wiki.createPage(
+      spaceId,
+      '无标题文档',
+      parentId,
+      vis,
+      [],
+      '',
+      perm?.editorUserIds ?? [],
+      resolvedMode,
+      collabMode,
+      pageType,
+      {},
+      perm?.allowAllEdit ?? false
+    );
     await router.push({
       name: 'page-edit',
-      params: { spaceId, pageId: NEW_DRAFT_PAGE_ID },
-      query: {
-        new: '1',
-        mode: resolvedMode,
-        collab: wiki.getSpace(spaceId)?.isPersonal ? 'normal' : collabMode,
-        ...(parentId ? { parent: parentId } : {}),
-        type: pageType,
-      },
+      params: { spaceId, pageId },
     });
   }
 
@@ -81,20 +90,12 @@ export function useStartNewDocument() {
       if (!selected) return null;
       if ('action' in selected) return selected.action;
 
-      // 新建必须是空白文档：不再用上一篇未发布草稿的内容「续写」，
-      // 否则用户会以为系统给新文档塞了模板。草稿有内容时先确认，避免静默丢弃。
-      const existing = loadLocalDraft(NEW_DRAFT_PAGE_ID, wiki.currentUser.id);
-      const existingHasContent = Boolean((existing?.content ?? '').trim()) ||
-        Object.keys(existing?.pageConfig ?? {}).length > 0;
-      if (existing && existingHasContent) {
-        const label = PAGE_TYPE_OPTIONS.find((option) => option.type === ((existing.pageType ?? 'doc') as PageType))?.label ?? '文档';
-        const ok = window.confirm(`你还有一篇未写完的${label}草稿。继续新建会放弃它，确定吗？`);
-        if (!ok) return null;
-      }
-      removeLocalDraft(NEW_DRAFT_PAGE_ID, wiki.currentUser.id);
-
       const mode = selected.type === 'md' ? 'markdown' : 'block';
-      await openNewDraftEditor(resolved, parentId, mode, selected.collabMode, selected.type);
+      await openNewDraftEditor(resolved, parentId, mode, selected.collabMode, selected.type, {
+        visibility: selected.visibility,
+        allowAllEdit: selected.allowAllEdit,
+        editorUserIds: selected.editorUserIds,
+      });
       return null;
     } finally {
       starting.value = false;

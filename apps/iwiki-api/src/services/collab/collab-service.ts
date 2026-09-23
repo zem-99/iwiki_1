@@ -72,6 +72,7 @@ export type SavePageInput = {
   draftContent: string;
   title?: string;
   visibility?: Visibility;
+  allowAllEdit?: boolean;
   allowedUserIds?: string[];
   allowedTeams?: { teamId: string; role: SpaceAccessRole }[];
   editorUserIds?: string[];
@@ -181,11 +182,9 @@ export function savePageWithMerge(input: SavePageInput): Promise<SavePageResult>
         vis === 'public'
           ? []
           : withCreatorAllowed(page.editorId, input.allowedUserIds ?? page.allowedUserIds);
-      db.prepare('UPDATE pages SET title = ?, visibility = ? WHERE id = ?').run(
-        title,
-        vis,
-        input.pageId
-      );
+      db.prepare(
+        'UPDATE pages SET title = ?, visibility = ?, allow_all_edit = CASE WHEN ? = ? THEN ? ELSE 0 END WHERE id = ?'
+      ).run(title, vis, vis, 'public', input.allowAllEdit ? 1 : 0, input.pageId);
       setAllowedUsers('page', input.pageId, allowed);
     }
 

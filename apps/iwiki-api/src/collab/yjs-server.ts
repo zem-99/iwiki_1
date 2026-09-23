@@ -22,7 +22,7 @@ import * as encoding from 'lib0/encoding';
 import * as decoding from 'lib0/decoding';
 import { db } from '../db/init.js';
 import { resolveUser } from '../middleware/auth.js';
-import { canEditPage, getSpaceRow, mapPage, mapSpace } from '../services/permission.js';
+import { canEditPage, canViewPage, getGrantedPageIds, getSpaceRow, mapPage, mapSpace } from '../services/permission.js';
 import { enqueueWrite } from '../services/collab/write-queue.js';
 import { appendRevision } from '../services/collab/revision-writer.js';
 import { getLatestPageText } from '../services/collab/revision-loader.js';
@@ -37,25 +37,36 @@ const COLLAB_PATH_PREFIX = '/ws/collab/';
 const SAVE_DEBOUNCE_MS = 2000;
 
 type CollabUser = { id: string; name: string };
+type CollabRole = 'editor' | 'viewer';
 
-/** 与 REST 保存一致的编辑权限校验（文档存在 + 空间可见 + 可编辑） */
-function canUserEditPage(pageId: string, user: { id: string; role?: string }): boolean {
+/**
+ * 连接角色：可编辑 → editor（完整协同）；仅可查看 → viewer（只读在线状态）。
+ * viewer 不参与共享 Y.Doc 的写入（见 handleMessage 里的隔离 doc），
+ * 只广播/接收 awareness —— 用于「谁在线看文档 / 谁在线编辑」的实时状态。
+ */
+function resolveCollabRole(pageId: string, user: { id: string; role?: string }): CollabRole | null {
   const row = db.prepare('SELECT * FROM pages WHERE id = ?').get(pageId) as
     | Parameters<typeof mapPage>[0]
     | undefined;
-  if (!row) return false;
+  if (!row) return null;
   const page = mapPage(row);
   const spaceRow = getSpaceRow(page.spaceId);
-  if (!spaceRow) return false;
-  return canEditPage(page, mapSpace(spaceRow), user.id, user.role);
+  if (!spaceRow) return null;
+  const space = mapSpace(spaceRow);
+  if (canEditPage(page, space, user.id, user.role)) return 'editor';
+  if (canViewPage(page, space, user.id, getGrantedPageIds(user.id))) return 'viewer';
+  return null;
 }
 
+/** 与 REST 保存一致的编辑权限校验（文档存在 + 空间可见 + 可编辑） */
 interface CollabRoom {
   pageId: string;
   doc: Y.Doc;
   awareness: awarenessProtocol.Awareness;
   /** 连接 → 该连接所控制的 awareness clientId 集合 */
   conns: Map<WebSocket, Set<number>>;
+  /** 连接 → 角色（editor=可写，viewer=只读 presence） */
+  connRoles: Map<WebSocket, CollabRole>;
   lastEditorUid: string;
   saveTimer: ReturnType<typeof setTimeout> | null;
   discarded: boolean;
@@ -65,6 +76,48 @@ const rooms = new Map<string, CollabRoom>();
 
 export function hasActiveCollabRoom(pageId: string): boolean {
   return rooms.has(pageId);
+}
+
+/**
+ * 在线状态（供 REST GET /pages/:pageId/presence 与成员面板使用）：
+ * 读当前房间 awareness 里的用户状态，区分 editor（编辑中）/ viewer（浏览中）。
+ */
+export function getRoomPresence(pageId: string): {
+  id: string;
+  name: string;
+  role: CollabRole;
+  state: 'editing' | 'viewing';
+  color?: string;
+  avatarUrl?: string;
+  clientId: number;
+}[] {
+  const room = rooms.get(pageId);
+  if (!room) return [];
+  const out: {
+    id: string;
+    name: string;
+    role: CollabRole;
+    state: 'editing' | 'viewing';
+    color?: string;
+    avatarUrl?: string;
+    clientId: number;
+  }[] = [];
+  room.awareness.getStates().forEach((raw, clientId) => {
+    const state = raw as {
+      user?: { id?: string; name?: string; color?: string; avatarUrl?: string; role?: string; state?: string };
+    };
+    if (!state.user?.id) return;
+    out.push({
+      id: state.user.id,
+      name: state.user.name || '匿名用户',
+      role: state.user.role === 'viewer' ? 'viewer' : 'editor',
+      state: state.user.state === 'viewing' ? 'viewing' : 'editing',
+      color: state.user.color,
+      avatarUrl: state.user.avatarUrl,
+      clientId,
+    });
+  });
+  return out;
 }
 
 /** Drop deleted documents without flushing stale editor state. */
@@ -171,6 +224,7 @@ function createRoom(pageId: string, user: CollabUser): CollabRoom {
     doc,
     awareness,
     conns: new Map(),
+    connRoles: new Map(),
     lastEditorUid: user.id || 'system',
     saveTimer: null,
     discarded: false,
@@ -228,6 +282,37 @@ function handleMessage(conn: WebSocket, room: CollabRoom, message: Uint8Array): 
   const decoder = decoding.createDecoder(message);
   const messageType = decoding.readVarUint(decoder);
 
+  // viewer 只读在线状态：只处理 awareness，绝不处理 sync（不下载正文、不能写共享 doc）。
+  // 这样 viewer 连接零内容流量，且任何伪造的 sync 写入都被直接丢弃。
+  const role = room.connRoles.get(conn) ?? 'editor';
+  if (role === 'viewer') {
+    switch (messageType) {
+      case messageQueryAwareness: {
+        encoding.writeVarUint(encoder, messageAwareness);
+        encoding.writeVarUint8Array(
+          encoder,
+          awarenessProtocol.encodeAwarenessUpdate(
+            room.awareness,
+            Array.from(room.awareness.getStates().keys())
+          )
+        );
+        send(conn, encoding.toUint8Array(encoder));
+        break;
+      }
+      case messageAwareness: {
+        awarenessProtocol.applyAwarenessUpdate(
+          room.awareness,
+          decoding.readVarUint8Array(decoder),
+          conn
+        );
+        break;
+      }
+      default:
+        break;
+    }
+    return;
+  }
+
   switch (messageType) {
     case messageSync: {
       encoding.writeVarUint(encoder, messageSync);
@@ -271,6 +356,7 @@ function closeConnection(room: CollabRoom, conn: WebSocket): void {
   const controlled = room.conns.get(conn);
   if (!controlled) return;
   room.conns.delete(conn);
+  room.connRoles.delete(conn);
   awarenessProtocol.removeAwarenessStates(room.awareness, Array.from(controlled), null);
   if (room.conns.size === 0) {
     // 最后一个连接断开：立即落盘
@@ -288,28 +374,29 @@ function closeConnection(room: CollabRoom, conn: WebSocket): void {
   }
 }
 
-function setupConnection(conn: WebSocket, pageId: string, user: CollabUser): void {
+function setupConnection(conn: WebSocket, pageId: string, user: CollabUser, role: CollabRole): void {
   const room = getRoom(pageId, user);
   room.conns.set(conn, new Set());
+  room.connRoles.set(conn, role);
 
-  // 发送 SyncStep1：请对方回全量状态
-  {
+  if (role === 'editor') {
+    // 编辑者：发送 SyncStep1 请对方回全量状态
     const encoder = encoding.createEncoder();
     encoding.writeVarUint(encoder, messageSync);
     syncProtocol.writeSyncStep1(encoder, room.doc);
     send(conn, encoding.toUint8Array(encoder));
+  }
 
-    // 已有感知状态一并下发
-    const states = room.awareness.getStates();
-    if (states.size > 0) {
-      const enc = encoding.createEncoder();
-      encoding.writeVarUint(enc, messageAwareness);
-      encoding.writeVarUint8Array(
-        enc,
-        awarenessProtocol.encodeAwarenessUpdate(room.awareness, Array.from(states.keys()))
-      );
-      send(conn, encoding.toUint8Array(enc));
-    }
+  // 已有感知状态一并下发（viewer 也只关心这个）
+  const states = room.awareness.getStates();
+  if (states.size > 0) {
+    const enc = encoding.createEncoder();
+    encoding.writeVarUint(enc, messageAwareness);
+    encoding.writeVarUint8Array(
+      enc,
+      awarenessProtocol.encodeAwarenessUpdate(room.awareness, Array.from(states.keys()))
+    );
+    send(conn, encoding.toUint8Array(enc));
   }
 
   conn.on('message', (data: WebSocket.RawData) => {
@@ -318,7 +405,7 @@ function setupConnection(conn: WebSocket, pageId: string, user: CollabUser): voi
       discardCollabRoom(pageId);
       return;
     }
-    if (!canUserEditPage(pageId, user)) {
+    if (!resolveCollabRole(pageId, user)) {
       conn.close(1008, 'Document unavailable');
       return;
     }
@@ -328,7 +415,7 @@ function setupConnection(conn: WebSocket, pageId: string, user: CollabUser): voi
         : data instanceof ArrayBuffer
           ? Buffer.from(data)
           : Buffer.from(data as Buffer);
-      if (user.id) room.lastEditorUid = user.id;
+      if (user.id && role === 'editor') room.lastEditorUid = user.id;
       handleMessage(conn, room, new Uint8Array(raw));
     } catch (e) {
       console.warn('[collab] 处理消息失败:', e instanceof Error ? e.message : e);
@@ -374,13 +461,15 @@ export function setupCollabServer(server: HttpServer): WebSocketServer {
       rejectUpgrade(socket, 401, 'Unauthorized');
       return;
     }
-    if (!pageId || !canUserEditPage(pageId, user)) {
+    // 三态：可编辑→editor（完整协同）；可查看→viewer（只读在线状态）；都否→403
+    const role = resolveCollabRole(pageId, user);
+    if (!pageId || !role) {
       rejectUpgrade(socket, 403, 'Forbidden');
       return;
     }
 
     wss.handleUpgrade(req, socket, head, (ws) => {
-      setupConnection(ws, pageId, { id: user.id, name: user.name });
+      setupConnection(ws, pageId, { id: user.id, name: user.name }, role);
     });
   });
 
