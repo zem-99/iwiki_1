@@ -129,6 +129,8 @@ const canCreateHere = computed(() => {
 
 /** 文档页的编辑入口收敛到顶栏，正文区不再悬浮第二个「编辑」按钮 */
 const canEditCurrent = computed(() => {
+  // 阅读页的编辑按钮已移到正文操作行最前，顶栏不再重复显示
+  if (route.name === 'page') return false;
   const p = page.value;
   return Boolean(p && wiki.canEditPage(p));
 });
@@ -331,7 +333,7 @@ function logout() {
           </svg>
           <span class="wiki-header__btn-label">编辑</span>
         </button>
-        <EditRequestButton v-else-if="page" :page="page" />
+        <EditRequestButton v-else-if="page && route.name !== 'page'" :page="page" />
 
         <button
           v-if="canCreateHere"

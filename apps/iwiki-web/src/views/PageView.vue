@@ -11,6 +11,7 @@ import { formatPageEditorsSummary, normalizePersonName } from '@/utils/page-edit
 import { normalizeAppRoute } from '@/config/app-base';
 import { appPath } from '@/utils/app-path';
 import ResourceNotFound from '@/components/ResourceNotFound.vue';
+import EditRequestButton from '@/components/EditRequestButton.vue';
 import SelectionCompanion from '@/components/SelectionCompanion.vue';
 import PageHistoryModal from '@/components/PageHistoryModal.vue';
 import { findPageByTitleToken, titleTokenFromHref } from '@/utils/wiki-link';
@@ -38,6 +39,7 @@ const {
   space,
   page,
   canView,
+  canEdit,
   resolving,
   notFound,
   loadError,
@@ -45,6 +47,7 @@ const {
   reloadForUpdate,
   retryLoad,
   goSpaces,
+  goEdit,
 } = usePageReader();
 
 const favoriteStore = useFavoriteStore();
@@ -880,6 +883,20 @@ function formatReadTime(readAt: string): string {
             </div>
           </div>
           <div class="doc-article__fav">
+            <!-- 编辑：置顶于操作行最前；无权限时显示「申请编辑」 -->
+            <button
+              v-if="canEdit"
+              type="button"
+              class="doc-article__fav-btn doc-article__fav-btn--edit"
+              title="编辑文档"
+              @click="goEdit"
+            >
+              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
+              </svg>
+              编辑
+            </button>
+            <EditRequestButton v-else-if="page" :page="page" />
             <!-- 分享：复制链接（既有行为）+ 权限快捷切换下拉（需求7，仅可编辑文档） -->
             <div v-if="page && wiki.canEditPage(page)" ref="shareMenuRef" class="doc-article__share">
               <button
@@ -1280,6 +1297,20 @@ function formatReadTime(readAt: string): string {
   border-color: var(--iwiki-primary-border);
   background: var(--iwiki-primary-soft);
   color: var(--iwiki-primary);
+}
+/* 编辑按钮置顶：作为操作行主按钮，用主色强调 */
+.doc-article__fav-btn--edit {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.3rem;
+  border-color: var(--iwiki-primary-border);
+  background: var(--iwiki-primary);
+  color: #fff;
+}
+.doc-article__fav-btn--edit:hover {
+  border-color: var(--iwiki-primary);
+  background: var(--iwiki-primary-strong, var(--iwiki-primary));
+  color: #fff;
 }
 /* 需求7：分享（复制链接）+ 可见性下拉 */
 .doc-article__share {
