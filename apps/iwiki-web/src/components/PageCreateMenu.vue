@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import PageTypeIcon from '@/components/PageTypeIcon.vue';
 import { usePageTypeChoice } from '@/composables/wiki/usePageTypeChoice';
+import { clampPopupToViewport } from '@/utils/dom-clamp';
 import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
 import type { CollabMode, PageType } from '@/stores/wiki';
 
@@ -33,6 +34,19 @@ const groups = computed(() =>
 const sharedOptions = computed(() => SHARED_TYPES.map(optionOf).filter(isOption));
 
 let previousFocus: HTMLElement | null = null;
+let resizeCleanup: (() => void) | null = null;
+
+/** 用菜单真实尺寸重新钳制位置：覆盖 usePageTypeChoice 里的初值估算 */
+function clampMenuToViewport() {
+  const el = menu.value;
+  if (!el) return;
+  const rect = el.getBoundingClientRect();
+  if (!rect.width && !rect.height) return;
+  const { left, top } = clampPopupToViewport(rect.left, rect.top, rect.width, rect.height);
+  if (left !== rect.left || top !== rect.top) {
+    choice.position.value = { left, top };
+  }
+}
 
 function pick(type: PageType, collabMode: CollabMode) {
   choice.finish({ type, collabMode: choice.personal.value ? 'normal' : collabMode });
@@ -68,12 +82,23 @@ watch(choice.visible, async (open) => {
   if (open) {
     previousFocus = document.activeElement as HTMLElement;
     await nextTick();
+    clampMenuToViewport();
+    if (!resizeCleanup) {
+      const onResize = () => clampMenuToViewport();
+      window.addEventListener('resize', onResize);
+      resizeCleanup = () => window.removeEventListener('resize', onResize);
+    }
     menu.value?.querySelector<HTMLButtonElement>('button')?.focus();
   } else {
     previousFocus?.focus();
+    resizeCleanup?.();
+    resizeCleanup = null;
   }
 });
-onBeforeUnmount(close);
+onBeforeUnmount(() => {
+  resizeCleanup?.();
+  close();
+});
 </script>
 
 <template>
