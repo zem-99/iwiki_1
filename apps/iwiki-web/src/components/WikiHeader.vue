@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { useWikiStore } from '@/stores/wiki';
 import { useWikiUiStore } from '@/stores/wiki-ui';
@@ -22,6 +22,21 @@ const { startNewDocument } = useStartNewDocument();
 const avatarUrl = useUserAvatar();
 
 const userMenuOpen = ref(false);
+const userMenuWrap = ref<HTMLElement | null>(null);
+
+/** 点击头像之外任意位置关闭用户菜单（含小窗内功能键，功能键 click 正常触发） */
+function onUserMenuOutside(e: MouseEvent) {
+  if (userMenuOpen.value && userMenuWrap.value && !userMenuWrap.value.contains(e.target as Node)) {
+    userMenuOpen.value = false;
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', onUserMenuOutside, true);
+});
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', onUserMenuOutside, true);
+});
 
 const space = computed(() => {
   const id = route.params.spaceId as string | undefined;
@@ -347,7 +362,7 @@ function logout() {
 
         <NotificationBell />
 
-        <div class="wiki-header__user-wrap">
+        <div ref="userMenuWrap" class="wiki-header__user-wrap">
           <button
             type="button"
             class="wiki-header__user"
