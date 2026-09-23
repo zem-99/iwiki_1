@@ -133,7 +133,8 @@ export function usePageReader() {
   }
 
   function goEdit() {
-    router.push({ name: 'page-edit', params: { spaceId: spaceId.value, pageId: pageId.value } });
+    // 编辑/查看合一：直接进入文档页（有权限时即编辑态）
+    router.push({ name: 'page', params: { spaceId: spaceId.value, pageId: pageId.value } });
   }
 
   async function reloadForUpdate() {

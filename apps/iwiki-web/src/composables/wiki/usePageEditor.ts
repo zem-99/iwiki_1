@@ -265,6 +265,33 @@ export function usePageEditor() {
     const p = wiki.getPage(pageId.value);
     if (!p) return;
 
+    // 只读访问（在阅读页内嵌编辑态时，非编辑者也会走到这里）：不请求编辑信息/不连协同，
+    // 仅用页面快照填一遍状态，供「无权限时不挂载编辑器」的判断使用。
+    if (!canEdit.value) {
+      editorMode.value = resolveEditorMode({ editorMode: p.editorMode });
+      pageType.value = p.pageType ?? (editorMode.value === 'markdown' ? 'md' : 'doc');
+      pageConfig.value = JSON.parse(JSON.stringify(p.pageConfig ?? {}));
+      title.value = p.title;
+      content.value = p.content;
+      visibility.value = p.visibility;
+      allowAllEdit.value = Boolean(p.allowAllEdit);
+      collabMode.value = p.collabMode ?? 'collab';
+      baseRevNo.value = 0;
+      viewerMembers.value = toMembers(p.allowedUserIds.filter((id) => id !== p.editorId));
+      editorMembers.value = toMembers([p.editorId, ...(p.editorUserIds ?? [])]);
+      pageTeams.value = (p.allowedTeams ?? []).map((t) => ({
+        teamId: t.teamId,
+        name: t.teamId,
+        role: t.role,
+      }));
+      void refreshTeamNames();
+      hasDraft.value = false;
+      hasLocalDraft.value = false;
+      editorReady = true;
+      ready.value = true;
+      return;
+    }
+
     editorMode.value = resolveEditorMode({ editorMode: p.editorMode });
     pageType.value = p.pageType ?? (editorMode.value === 'markdown' ? 'md' : 'doc');
     pageConfig.value = JSON.parse(JSON.stringify(p.pageConfig ?? {}));

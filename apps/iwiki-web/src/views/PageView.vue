@@ -1,12 +1,16 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { applyGlossaryHighlight, type GlossaryHighlightTerm } from '@sse/ui';
 import PermissionGate from '@/components/PermissionGate.vue';
 import PageStaleBanner from '@/components/PageStaleBanner.vue';
 import { usePageReader } from '@/composables/wiki/usePageReader';
 import { usePagePresence } from '@/composables/wiki/usePagePresence';
+import { usePageEditor } from '@/composables/wiki/usePageEditor';
 import OnlineAvatars from '@/components/OnlineAvatars.vue';
+import PageEditorSurface from '@/components/PageEditorSurface.vue';
+import UserMultiSelect from '@/components/UserMultiSelect.vue';
+import TeamAccessSelect from '@/components/TeamAccessSelect.vue';
 import { useGlossary } from '@/composables/wiki/useGlossary';
 import { api } from '@/services/api';
 import { formatPageEditorsSummary, normalizePersonName } from '@/utils/page-editors';
@@ -53,6 +57,20 @@ const {
   goSpaces,
   goEdit,
 } = usePageReader();
+
+/* ---------- 编辑/查看合一：有权限时直接在当前页编辑（对标腾讯文档） ---------- */
+const pageEditor = usePageEditor();
+const {
+  visibility: editVisibility,
+  allowAllEdit: editAllowAllEdit,
+  viewerMembers,
+  editorMembers,
+  pageTeams,
+  creatorId,
+  savingMembers,
+  saveMembers,
+  refreshMembers,
+} = pageEditor;
 
 const favoriteStore = useFavoriteStore();
 const pageFavorited = computed(() => (page.value ? favoriteStore.isFavorited(page.value.id) : false));
@@ -252,6 +270,64 @@ const { showGrid: showDiagramGrid, toggleGrid: toggleDiagramGrid } = useDiagramG
 const membersPanelOpen = ref(false);
 /** 分享弹窗 */
 const shareModalOpen = ref(false);
+/** 文档权限弹窗（完整：可见性四档 + 可查看/可编辑成员 + 用户组授权） */
+const permModalOpen = ref(false);
+const PERM_TIERS: { key: string; label: string }[] = [
+  { key: 'private', label: '私密' },
+  { key: 'public-view', label: '所有人可查看' },
+  { key: 'public-edit', label: '所有人可编辑' },
+  { key: 'restricted', label: '指定人可编辑' },
+];
+const permTier = computed(() => {
+  if (editVisibility.value === 'public') return editAllowAllEdit.value ? 'public-edit' : 'public-view';
+  return editVisibility.value;
+});
+function applyPermTier(key: string) {
+  if (key === 'public-view') {
+    editVisibility.value = 'public';
+    editAllowAllEdit.value = false;
+  } else if (key === 'public-edit') {
+    editVisibility.value = 'public';
+    editAllowAllEdit.value = true;
+  } else {
+    editVisibility.value = key as 'private' | 'restricted';
+    editAllowAllEdit.value = false;
+  }
+}
+async function openPermModal() {
+  await refreshMembers();
+  permModalOpen.value = true;
+}
+async function confirmPermModal() {
+  try {
+    const current = page.value;
+    const vis: 'public' | 'private' | 'restricted' =
+      editVisibility.value === 'public' || editVisibility.value === 'private' || editVisibility.value === 'restricted'
+        ? editVisibility.value
+        : 'private';
+    if (current && (current.visibility !== vis || Boolean(current.allowAllEdit) !== editAllowAllEdit.value)) {
+      const updated = await wiki.updatePageVisibility(current.id, vis, vis === 'public' && editAllowAllEdit.value);
+      if (updated) wiki.upsertPage(updated);
+    }
+  } catch (e) {
+    window.alert(e instanceof Error ? e.message : '保存可见性失败');
+  }
+  await saveMembers();
+  permModalOpen.value = false;
+}
+
+/** 旧「分享 → 指定成员」深链（?perm=1）：文档载入且可编辑后自动打开权限弹窗 */
+const permAutoOpened = ref(false);
+watch(
+  [() => route.query.perm, () => page.value, canEdit],
+  async ([perm, hasPage, editable]) => {
+    if (perm !== '1' || permAutoOpened.value || !hasPage || !editable) return;
+    permAutoOpened.value = true;
+    void router.replace({ query: { ...route.query, perm: undefined } });
+    await openPermModal();
+  },
+  { immediate: true }
+);
 /** 分享弹窗里改了权限/成员后：刷新阅读页状态 */
 function onShareChanged() {
   const p = page.value;
@@ -282,6 +358,7 @@ async function onRetryLoad() {
 }
 
 const router = useRouter();
+const route = useRoute();
 const staleDismissed = ref(false);
 const showStaleBanner = computed(() => staleUpdate.value && !staleDismissed.value);
 
@@ -781,7 +858,8 @@ function formatReadTime(readAt: string): string {
       <article v-else-if="space" class="doc-article iwiki-animate-in" :class="{ 'doc-article--nocopy': disableCopyOn }">
         <header class="doc-article__header">
           <div class="doc-article__header-main">
-            <h1 class="doc-article__title">{{ page.title }}</h1>
+            <!-- 编辑态：标题由编辑器区统一展示；阅读态显示 h1 -->
+            <h1 v-if="!canEdit" class="doc-article__title">{{ page.title }}</h1>
             <div class="doc-article__meta">
               <PageTypeBadge :type="page.pageType" />
               <button
@@ -808,20 +886,8 @@ function formatReadTime(readAt: string): string {
             </div>
           </div>
           <div class="doc-article__fav">
-            <!-- 编辑：置顶于操作行最前；无权限时显示「申请编辑」 -->
-            <button
-              v-if="canEdit"
-              type="button"
-              class="doc-article__fav-btn doc-article__fav-btn--edit"
-              title="编辑文档"
-              @click="goEdit"
-            >
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-                <path d="M12 20h9" /><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4z" />
-              </svg>
-              编辑
-            </button>
-            <EditRequestButton v-else-if="page" :page="page" />
+            <!-- 编辑/查看合一：有权限时正文即编辑器，无权限显示「申请编辑」 -->
+            <EditRequestButton v-if="!canEdit && page" :page="page" />
             <!-- 在线状态：谁在看 / 谁在编辑；点击打开成员面板 -->
             <OnlineAvatars
               v-if="page"
@@ -866,6 +932,17 @@ function formatReadTime(readAt: string): string {
               @update:open="shareModalOpen = $event"
               @changed="onShareChanged"
             />
+            <button
+              v-if="canEdit"
+              type="button"
+              class="doc-article__fav-btn"
+              :class="{ 'doc-article__fav-btn--on': permModalOpen }"
+              :title="'文档权限'"
+              :aria-pressed="permModalOpen"
+              @click="permModalOpen ? (permModalOpen = false) : openPermModal()"
+            >
+              权限 · {{ wiki.visibilityLabel(editVisibility) }}
+            </button>
             <button
               type="button"
               class="doc-article__fav-btn"
@@ -912,18 +989,30 @@ function formatReadTime(readAt: string): string {
           </div>
         </header>
 
-        <div v-if="someoneEditingBanner" class="doc-article__editing-banner" role="status">
+        <div v-if="someoneEditingBanner && !canEdit" class="doc-article__editing-banner" role="status">
           <span class="doc-article__editing-dot" />
           <span>有人正在编辑此文档，内容可能已更新</span>
           <button type="button" class="doc-article__editing-refresh" @click="reloadForUpdate">刷新</button>
         </div>
 
-        <!-- 阅读水印：观看者姓名平铺正文（仅启用时） -->
-        <div v-if="watermarkOn" class="doc-article__watermark" aria-hidden="true">
+        <!-- 阅读水印：观看者姓名平铺正文（仅阅读态启用） -->
+        <div v-if="watermarkOn && !canEdit" class="doc-article__watermark" aria-hidden="true">
           <span v-for="n in 24" :key="n" class="doc-article__watermark-line">{{ watermarkText }}</span>
         </div>
 
-        <div class="doc-article__body-wrap" :class="{ 'doc-article__body-wrap--single': !hasToc }">
+        <!-- 编辑/查看合一：有权限时正文即编辑器 -->
+        <div v-if="canEdit" class="doc-article__editor-host">
+          <PageEditorSurface :editor="pageEditor" />
+          <PageComments
+            v-if="commentsVisible"
+            ref="commentsRef"
+            :page-id="page.id"
+            :publisher-id="page.editorId"
+            @annotations-loaded="onCommentsAnnotationsLoaded"
+          />
+        </div>
+
+        <div v-else class="doc-article__body-wrap" :class="{ 'doc-article__body-wrap--single': !hasToc }">
           <nav v-if="hasToc" class="doc-article__toc" aria-label="文档大纲">
             <button
               type="button"
@@ -1071,7 +1160,7 @@ function formatReadTime(readAt: string): string {
     </div>
 
     <!-- 选中文本伴写（仅阅读页，§6）：选区浮动工具条 + 流式结果小窗（组件内部 Teleport 到 body） -->
-    <SelectionCompanion v-if="canView" :title="page.title" :page-id="page.id" />
+    <SelectionCompanion v-if="canView && !canEdit" :title="page.title" :page-id="page.id" />
 
     <SlModal v-model="editorsModalOpen" title="协作者与编辑历史" width="520px">
       <div v-if="loadingHistory" class="doc-readers-loading">加载中…</div>
@@ -1105,6 +1194,46 @@ function formatReadTime(readAt: string): string {
       :can-edit="page ? wiki.canEditPage(page) : false"
       @rolled-back="onRolledBack"
     />
+
+    <!-- 文档权限弹窗（编辑态）：可见性四档 + 可查看/可编辑成员 + 用户组授权 -->
+    <SlModal v-model="permModalOpen" title="文档权限" width="480px">
+      <div class="doc-edit__perm-body">
+        <div class="doc-edit__perm-group">
+          <h3 class="doc-edit__perm-label">可见性</h3>
+          <div class="doc-edit__perm-row">
+            <label v-for="opt in PERM_TIERS" :key="opt.key" class="doc-edit__radio">
+              <input type="radio" name="edit-perm" :checked="permTier === opt.key" @change="applyPermTier(opt.key)" />
+              <span>{{ opt.label }}</span>
+            </label>
+          </div>
+          <UserMultiSelect
+            v-if="editVisibility !== 'public'"
+            v-model="viewerMembers"
+            label="可查看成员"
+            placeholder="搜索用户名，添加可查看的成员…"
+          />
+        </div>
+        <div class="doc-edit__perm-group">
+          <h3 class="doc-edit__perm-label">可编辑成员</h3>
+          <p class="doc-edit__perm-hint">当前 {{ editorMembers.length }} 人可编辑</p>
+          <UserMultiSelect
+            v-model="editorMembers"
+            :locked-ids="[creatorId]"
+            placeholder="搜索用户名，添加可编辑的成员…"
+          />
+        </div>
+        <div class="doc-edit__perm-group">
+          <h3 class="doc-edit__perm-label">用户组批量授权</h3>
+          <p class="doc-edit__perm-hint">
+            整组授权：组成员动态生效，后续新入组成员也会自动获得对应权限
+          </p>
+          <TeamAccessSelect v-model="pageTeams" />
+        </div>
+      </div>
+      <template #footer>
+        <SlButton size="sm" :loading="savingMembers" @click="confirmPermModal">完成</SlButton>
+      </template>
+    </SlModal>
 
     <SlModal v-model="readersModalOpen" title="文档读者" width="520px">
       <div v-if="loadingReaders" class="doc-readers-loading">加载中...</div>
@@ -1144,6 +1273,7 @@ function formatReadTime(readAt: string): string {
   </div>
 
   <AnnotationToolbar
+    v-if="!canEdit"
     :state="annotationLayer.toolbar"
     @annotate="annotationLayer.annotateSelection"
     @copy="annotationLayer.copySelection"
@@ -1197,6 +1327,18 @@ function formatReadTime(readAt: string): string {
 .doc-article {
   width: 100%;
   max-width: var(--iwiki-prose-width);
+}
+/* 编辑/查看合一：正文区即编辑器 */
+.doc-article__editor-host {
+  display: flex;
+  flex-direction: column;
+  min-height: 60vh;
+}
+.doc-article__editor-host .page-editor {
+  border: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  border-radius: 12px;
+  background: var(--iwiki-card, #fff);
+  overflow: hidden;
 }
 .doc-article__breadcrumb {
   display: none;
@@ -1812,5 +1954,46 @@ function formatReadTime(readAt: string): string {
   .doc-article__header { margin-bottom: 1.25rem; padding-bottom: 1rem; }
   /* 元信息在窄屏过长时换行更自然 */
   .doc-article__meta { gap: 0.375rem 0.5rem; }
+}
+
+/* 文档权限弹窗（编辑态） */
+.doc-edit__perm-body {
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+.doc-edit__perm-group {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.doc-edit__perm-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--sl-color-text);
+}
+.doc-edit__perm-row {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.doc-edit__radio {
+  display: flex;
+  align-items: center;
+  padding: 8px 12px;
+  border: 1px solid var(--sl-color-gray-300);
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.2s;
+}
+.doc-edit__radio:hover {
+  background: var(--sl-color-gray-100);
+}
+.doc-edit__radio input {
+  margin-right: 8px;
+}
+.doc-edit__perm-hint {
+  font-size: 12px;
+  color: var(--sl-color-text-secondary);
 }
 </style>

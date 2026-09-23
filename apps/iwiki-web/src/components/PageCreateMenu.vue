@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import PageTypeIcon from '@/components/PageTypeIcon.vue';
-import UserMultiSelect, { type SelectedUser } from '@/components/UserMultiSelect.vue';
 import { usePageTypeChoice } from '@/composables/wiki/usePageTypeChoice';
 import { clampPopupToViewport } from '@/utils/dom-clamp';
 import { PAGE_TYPE_OPTIONS } from '@/types/page-type';
-import type { CollabMode, PageType, PageVisibility } from '@/stores/wiki';
+import type { CollabMode, PageType } from '@/stores/wiki';
 
 const choice = usePageTypeChoice();
 const menu = ref<HTMLElement | null>(null);
@@ -34,40 +33,6 @@ const groups = computed(() =>
 );
 const sharedOptions = computed(() => SHARED_TYPES.map(optionOf).filter(isOption));
 
-/* ---- 创建时选权限（对标腾讯文档）：私密 / 所有人可查看 / 所有人可编辑 / 指定人可编辑 ---- */
-const permVisibility = ref<PageVisibility>('private');
-const permAllowAllEdit = ref(false);
-const permEditors = ref<SelectedUser[]>([]);
-
-/** 权限四档 → 选择器展示 */
-const PERM_OPTIONS: { key: string; label: string; desc: string }[] = [
-  { key: 'private', label: '私密', desc: '仅指定的人可见（默认仅自己）' },
-  { key: 'public-view', label: '所有人可查看', desc: '能进入该空间的人可查看' },
-  { key: 'public-edit', label: '所有人可编辑', desc: '能进入该空间的人可编辑' },
-  { key: 'restricted', label: '指定人可编辑', desc: '只有指定成员可编辑，其他不可见' },
-];
-
-function currentPermKey(): string {
-  if (permVisibility.value === 'public') return permAllowAllEdit.value ? 'public-edit' : 'public-view';
-  if (permVisibility.value === 'restricted') return 'restricted';
-  return 'private';
-}
-function applyPermKey(key: string) {
-  if (key === 'public-edit') {
-    permVisibility.value = 'public';
-    permAllowAllEdit.value = true;
-  } else if (key === 'public-view') {
-    permVisibility.value = 'public';
-    permAllowAllEdit.value = false;
-  } else if (key === 'restricted') {
-    permVisibility.value = 'restricted';
-    permAllowAllEdit.value = false;
-  } else {
-    permVisibility.value = 'private';
-    permAllowAllEdit.value = false;
-  }
-}
-
 let previousFocus: HTMLElement | null = null;
 let resizeCleanup: (() => void) | null = null;
 
@@ -84,13 +49,7 @@ function clampMenuToViewport() {
 }
 
 function pick(type: PageType, collabMode: CollabMode) {
-  choice.finish({
-    type,
-    collabMode,
-    visibility: permVisibility.value,
-    allowAllEdit: permAllowAllEdit.value,
-    editorUserIds: permEditors.value.map((u) => u.id),
-  });
+  choice.finish({ type, collabMode });
 }
 /** 空间类操作（新建子空间 / 新建知识库）：交给调用方执行 */
 function runAction(id: string) {
@@ -122,10 +81,6 @@ function keydown(event: KeyboardEvent) {
 watch(choice.visible, async (open) => {
   if (open) {
     previousFocus = document.activeElement as HTMLElement;
-    // 每次打开重置权限选择：个人空间默认私密，团队空间默认「所有人可查看」
-    permVisibility.value = choice.personal.value ? 'private' : 'public';
-    permAllowAllEdit.value = false;
-    permEditors.value = [];
     await nextTick();
     clampMenuToViewport();
     if (!resizeCleanup) {
@@ -219,34 +174,6 @@ onBeforeUnmount(() => {
             </span>
           </button>
         </section>
-
-        <section class="create-menu__group create-menu__perm">
-          <p class="create-menu__group-title">权限</p>
-          <div class="create-menu__perm-options">
-            <label
-              v-for="option in PERM_OPTIONS"
-              :key="option.key"
-              class="create-menu__perm-item"
-              :class="{ 'create-menu__perm-item--active': currentPermKey() === option.key }"
-            >
-              <input
-                type="radio"
-                name="create-perm"
-                :value="option.key"
-                :checked="currentPermKey() === option.key"
-                @change="applyPermKey(option.key)"
-              />
-              <span class="create-menu__perm-label">{{ option.label }}</span>
-              <span class="create-menu__perm-desc">{{ option.desc }}</span>
-            </label>
-          </div>
-          <div v-if="permVisibility === 'restricted'" class="create-menu__perm-editors">
-            <UserMultiSelect
-              v-model="permEditors"
-              placeholder="搜索用户名添加可编辑成员…"
-            />
-          </div>
-        </section>
       </div>
     </div>
   </Teleport>
@@ -318,37 +245,4 @@ onBeforeUnmount(() => {
   color: var(--iwiki-muted-fg); font-size: 0.6875rem; line-height: 1.35;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-
-/* 创建时选权限：四档单选（对标腾讯文档） */
-.create-menu__perm { padding-bottom: 0.25rem; }
-.create-menu__perm-options { display: flex; flex-direction: column; gap: 2px; padding: 0 0.25rem; }
-.create-menu__perm-item {
-  display: grid;
-  grid-template-columns: auto 1fr;
-  grid-template-areas:
-    "radio label"
-    "radio desc";
-  align-items: center;
-  gap: 0.05rem 0.45rem;
-  padding: 0.35rem 0.5rem;
-  border: 1px solid transparent;
-  border-radius: 7px;
-  cursor: pointer;
-}
-.create-menu__perm-item:hover { background: var(--iwiki-muted); }
-.create-menu__perm-item--active {
-  border-color: color-mix(in srgb, var(--iwiki-primary, #2563eb) 45%, transparent);
-  background: var(--iwiki-primary-soft, #eef2ff);
-}
-.create-menu__perm-item input {
-  grid-area: radio;
-  accent-color: var(--iwiki-primary, #2563eb);
-}
-.create-menu__perm-label { grid-area: label; font-size: 0.8125rem; line-height: 1.3; }
-.create-menu__perm-desc {
-  grid-area: desc;
-  color: var(--iwiki-muted-fg);
-  font-size: 0.6875rem; line-height: 1.35;
-}
-.create-menu__perm-editors { padding: 0.4rem 0.25rem 0; }
 </style>

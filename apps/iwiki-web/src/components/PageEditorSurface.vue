@@ -1,0 +1,266 @@
+<script setup lang="ts">
+import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { api } from '@/services/api';
+import { FONT_PREFS } from '@/services/font-pref';
+import { SlMarkdownSplitEditor, SlMarkdownEditor, SlBlockEditor, SlSpinner } from '@sse/ui';
+import CanvasEditor from '@/components/CanvasEditor.vue';
+import DiagramEditor from '@/components/DiagramEditor.vue';
+import TableEditor from '@/components/TableEditor.vue';
+import SlidesEditor from '@/components/SlidesEditor.vue';
+import ResumeEditor from '@/components/ResumeEditor.vue';
+import CollabCursors from '@/components/CollabCursors.vue';
+import CollabCursorsContentEditable from '@/components/CollabCursorsContentEditable.vue';
+import type { usePageEditor } from '@/composables/wiki/usePageEditor';
+
+/** 编辑器状态与动作全部来自父级（阅读页）调用一次的 usePageEditor()，本组件只负责渲染编辑器区 */
+type PageEditorApi = ReturnType<typeof usePageEditor>;
+const props = defineProps<{ editor: PageEditorApi }>();
+
+const {
+  ready,
+  title,
+  content,
+  editorMode,
+  collabMode,
+  pageType,
+  pageConfig,
+  collabConnected,
+  collabPeers,
+  collabTick,
+  setLocalCursor,
+} = props.editor;
+
+/* ---- 文档级字体（仅文字型文档） ---- */
+const DOC_FONT_TYPES = ['doc', 'md'];
+const supportsDocFont = computed(() => DOC_FONT_TYPES.includes(pageType.value));
+const docFontOptions = FONT_PREFS.filter((pref) => pref.value !== 'system');
+const docFont = computed(() => (typeof pageConfig.value.font === 'string' ? pageConfig.value.font : ''));
+function setDocFont(value: string) {
+  const next = { ...pageConfig.value };
+  if (value) next.font = value;
+  else delete next.font;
+  pageConfig.value = next;
+}
+
+/* ---- 字数统计（对标腾讯文档口径：汉字与单词各计 1，空白不计） ---- */
+const wordCount = computed(() => {
+  const text = (content.value ?? '').trim();
+  if (!text) return 0;
+  const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) ?? []).length;
+  const words = (text.replace(/[\u4e00-\u9fff\u3400-\u4dbf]/g, ' ').match(/[A-Za-z0-9]+(?:[''-][A-Za-z0-9]+)*/g) ?? []).length;
+  return cjk + words;
+});
+
+/* ---- 协同光标定位 ---- */
+const splitEditorRef = ref<{ getTextarea?: () => HTMLTextAreaElement | null } | null>(null);
+interface RichEditorApi {
+  getEditorElement: () => HTMLElement | null;
+  isFocused: () => boolean;
+  getMarkdownCaretRect: (mdOffset: number) => DOMRect | null;
+  getSelectionMarkdownOffsets: () => { anchor: number; head: number } | null;
+}
+const richEditorRef = ref<RichEditorApi | null>(null);
+const blockEditorRef = ref<RichEditorApi | null>(null);
+
+function getCollabTextarea(): HTMLTextAreaElement | null {
+  const el = splitEditorRef.value?.getTextarea?.();
+  return el instanceof HTMLTextAreaElement ? el : null;
+}
+function getRichEditorElement(): HTMLElement | null {
+  return richEditorRef.value?.getEditorElement?.() ?? blockEditorRef.value?.getEditorElement?.() ?? null;
+}
+function getRichCaretRect(offset: number): DOMRect | null {
+  return (
+    richEditorRef.value?.getMarkdownCaretRect?.(offset) ??
+    blockEditorRef.value?.getMarkdownCaretRect?.(offset) ??
+    null
+  );
+}
+function onSelectionChange() {
+  const ta = getCollabTextarea();
+  if (ta && document.activeElement === ta) {
+    setLocalCursor(ta.selectionStart, ta.selectionEnd);
+    return;
+  }
+  const rich = richEditorRef.value;
+  if (rich?.isFocused?.()) {
+    const sel = rich.getSelectionMarkdownOffsets?.();
+    if (sel) setLocalCursor(sel.anchor, sel.head);
+    return;
+  }
+  const block = blockEditorRef.value;
+  if (block?.isFocused?.()) {
+    const sel = block.getSelectionMarkdownOffsets?.();
+    if (sel) setLocalCursor(sel.anchor, sel.head);
+  }
+}
+
+onMounted(() => document.addEventListener('selectionchange', onSelectionChange));
+onBeforeUnmount(() => document.removeEventListener('selectionchange', onSelectionChange));
+
+/* ---- 图片 / 附件上传（透传编辑器） ---- */
+async function uploadImage(file: File, onProgress?: (percent: number) => void) {
+  return api.uploadImage(file, onProgress);
+}
+async function uploadFile(file: File, onProgress?: (percent: number) => void) {
+  return api.uploadFile(file, onProgress);
+}
+</script>
+
+<template>
+  <div class="page-editor" :data-doc-font="supportsDocFont ? docFont || undefined : undefined">
+    <div class="page-editor__head">
+      <input
+        v-model="title"
+        class="page-editor__title"
+        placeholder="无标题文档"
+      />
+      <label v-if="supportsDocFont" class="page-editor__font">
+        <span class="page-editor__font-label">字体</span>
+        <select :value="docFont" aria-label="文档字体" @change="setDocFont(($event.target as HTMLSelectElement).value)">
+          <option value="">默认</option>
+          <option v-for="pref in docFontOptions" :key="pref.value" :value="pref.value">{{ pref.label }}</option>
+        </select>
+      </label>
+    </div>
+
+    <div class="page-editor__body">
+      <template v-if="ready">
+        <SlMarkdownSplitEditor
+          v-if="pageType === 'md' || (pageType === 'doc' && editorMode === 'markdown')"
+          ref="splitEditorRef"
+          v-model="content"
+          :upload-image="uploadImage"
+          :upload-file="uploadFile"
+          placeholder="输入 Markdown… 支持 # 标题、表格、```mermaid 流程图"
+        />
+        <SlBlockEditor
+          v-else-if="pageType === 'doc' && editorMode === 'block'"
+          ref="blockEditorRef"
+          v-model="content"
+          :doc-json="(pageConfig.doc as Record<string, unknown> | undefined) ?? null"
+          placeholder="开始输入，或粘贴 Markdown…"
+          :upload-image="uploadImage"
+          @update:doc-json="pageConfig = { ...pageConfig, doc: $event }"
+        />
+        <SlMarkdownEditor
+          v-else-if="pageType === 'doc'"
+          ref="richEditorRef"
+          v-model="content"
+          :upload-image="uploadImage"
+          :upload-file="uploadFile"
+          placeholder="开始输入，或粘贴 Markdown…"
+        />
+        <CanvasEditor v-else-if="pageType === 'canvas'" v-model="pageConfig" />
+        <DiagramEditor v-else-if="pageType === 'diagram'" v-model="pageConfig" v-model:content="content" />
+        <TableEditor v-else-if="pageType === 'table'" v-model="pageConfig" v-model:content="content" />
+        <SlidesEditor v-else-if="pageType === 'slides'" v-model="pageConfig" v-model:content="content" />
+        <ResumeEditor v-else-if="pageType === 'resume'" v-model="pageConfig" />
+        <SlMarkdownEditor
+          v-else
+          ref="richEditorRef"
+          v-model="content"
+          :upload-image="uploadImage"
+          :upload-file="uploadFile"
+          placeholder="开始输入，或粘贴 Markdown…"
+        />
+        <CollabCursors
+          v-if="collabConnected && editorMode === 'markdown'"
+          :peers="collabPeers"
+          :tick="collabTick"
+          :get-textarea="getCollabTextarea"
+        />
+        <CollabCursorsContentEditable
+          v-else-if="collabConnected"
+          :peers="collabPeers"
+          :tick="collabTick"
+          :get-editor-element="getRichEditorElement"
+          :get-caret-rect="getRichCaretRect"
+        />
+      </template>
+      <div v-else class="page-editor__loading" aria-live="polite">
+        <SlSpinner size="sm" />
+        <span>正在载入正文…</span>
+      </div>
+    </div>
+
+    <footer class="page-editor__status">
+      <span v-if="wordCount" class="page-editor__wordcount">{{ wordCount }} 字</span>
+      <span v-else class="page-editor__wordcount">&nbsp;</span>
+      <span v-if="collabConnected && collabMode !== 'normal'" class="page-editor__saved-hint">
+        内容已自动保存
+      </span>
+      <span v-else class="page-editor__saved-hint">内容自动保存</span>
+    </footer>
+  </div>
+</template>
+
+<style scoped>
+.page-editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+.page-editor__head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.75rem 1rem 0.5rem;
+}
+.page-editor__title {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font: inherit;
+  font-size: 1.5rem;
+  font-weight: 700;
+  line-height: 1.35;
+  color: var(--iwiki-fg, #111827);
+}
+.page-editor__font {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 0.75rem;
+  color: var(--iwiki-muted-fg, #6b7280);
+}
+.page-editor__font select {
+  padding: 0.25rem 0.4rem;
+  border: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  border-radius: 6px;
+  background: var(--iwiki-bg, #fff);
+  font: inherit;
+  font-size: 0.75rem;
+}
+.page-editor__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: 0.5rem 1rem 1rem;
+}
+.page-editor__loading {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.5rem;
+  height: 60%;
+  font-size: 0.875rem;
+  color: var(--iwiki-muted-fg, #6b7280);
+}
+.page-editor__status {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.3rem 0.75rem;
+  border-top: 1px solid var(--iwiki-border-subtle, #e5e7eb);
+  color: var(--iwiki-muted-fg, #6b7280);
+  font-size: 0.75rem;
+}
+.page-editor__wordcount { font-variant-numeric: tabular-nums; }
+.page-editor__saved-hint { margin-left: auto; }
+</style>

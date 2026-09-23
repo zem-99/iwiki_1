@@ -1144,8 +1144,7 @@ export const useWikiStore = defineStore('wiki', () => {
     pageConfig?: Record<string, unknown>,
     allowAllEdit?: boolean
   ) {
-    const space = getSpace(spaceId);
-    const vis = visibility ?? (space?.isPersonal ? 'private' : 'public');
+    const vis = visibility ?? 'private';
     const { page } = await api.createPage({
       spaceId,
       title,

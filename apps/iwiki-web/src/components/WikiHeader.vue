@@ -138,7 +138,8 @@ const canEditCurrent = computed(() => {
 function goEdit() {
   const p = page.value;
   if (!p) return;
-  router.push({ name: 'page-edit', params: { spaceId: p.spaceId, pageId: p.id } });
+  // 编辑/查看合一：直接进入文档页（有权限时即编辑态）
+  router.push({ name: 'page', params: { spaceId: p.spaceId, pageId: p.id } });
 }
 
 function goProfile() {

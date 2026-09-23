@@ -1,16 +1,7 @@
 import { ref } from 'vue';
-import type { PageType, CollabMode, PageVisibility } from '@/stores/wiki';
+import type { PageType, CollabMode } from '@/stores/wiki';
 
-export type PageCreateChoice = {
-  type: PageType;
-  collabMode: CollabMode;
-  /** 创建时的可见性档位（对标腾讯文档：私密/所有人可查看/所有人可编辑/指定人可编辑） */
-  visibility: PageVisibility;
-  /** 「所有人可编辑」：仅 visibility=public 时生效 */
-  allowAllEdit: boolean;
-  /** 指定人可编辑时携带的编辑者（含创建者会在服务端自动保留） */
-  editorUserIds: string[];
-};
+export type PageCreateChoice = { type: PageType; collabMode: CollabMode };
 /** 菜单里除「文档类型」之外的操作（新建子空间 / 新建知识库等） */
 export interface PageCreateAction { id: string; label: string; description: string }
 export type PageCreateResult = PageCreateChoice | { action: string };

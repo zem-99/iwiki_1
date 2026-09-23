@@ -1044,7 +1044,9 @@ router.post('/', authMiddleware, (req, res) => {
       return;
     }
   }
-  const defaultVis: Visibility = space.isPersonal ? 'private' : 'public';
+  // 对标腾讯文档：新建默认「仅我可见」（私密），进入文档后由用户在分享/权限弹窗里改。
+  // 显式传 visibility 仍生效（模板/导入等旧流程）。
+  const defaultVis: Visibility = 'private';
   const vis = visibility ?? defaultVis;
   const allowed =
     vis === 'public' ? [] : withCreatorAllowed(userId, allowedUserIds ?? []);
