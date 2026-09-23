@@ -255,9 +255,9 @@ export const api = {
     return request<{ users: { id: string; name: string }[] }>('/auth/users');
   },
 
-  searchUsers(q: string) {
+  searchUsers(q: string, scope: 'all' | 'teams' = 'all') {
     return request<{ users: { id: string; name: string; avatarUrl?: string }[] }>(
-      `/auth/users/search?q=${encodeURIComponent(q)}`
+      `/auth/users/search?q=${encodeURIComponent(q)}&scope=${scope}`
     );
   },
 
